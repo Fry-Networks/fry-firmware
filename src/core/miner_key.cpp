@@ -6,6 +6,9 @@
 #include "flash_print.h"
 #include "miner_identity.h"
 #include "sha256.h"
+#if defined(FRY_BOARDS_PORT)
+#include "fry_board_hal.h"  // Pico / BK7231N: the MAC comes through the HAL (cached, 3 s-bounded CYW43 bring-up), never a bare WiFi.macAddress()
+#endif
 
 #if defined(ARDUINO_ARCH_ESP8266)
 #include <ESP8266WiFi.h>
@@ -81,7 +84,11 @@ fry::KeyWriteVerdict evaluate(const char* key, fry::KeyTransport transport, char
 
 void getMac6(uint8_t mac6[3]) {
   uint8_t mac[6];
+#if defined(FRY_BOARDS_PORT)
+  fry::board::macAddress(mac);
+#else
   WiFi.macAddress(mac);
+#endif
   mac6[0] = mac[3];
   mac6[1] = mac[4];
   mac6[2] = mac[5];
@@ -144,6 +151,14 @@ void ensureMinerKey(char* outKey, size_t outKeyLen) {
     FRY_PRINTLN("[identity] miner key missing - re-deriving it from the stored salt "
                    "(recovery, not a new key)");
   }
+#if defined(FRY_BOARDS_PORT)
+  if (fry::board::macIsProvisional()) {
+    // The key is derived from the real MAC: a provisional board-id MAC would mint a DIFFERENT key. Wait for a boot with the real one.
+    if (outKey && outKeyLen) outKey[0] = 0;
+    FRY_PRINTLN("[identity] provisional MAC - not deriving a miner key this boot (needs the real CYW43 MAC)");
+    return;
+  }
+#endif
   uint8_t mac6[3];
   getMac6(mac6);
 

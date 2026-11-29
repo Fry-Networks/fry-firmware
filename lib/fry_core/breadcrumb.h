@@ -13,10 +13,10 @@ namespace fry {
 
 enum class Crumb : uint8_t {
   SetupEntry = 1,   // very first statement of setup(): "[boot] t0"
-  SerialWait = 2,   // Serial.begin + bounded wait for the host to open the port
-  BootCapture = 3,  // reset cause + previous breadcrumb / crash marker captured
-  WdtArm = 4,       // hardware watchdog armed (only after the first print)
-  MacAddress = 5,   // WiFi.macAddress(): brings the CYW43 up
+  BootCapture = 2,  // reset cause + previous breadcrumb / crash marker captured (silently, before the watchdog arms)
+  WdtArm = 3,       // hardware watchdog armed: right after the first print, before anything else can stall
+  SerialWait = 4,   // Serial.begin + bounded wait for the host to open the port
+  MacAddress = 5,   // CYW43 bring-up for the station MAC, under a 3 s watchdog window (lib/fry_core/mac_policy.h)
   KvIdentity = 6,   // LittleFS mount / format + miner key + device name
   Banner = 7,       // the "FRY boot" banner
   OtaInit = 8,
@@ -42,9 +42,9 @@ inline bool crumbDecode(uint32_t word, uint8_t* id) {
 inline const char* crumbName(uint8_t id) {
   switch (static_cast<Crumb>(id)) {
     case Crumb::SetupEntry: return "setup_entry";
-    case Crumb::SerialWait: return "serial_wait";
     case Crumb::BootCapture: return "boot_capture";
     case Crumb::WdtArm: return "wdt_arm";
+    case Crumb::SerialWait: return "serial_wait";
     case Crumb::MacAddress: return "mac_address";
     case Crumb::KvIdentity: return "kv_identity";
     case Crumb::Banner: return "banner";

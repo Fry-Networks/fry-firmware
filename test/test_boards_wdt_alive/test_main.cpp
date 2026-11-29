@@ -77,27 +77,78 @@ void tearDown() {}
 
 void test_hal_arms_an_8s_watchdog() {
   const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
-  TEST_ASSERT_TRUE_MESSAGE(has(hal, "wdt_begin(8000)"), "board_hal_rp2040.cpp must arm rp2040.wdt_begin(8000)");
-  TEST_ASSERT_TRUE_MESSAGE(has(hal, "void armWatchdog()"), "HAL must expose armWatchdog()");
+  const std::string arm = bodyOf(hal, "void armWatchdog()");
+  TEST_ASSERT_TRUE_MESSAGE(!arm.empty(), "HAL must expose armWatchdog()");
+  TEST_ASSERT_TRUE_MESSAGE(has(arm, "watchdog_enable(fry::kWdtTimeoutMs, false)"),
+                           "arm with pause_on_debug = false: an attached probe must never hold the dog (rp2040.wdt_begin passes true)");
+  TEST_ASSERT_FALSE_MESSAGE(has(hal, "wdt_begin("), "rp2040.wdt_begin() pauses the dog under a debugger");
 }
 
-void test_hal_feed_is_real() {
+// D3: nothing but the timer pets the dog. feedWatchdog() is a progress mark (counter bump) only.
+void test_hal_feed_is_progress_only() {
   const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
   const std::string feed = bodyOf(hal, "void feedWatchdog()");
   TEST_ASSERT_TRUE_MESSAGE(!feed.empty(), "feedWatchdog() not found");
-  TEST_ASSERT_TRUE_MESSAGE(has(feed, "wdt_reset()"), "feedWatchdog() must call rp2040.wdt_reset()");
-  TEST_ASSERT_FALSE_MESSAGE(has(hal, "void feedWatchdog() {}"), "feedWatchdog() is still the no-op");
+  TEST_ASSERT_FALSE_MESSAGE(has(feed, "wdt_reset()") || has(feed, "watchdog_update()"), "feedWatchdog() must not pet the dog itself");
+  TEST_ASSERT_TRUE_MESSAGE(has(feed, "noteProgress()"), "feedWatchdog() records progress");
 }
 
-// Round 2: the strong delay()/yield() overrides of round 1 are gone (they sat under every blocking call of the core, USB CDC, CYW43 and
-// LittleFS included, and the Pico W stayed silent). The 8 s watchdog is fed from a repeating timer under the same progress governor.
+// The strong delay()/yield() overrides of round 1 are gone (they sat under every blocking call of the core, USB CDC, CYW43 and LittleFS,
+// and fed the dog from inside the driver's own wait loops: the Pico latched). The 8 s watchdog is petted from a repeating timer only,
+// and only while the main-loop progress counter has advanced within kWdtMaxBlockMs (15 s).
 void test_hal_feeds_from_a_timer_under_the_progress_governor() {
   const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
-  TEST_ASSERT_TRUE_MESSAGE(has(hal, "wdtShouldFeed("), "the periodic feed must be gated by wdt_policy.h wdtShouldFeed()");
+  TEST_ASSERT_TRUE_MESSAGE(has(hal, "WdtGovernor"), "the periodic feed must be gated by the wdt_policy.h WdtGovernor");
+  TEST_ASSERT_TRUE_MESSAGE(has(hal, ".shouldFeed("), "the timer asks the governor before it pets");
   TEST_ASSERT_TRUE_MESSAGE(has(hal, "add_repeating_timer_ms("), "the feed is a repeating timer");
   TEST_ASSERT_TRUE_MESSAGE(has(hal, "watchdog_update()"), "the timer callback must really pet the watchdog");
   TEST_ASSERT_FALSE_MESSAGE(has(hal, "void delay(unsigned long"), "no strong delay() override: it sits under USB CDC / CYW43 / LittleFS");
   TEST_ASSERT_FALSE_MESSAGE(has(hal, "void yield()"), "no strong yield() override");
+  // the one and only pet is inside the timer callback
+  const std::string cb = bodyOf(hal, "bool feedTimerCb(");
+  TEST_ASSERT_TRUE(has(cb, "watchdog_update()"));
+  size_t count = 0;
+  for (size_t at = hal.find("watchdog_update()"); at != std::string::npos; at = hal.find("watchdog_update()", at + 1)) count++;
+  TEST_ASSERT_TRUE_MESSAGE(count == 2 /* the call + the comment mention */ || count == 1, "watchdog_update() appears only in the timer");
+  TEST_ASSERT_FALSE_MESSAGE(has(hal, "wdt_reset()"), "no rp2040.wdt_reset() anywhere");
+  // no delay()/yield() hook sources anywhere in src/ either
+  const std::string main = mustLoad("src/boards/main_boards.cpp");
+  TEST_ASSERT_FALSE(has(main, "wdt_reset"));
+}
+
+void test_progress_cap_is_15s_in_the_policy_header() {
+  const std::string h = mustLoad("lib/fry_core/wdt_policy.h");
+  TEST_ASSERT_TRUE_MESSAGE(has(h, "kWdtMaxBlockMs = 15000"), "hard progress cap is 15 s, not 45 s");
+  TEST_ASSERT_FALSE(has(h, "= 45000"));
+}
+
+// Stalls inside the setup phases are progress-marked by the breadcrumbs / crash steps and the join hook, so the cap bites in every phase.
+void test_progress_marks_in_every_phase() {
+  const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
+  TEST_ASSERT_TRUE(has(bodyOf(hal, "void crumb(uint8_t id)"), "noteProgress()"));
+  TEST_ASSERT_TRUE(has(bodyOf(hal, "void markStep(uint8_t step)"), "noteProgress()"));
+  const std::string m = mustLoad("src/boards/main_boards.cpp");
+  TEST_ASSERT_TRUE_MESSAGE(has(bodyOf(m, "void pollFactoryResetButton()"), "feedWatchdog()"), "the join hook marks progress");
+  TEST_ASSERT_TRUE(has(bodyOf(m, "void loop()"), "feedWatchdog()"));
+}
+
+// Panic / abort / exit and HardFault reset at once instead of spinning with the timer still petting the dog.
+void test_panic_and_exit_are_wrapped_into_a_reset() {
+  const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
+  TEST_ASSERT_TRUE(has(hal, "__wrap_panic("));
+  TEST_ASSERT_TRUE(has(hal, "__wrap__exit("));
+  const std::string cr = bodyOf(hal, "void crashReset(");
+  TEST_ASSERT_TRUE_MESSAGE(has(cr, "crashMarkWord(step)"), "the marker is recorded first");
+  TEST_ASSERT_TRUE_MESSAGE(has(cr, "watchdog_reboot(0, 0, 0)"), "then an immediate watchdog reset");
+  TEST_ASSERT_TRUE_MESSAGE(cr.find("crashMarkWord") < cr.find("watchdog_reboot"), "marker before reboot");
+  const std::string ini = mustLoad("platformio.boards.ini");
+  TEST_ASSERT_TRUE_MESSAGE(has(ini, "-Wl,--wrap=panic"), "the link flag that routes panic() into __wrap_panic");
+  TEST_ASSERT_TRUE(has(ini, "-Wl,--wrap=_exit"));
+  const std::string hf = bodyOf(hal, "void isr_hardfault(void)");
+  TEST_ASSERT_TRUE(has(hf, "watchdog_reboot"));
+  TEST_ASSERT_TRUE_MESSAGE(hf.find("0xFA1100FE") < hf.find("watchdog_reboot"), "HardFault records the marker, then resets");
+  const std::string cm = mustLoad("lib/fry_core/crash_marker.h");
+  TEST_ASSERT_TRUE(has(cm, "\"panic\""));
 }
 
 void test_hal_reset_cause_and_crash_marker() {
@@ -146,8 +197,9 @@ void test_first_print_then_watchdog_then_everything_else() {
   const size_t mac = setup.find("macAddress(");
   const size_t kv = setup.find("ensureMinerKey(");
   TEST_ASSERT_TRUE_MESSAGE(t0 != std::string::npos, "setup() must print \"[boot] t0\"");
-  TEST_ASSERT_TRUE_MESSAGE(setup.find_first_not_of(" \t\n", setup.find('{') + 1) == setup.find("//"), "setup() starts with its comment");
   TEST_ASSERT_TRUE_MESSAGE(t0 < setup.find("fry::board::crumb("), "the t0 print comes before every other step");
+  TEST_ASSERT_TRUE_MESSAGE(arm < setup.find("Crumb::SerialWait"), "the dog is armed before the host wait");
+  TEST_ASSERT_TRUE_MESSAGE(arm < setup.find("delay(10)"), "the dog is armed before the host-wait delay");
   TEST_ASSERT_TRUE_MESSAGE(flush != std::string::npos && flush < arm, "the first print is flushed before the watchdog arms");
   TEST_ASSERT_TRUE_MESSAGE(arm != std::string::npos && t0 < arm, "the watchdog is armed after the first print");
   TEST_ASSERT_TRUE_MESSAGE(arm < mac && arm < kv, "the watchdog is armed before the CYW43 and LittleFS bring-up");
@@ -159,7 +211,7 @@ void test_first_print_then_watchdog_then_everything_else() {
 void test_breadcrumb_before_every_init_step() {
   const std::string m = mustLoad("src/boards/main_boards.cpp");
   const std::string setup = bodyOf(m, "void setup()");
-  const char* order[] = {"Crumb::SetupEntry", "Crumb::SerialWait", "Crumb::BootCapture", "Crumb::WdtArm",       "Crumb::MacAddress",
+  const char* order[] = {"Crumb::SetupEntry", "Crumb::BootCapture", "Crumb::WdtArm", "Crumb::SerialWait", "Crumb::MacAddress",
                          "Crumb::KvIdentity", "Crumb::Banner",     "Crumb::OtaInit",     "Crumb::ImprovInit",   "Crumb::PhaseInit",
                          "Crumb::SetupDone"};
   size_t last = 0;
@@ -195,11 +247,37 @@ void test_hal_hardfault_handler_records_pc_and_reboots() {
   TEST_ASSERT_TRUE(has(hal, "watchdog_reboot"));
 }
 
-void test_hal_mac_read_holds_the_cyw43_lock() {
+// D3: no pre-init WiFi.macAddress() anywhere on the Pico path. The MAC comes from the driver under the core's async-context lock, in a
+// 3 s watchdog window, with a board-id fallback; src/core/miner_key.cpp goes through the same cached HAL call.
+void test_mac_read_is_driver_level_locked_bounded_and_cached() {
   const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
+  TEST_ASSERT_FALSE_MESSAGE(has(hal, "WiFi.macAddress("), "WiFi.macAddress() before WiFi.begin() is the call that hung the D1 board");
+  const std::string rm = bodyOf(hal, "void resolveMac()");
+  TEST_ASSERT_TRUE_MESSAGE(!rm.empty(), "resolveMac() not found");
+  const size_t lock = rm.find("LWIPMutex lock;");
+  const size_t up = rm.find("cyw43_wifi_set_up(");
+  const size_t get = rm.find("cyw43_wifi_get_mac(");
+  TEST_ASSERT_TRUE_MESSAGE(lock != std::string::npos && lock < up && up < get, "lock, then bring-up, then the MAC read");
+  const size_t win = rm.find("watchdog_enable(fry::kMacProbeTimeoutMs, false)");
+  TEST_ASSERT_TRUE_MESSAGE(win != std::string::npos && win < lock, "the 3 s watchdog window opens before the bring-up");
+  TEST_ASSERT_TRUE_MESSAGE(has(rm, "s_feedHold = true"), "the feed timer must not stretch the 3 s window");
+  TEST_ASSERT_TRUE_MESSAGE(has(rm, "macProbeShouldSkip("), "a boot that follows a mac_address watchdog death skips the radio");
   const std::string mac = bodyOf(hal, "bool macAddress(");
-  TEST_ASSERT_TRUE_MESSAGE(has(mac, "LWIPMutex"), "WiFi.macAddress() runs cyw43_wifi_set_up(): hold the async-context lock");
-  TEST_ASSERT_TRUE(mac.find("LWIPMutex lock;") < mac.find("WiFi.macAddress(out)"));
+  TEST_ASSERT_TRUE_MESSAGE(has(mac, "s_macDone"), "cached: later callers never touch the radio through this path");
+  TEST_ASSERT_TRUE_MESSAGE(has(hal, "pico_get_unique_board_id") && has(hal, "provisionalMacFromBoardId("), "fallback = RP2040 unique board id");
+  TEST_ASSERT_TRUE_MESSAGE(has(hal, "[mac] provisional"), "the fallback is logged");
+}
+
+void test_no_bare_wifi_macaddress_on_the_boards_path() {
+  const std::string mk = mustLoad("src/core/miner_key.cpp");
+  const std::string g = bodyOf(mk, "void getMac6(");
+  TEST_ASSERT_TRUE_MESSAGE(has(g, "FRY_BOARDS_PORT") && has(g, "fry::board::macAddress("), "boards: getMac6 goes through the HAL");
+  const std::string key = bodyOf(mk, "void ensureMinerKey(");
+  TEST_ASSERT_TRUE_MESSAGE(has(key, "macIsProvisional()"), "no key is derived from a provisional MAC");
+  const std::string prov = mustLoad("src/boards/wifi_provisioning.cpp");
+  TEST_ASSERT_FALSE(has(prov, "WiFi.macAddress("));
+  const std::string m = mustLoad("src/boards/main_boards.cpp");
+  TEST_ASSERT_FALSE(has(m, "WiFi.macAddress("));
 }
 
 void test_banner_prints_reset_cause_and_crash_marker() {
@@ -251,7 +329,11 @@ void test_stack_budget_rp2350() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_hal_arms_an_8s_watchdog);
-  RUN_TEST(test_hal_feed_is_real);
+  RUN_TEST(test_hal_feed_is_progress_only);
+  RUN_TEST(test_progress_cap_is_15s_in_the_policy_header);
+  RUN_TEST(test_progress_marks_in_every_phase);
+  RUN_TEST(test_panic_and_exit_are_wrapped_into_a_reset);
+  RUN_TEST(test_no_bare_wifi_macaddress_on_the_boards_path);
   RUN_TEST(test_hal_feeds_from_a_timer_under_the_progress_governor);
   RUN_TEST(test_hal_reset_cause_and_crash_marker);
   RUN_TEST(test_hal_reports_stack_headroom_against_the_linker_limit);
@@ -261,7 +343,7 @@ int main(int, char**) {
   RUN_TEST(test_breadcrumb_before_every_init_step);
   RUN_TEST(test_hal_breadcrumb_register_is_not_the_crash_marker);
   RUN_TEST(test_hal_hardfault_handler_records_pc_and_reboots);
-  RUN_TEST(test_hal_mac_read_holds_the_cyw43_lock);
+  RUN_TEST(test_mac_read_is_driver_level_locked_bounded_and_cached);
   RUN_TEST(test_banner_prints_reset_cause_and_crash_marker);
   RUN_TEST(test_bootloader_command_exists);
   RUN_TEST(test_usb_reset_interface_not_disabled);

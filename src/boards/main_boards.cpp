@@ -87,6 +87,7 @@ void setPhase(BootPhase phase) {
 // for provisioning; fry_config::factoryReset() keeps the salt and miner key, so the server identity survives.
 void pollFactoryResetButton() {
   emitAliveIfDue();  // this is also the wait hook of the (up to 20 s) WiFi join
+  fry::board::feedWatchdog();  // progress mark: the join loop is alive (a join that never returns here stops being fed after 15 s)
   if (s_buttonPin < 0) return;
   const unsigned long now = millis();
   const bool pressed = fry::board::readButton(s_buttonPin);
@@ -179,23 +180,13 @@ void onOwnerKeyChanged() {
 }  // namespace
 
 void setup() {
-  // The very first statement: one line and a flush, before ANY init step. The round-1 image emitted not a single byte before it
-  // reset every ~11 s, so what runs first must be able to say it ran. (The core's main() has already started the USB CDC.)
+  // The very first statements: one line and a flush, before ANY init step, then the reset cause is captured and the 8 s watchdog is
+  // armed straight away (before the host wait, the CYW43 bring-up and the LittleFS mount), so a stall anywhere in setup() ends in a
+  // reset. The dog is petted only by the progress governor (lib/fry_core/wdt_policy.h), never from delay()/yield().
+  Serial.begin(115200);  // no-op where the core already did it
   Serial.println("[boot] t0");
   Serial.flush();
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SetupEntry));
-  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SerialWait));
-  Serial.begin(115200);  // no-op where the core already did it
-#if defined(FRY_BOARD_PICO)
-  // USB CDC: give the host a moment to open the port, so the boot banner is not lost. The watchdog is not armed yet, so this wait
-  // needs no hook.
-  for (unsigned long t = millis(); !Serial && millis() - t < 3000;) delay(10);
-#endif
-  delay(200);
-  FRY_PRINTF("[boot] serial up t=%lu\n", static_cast<unsigned long>(millis()));
-
-  // Capture why the last run ended BEFORE anything can clear it (arming the watchdog clears the SDK's reboot magic), and say what
-  // the last breadcrumb / HardFault of that run was.
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::BootCapture));
   FRY_PRINTF("[boot] early reset_cause=%s\n", fry::board::resetCause());
   {
@@ -210,12 +201,16 @@ void setup() {
       FRY_PRINTF("[boot] hardfault pc=0x%08lx lr=0x%08lx\n", static_cast<unsigned long>(faultPc), static_cast<unsigned long>(faultLr));
     }
   }
-
-  // Arm the 8 s hardware watchdog only now, after the first prints: a reset loop can then no longer hide a hang that happens before
-  // the first byte. Everything below stamps its step into watchdog scratch registers so the next boot can print it.
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::WdtArm));
   fry::board::armWatchdog();
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SetupEnter));
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SerialWait));
+#if defined(FRY_BOARD_PICO)
+  // USB CDC: give the host a moment to open the port, so the boot banner is not lost (bounded: 3 s, the dog is already armed).
+  for (unsigned long t = millis(); !Serial && millis() - t < 3000;) delay(10);
+#endif
+  delay(200);
+  FRY_PRINTF("[boot] serial up t=%lu\n", static_cast<unsigned long>(millis()));
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SerialUp));
 
 #ifdef FRY_BOARD_BUTTON_OVERRIDE
@@ -229,7 +224,7 @@ void setup() {
 
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::MacAddress));
   uint8_t macb[6] = {0};
-  fry::board::macAddress(macb);
+  fry::board::macAddress(macb);  // a provisional MAC (RP2040 board id) after a failed bring-up is logged by the HAL as "[mac] ..."
   char mac[18];
   FRY_SNPRINTF(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", macb[0], macb[1], macb[2], macb[3], macb[4], macb[5]);
 

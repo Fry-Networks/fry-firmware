@@ -52,10 +52,11 @@ void test_crumb_names_cover_every_setup_step() {
 // Steps run in this order, so the id is also the progress: a larger id is "further".
 void test_crumb_ids_are_in_boot_order() {
   using fry::Crumb;
-  TEST_ASSERT_TRUE(Crumb::SetupEntry < Crumb::SerialWait);
-  TEST_ASSERT_TRUE(Crumb::SerialWait < Crumb::BootCapture);
+  TEST_ASSERT_TRUE(Crumb::SetupEntry < Crumb::BootCapture);
   TEST_ASSERT_TRUE(Crumb::BootCapture < Crumb::WdtArm);
-  TEST_ASSERT_TRUE(Crumb::WdtArm < Crumb::MacAddress);
+  TEST_ASSERT_TRUE(Crumb::WdtArm < Crumb::SerialWait);  // D3: the dog arms right after the capture, before the host wait
+  TEST_ASSERT_TRUE(Crumb::SerialWait < Crumb::MacAddress);
+  TEST_ASSERT_EQUAL_UINT8(5, static_cast<uint8_t>(Crumb::MacAddress));  // mac_policy.h kCrumbMacAddressId pins this id
   TEST_ASSERT_TRUE(Crumb::MacAddress < Crumb::KvIdentity);
   TEST_ASSERT_TRUE(Crumb::KvIdentity < Crumb::Banner);
   TEST_ASSERT_TRUE(Crumb::Banner < Crumb::OtaInit);
