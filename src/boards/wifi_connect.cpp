@@ -11,6 +11,7 @@
 #include "config.h"
 #include "ip_str.h"
 #include "../core/flash_print.h"
+#include "fry_board_hal.h"  // radioReady(): no WiFi call while the CYW43 driver context is NULL (D5)
 
 namespace fry_wifi {
 
@@ -37,6 +38,10 @@ bool connect(const char* ssid, const char* pass, uint32_t timeoutMs, fry::ProvEr
   if (errOut) *errOut = fry::ProvErr::None;
   if (!ssid || !ssid[0]) {
     if (errOut) *errOut = fry::ProvErr::BadSsid;
+    return false;
+  }
+  if (!fry::board::radioReady()) {  // the driver is not up (cyw43 init failed): a join cannot start; the board stays serviceable without a radio
+    if (errOut) *errOut = fry::ProvErr::WifiAuth;
     return false;
   }
   WiFi.mode(WIFI_STA);
@@ -72,13 +77,14 @@ bool connect(const char* ssid, const char* pass, uint32_t timeoutMs, fry::ProvEr
 }
 
 // arduino-pico reports WL_CONNECTED for a running soft AP as well; a station link exists only outside AP-only mode.
-bool isConnected() { return WiFi.getMode() != WIFI_AP && WiFi.status() == WL_CONNECTED; }
+bool isConnected() { return fry::board::radioReady() && WiFi.getMode() != WIFI_AP && WiFi.status() == WL_CONNECTED; }
 
-String localIp() { return fry_boards::ipToString(WiFi.localIP()); }
+String localIp() { return fry::board::radioReady() ? fry_boards::ipToString(WiFi.localIP()) : String("0.0.0.0"); }
 
-int8_t rssi() { return static_cast<int8_t>(WiFi.RSSI()); }
+int8_t rssi() { return fry::board::radioReady() ? static_cast<int8_t>(WiFi.RSSI()) : 0; }
 
 void maintain() {
+  if (!fry::board::radioReady()) return;
   if (!s_everConnected || isConnected()) return;
   const unsigned long now = millis();
   if (now - s_lastReconnectMs < kReconnectEveryMs) return;

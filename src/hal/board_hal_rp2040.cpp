@@ -9,6 +9,7 @@
 #include <pico/time.h>
 #include <pico/unique_id.h>
 
+#include "boot_guard.h"
 #include "breadcrumb.h"
 #include "crash_marker.h"
 #include "fry_board_hal.h"
@@ -235,6 +236,12 @@ void resolveMac() {
     provisionalMac("(the CYW43 bring-up did not finish within 3 s last boot; radio not touched before the banner)");
     return;
   }
+  // D5: the firmware's own CYW43 init (src/hal/radio_rp2040.cpp) may have failed or been skipped; the driver's async context is then NULL and
+  // WiFi.macAddress() below would call through it (the D4R2 HardFault). No radio -> the board-id MAC, the boot continues.
+  if (!radioReady()) {
+    provisionalMac("(the CYW43 radio is not up; see the [wifi] line)");
+    return;
+  }
   uint8_t mac[6] = {0};
   s_macWindowStartMs = millis();
   s_feedHold = true;
@@ -281,6 +288,7 @@ const char* resetCause() {
 void crumb(uint8_t id) {
   captureBootState();  // the previous run's registers are read (then cleared) before this one overwrites them
   noteProgress();
+  guardStage(fry::guardStageForCrumb(id));  // anti-lockout guard (src/hal/radio_rp2040.cpp): the stage about to run, 0 ends the previous one
   const uint32_t ms = millis();
   watchdog_hw->scratch[kCrumbReg] = fry::crumbWordMs(id, ms);
   char line[48];
@@ -308,6 +316,7 @@ bool takeFault(uint32_t* pc, uint32_t* lr) {
 void markStep(uint8_t step) {
   captureBootState();
   noteProgress();
+  guardStage(fry::guardStageForStep(step));  // WIFI_SCAN / SOFTAP / WEBSERVER / WG_INIT; every other step ends the previous stage
   watchdog_hw->scratch[kMarkWordReg] = fry::crashMarkWord(static_cast<fry::CrashStep>(step));
   watchdog_hw->scratch[kMarkUpReg] = millis() / 1000UL;
   // Live trail of the later steps too (provisioning alloc / scan / AP / server, join, register, vpn): same "[bc]" shape.

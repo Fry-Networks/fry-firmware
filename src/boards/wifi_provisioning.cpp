@@ -111,7 +111,7 @@ function submitForm(){
 </script></body></html>)HTML";
 
 void cacheScan() {
-  if (!s_scanCache) return;
+  if (!s_scanCache || !fry::board::radioReady()) return;  // D5: no scan through a NULL CYW43 context
   const int n = WiFi.scanNetworks();
   s_scanCount = 0;
   for (int i = 0; i < n && s_scanCount < kMaxScanEntries; i++) {
@@ -298,6 +298,7 @@ void ensureApCode() {
 }
 
 void startAp() {
+  if (!fry::board::radioReady()) return;  // D5: no soft AP without the radio
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
   // Open without a key question to ask (the BLE-without-PIN trust model of v1); WPA2 with the setup code while the owner still has
@@ -306,13 +307,28 @@ void startAp() {
   s_dns->start(IPAddress(192, 168, 4, 1));
 }
 
+bool s_radioDeferred = false;  // init() found no radio: loop() starts the transport once radioReady()
+
 }  // namespace
+
+void beginTransport();
 
 void init(const char* deviceName, const char* minerKey) {
   strncpy(s_deviceName, deviceName, sizeof(s_deviceName) - 1);
   s_apSecure = !fry::keyAllowsJoin(fry::kBuildKeyModel, minerKey && minerKey[0]);
   if (s_apSecure) ensureApCode();
 
+  // D5: the setup transport (scan, soft AP, web server) needs the CYW43 radio. Without it ("[wifi] cyw43 init failed rc=..." was logged by the
+  // gate) the transport is deferred, not faulted: loop() starts it the moment radioReady() turns true (the one retry, 2 s after the failure).
+  if (!fry::board::radioReady()) {
+    s_radioDeferred = true;
+    FRY_PRINTLN("[prov] radio not up - setup transport deferred");
+    return;
+  }
+  beginTransport();
+}
+
+void beginTransport() {
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::ProvAlloc));
   if (!s_scanCache) s_scanCache = new (std::nothrow) ScanEntry[kMaxScanEntries];
   if (!s_dns) s_dns = new (std::nothrow) fry_boards::DnsCatchAll();
@@ -361,6 +377,7 @@ void init(const char* deviceName, const char* minerKey) {
   } else {
     FRY_PRINTF("AP started %s ip=192.168.4.1\n", s_apName);
   }
+  fry::board::guardClear();  // WIFI_SCAN / SOFTAP / WEBSERVER are over
 }
 
 bool commitWifiOnlyCredentials(const char* ssid, const char* pass) {
@@ -385,6 +402,10 @@ bool commitWifiOnlyCredentials(const char* ssid, const char* pass) {
 }
 
 void loop() {
+  if (s_radioDeferred && fry::board::radioReady()) {
+    s_radioDeferred = false;
+    beginTransport();
+  }
   if (s_dns && s_apActive) {
     for (int i = 0; i < 8; i++) s_dns->processNextRequest();  // bounded: never blocks the loop
   }

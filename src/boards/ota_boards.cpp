@@ -111,6 +111,7 @@ int getFollowing(HTTPClient& http, WiFiClientSecure& sec, String& url) {
 
 // Streams the image into Update, holding the last kHoldBytes back until the digest matched.
 bool downloadAndApply(const String& startUrl, const char* shaExpect, const char* version, fry::boards::ImageKind kind) {
+  if (!fry::board::radioReady()) return false;  // D5: never build an HTTP / TLS client over a NULL CYW43 context
   HTTPClient http;
   WiFiClientSecure sec;
   String url = startUrl;
@@ -323,6 +324,7 @@ int32_t heartbeatAgeS() { return s_haveOk ? static_cast<int32_t>((millis() - s_l
 const char* imageStateName() { return s_confirmPending ? "pending" : "valid"; }
 
 bool checkNow() {
+  if (!fry::board::radioReady()) return false;  // D5: no HTTP client without the radio (fry_wifi::isConnected() checks it too)
   if (s_checking || !fry_wifi::isConnected()) return false;
   s_checking = true;
   struct Reset {

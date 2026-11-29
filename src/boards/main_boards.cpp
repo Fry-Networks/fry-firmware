@@ -135,6 +135,7 @@ void attemptWifiConnect() {
     fry_trigger_register_now();
     fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::VpnStart));
     fry_trigger_start_vpn();
+    fry::board::guardClear();  // WG_INIT (markStep VpnStart) is over
     fry_ota::noteStartupDone();
     setPhase(BootPhase::Ready);
   } else {
@@ -204,6 +205,9 @@ void setup() {
   // listens for ~2.5 s, before any radio / flash / watchdog work, so a stuck image can always be reflashed from the host.
   Serial.begin(115200);  // no-op where the core already did it
   fry::board::bootselWindow();
+  // Anti-lockout guard (lib/fry_core/boot_guard.h): when the previous run died inside a guarded init stage (CYW43_INIT, LITTLEFS, WIFI_SCAN, SOFTAP,
+  // WEBSERVER, WG_INIT) this prints the stage for 2 s (dog fed), switches the dog off and enters the USB bootloader. Before any radio / flash step.
+  fry::board::guardBoot();
   // Then the first print and a flush, before ANY init step; the reset cause is captured and the 8 s watchdog is armed straight after
   // (before the CYW43 bring-up and the LittleFS mount), so a stall anywhere in setup() ends in a reset. The dog is petted only by the
   // progress governor (lib/fry_core/wdt_policy.h), never from delay()/yield().
@@ -253,6 +257,11 @@ void setup() {
   FRY_PRINTF("FRY boot v%s chip=%s mac=%s minerkey=%s\n", FRY_FIRMWARE_VERSION, FRY_CHIP, mac, keyForLog);
   FRY_PRINTF("[boot] reset_reason=%u os=%s\n", static_cast<unsigned>(fry_hwapi::resetReason()), FRY_BUILD_ENV);
   FRY_PRINTF("[boot] reset_cause=%s\n", fry::board::resetCause());
+  FRY_PRINTF("[boot] watchdog_caused_reboot=%d guard_stage=%s radio_rc=%d\n", fry::board::watchdogCausedReboot() ? 1 : 0, fry::board::guardPrevStage(),
+             fry::board::radioInitRc());
+#ifdef FRY_GIT_COMMIT
+  FRY_PRINTF("[boot] build version=%s commit=%s\n", FRY_FIRMWARE_VERSION, FRY_GIT_COMMIT);
+#endif
   {
     // What the previous run was doing when it died (a watchdog scratch register survives a watchdog reset, not a power cycle).
     uint8_t lastStep = 0;
@@ -284,6 +293,7 @@ void setup() {
 #endif
 
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SetupDone));
+  fry::board::guardClear();  // the boot got through every guarded stage
   FRY_PRINTLN("[boot] ready");
 }
 
