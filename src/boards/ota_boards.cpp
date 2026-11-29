@@ -178,6 +178,7 @@ bool downloadAndApply(const String& startUrl, const char* shaExpect, const char*
     const int r = stream->readBytes(buf, want > ulen - done ? ulen - done : want);
     if (r <= 0) break;
     lastData = millis();
+    fry::board::feedWatchdog();  // a chunk arrived: the download is progressing, however long the image takes
     // The first 256 bytes are checked before anything reaches Update (writes only start once 512 bytes are held).
     if (headLen < sizeof(head)) {
       const size_t room = sizeof(head) - headLen;

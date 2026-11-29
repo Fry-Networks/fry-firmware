@@ -78,7 +78,16 @@ FlashInfo flashInfo() {
   return cached;
 }
 
+// LibreTiny arms its own watchdog (lt_wdt_enable) in the runtime; nothing for the application to arm.
+void armWatchdog() {}
 void feedWatchdog() { lt_wdt_feed(); }
+const char* resetCause() { return resetReason(); }
+// The crash marker, the stack high-water probe and the BOOTSEL command are Pico-only (watchdog scratch registers, linker symbols,
+// ROM bootloader). Here they are inert: no marker survives, the stack headroom is "not measurable", a bootloader request restarts.
+void markStep(uint8_t) {}
+bool takeCrashMarker(uint8_t*, uint32_t*) { return false; }
+int32_t stackFree() { return -1; }
+void rebootToBootloader() { restart(); }
 
 bool readButton(int pin) {
   if (pin < 0) return false;
