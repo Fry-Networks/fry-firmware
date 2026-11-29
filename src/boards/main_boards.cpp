@@ -177,39 +177,46 @@ void onOwnerKeyChanged() {
   restartToApply("[prov] miner key changed - restarting to register with the new key");
 }
 
+// Reset cause + previous breadcrumb + HardFault pc/lr. Lines printed before the host has the port open (DTR) are lost, so this runs
+// after the FRY-BOOTSEL window (which waits for the host) and, if the host still was not there, again from loop() once DTR rises.
+bool s_diagSeen = false;
+void printBootDiag() {
+  s_diagSeen = fry::board::hostConnected();
+  FRY_PRINTF("[boot] early reset_cause=%s attempts=%lu\n", fry::board::resetCause(),
+             static_cast<unsigned long>(fry::board::bootAttemptsAtEntry()));
+  uint8_t crumbId = 0;
+  uint32_t crumbMs = 0;
+  if (fry::board::takeCrumb(&crumbId, &crumbMs)) {
+    FRY_PRINTF("[boot] prev_breadcrumb=%u name=%s at=%lums\n", static_cast<unsigned>(crumbId), fry::crumbName(crumbId),
+               static_cast<unsigned long>(crumbMs));
+  }
+  uint32_t faultPc = 0, faultLr = 0;
+  if (fry::board::takeFault(&faultPc, &faultLr)) {
+    FRY_PRINTF("[boot] hardfault pc=0x%08lx lr=0x%08lx\n", static_cast<unsigned long>(faultPc), static_cast<unsigned long>(faultLr));
+  }
+}
+
 }  // namespace
 
 void setup() {
-  // The very first statements: one line and a flush, before ANY init step, then the reset cause is captured and the 8 s watchdog is
-  // armed straight away (before the host wait, the CYW43 bring-up and the LittleFS mount), so a stall anywhere in setup() ends in a
-  // reset. The dog is petted only by the progress governor (lib/fry_core/wdt_policy.h), never from delay()/yield().
+  // Recovery first (lib/fry_core/recovery_kit.h): the boot-attempt counter was already incremented by an early static constructor
+  // (two unfinished boots in a row never get here: they entered the ROM bootloader). Right after Serial.begin the FRY-BOOTSEL window
+  // listens for ~2.5 s, before any radio / flash / watchdog work, so a stuck image can always be reflashed from the host.
   Serial.begin(115200);  // no-op where the core already did it
+  fry::board::bootselWindow();
+  // Then the first print and a flush, before ANY init step; the reset cause is captured and the 8 s watchdog is armed straight after
+  // (before the CYW43 bring-up and the LittleFS mount), so a stall anywhere in setup() ends in a reset. The dog is petted only by the
+  // progress governor (lib/fry_core/wdt_policy.h), never from delay()/yield().
   Serial.println("[boot] t0");
   Serial.flush();
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SetupEntry));
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::BootCapture));
-  FRY_PRINTF("[boot] early reset_cause=%s\n", fry::board::resetCause());
-  {
-    uint8_t crumbId = 0;
-    uint32_t crumbMs = 0;
-    if (fry::board::takeCrumb(&crumbId, &crumbMs)) {
-      FRY_PRINTF("[boot] prev_breadcrumb=%u name=%s at=%lums\n", static_cast<unsigned>(crumbId), fry::crumbName(crumbId),
-                 static_cast<unsigned long>(crumbMs));
-    }
-    uint32_t faultPc = 0, faultLr = 0;
-    if (fry::board::takeFault(&faultPc, &faultLr)) {
-      FRY_PRINTF("[boot] hardfault pc=0x%08lx lr=0x%08lx\n", static_cast<unsigned long>(faultPc), static_cast<unsigned long>(faultLr));
-    }
-  }
+  printBootDiag();
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::WdtArm));
   fry::board::armWatchdog();
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SetupEnter));
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SerialWait));
-#if defined(FRY_BOARD_PICO)
-  // USB CDC: give the host a moment to open the port, so the boot banner is not lost (bounded: 3 s, the dog is already armed).
-  for (unsigned long t = millis(); !Serial && millis() - t < 3000;) delay(10);
-#endif
-  delay(200);
+  // The host wait is the FRY-BOOTSEL window above (2.5 s, longer while a host is opening the port).
   FRY_PRINTF("[boot] serial up t=%lu\n", static_cast<unsigned long>(millis()));
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SerialUp));
 
@@ -285,7 +292,9 @@ void loop() {
   if (s_firstPass) {
     s_firstPass = false;
     fry::board::crumb(static_cast<uint8_t>(fry::Crumb::LoopFirst));
+    fry::board::bootOk();  // the boot reached its first loop() pass: clears the boot-attempt counter
   }
+  if (!s_diagSeen && fry::board::hostConnected()) printBootDiag();  // the host opened the port late: show what it missed
   emitAliveIfDue();  // every phase: the switch below must not be able to skip it
   fry_ota::loopGuard();
 #if defined(FRY_HAS_DISPLAY)

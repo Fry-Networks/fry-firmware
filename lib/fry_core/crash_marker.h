@@ -24,8 +24,9 @@ enum class CrashStep : uint8_t {
   Register = 31,
   VpnStart = 32,
   OtaCheck = 33,
+  Stall = 0xFC,      // written by the timer-interrupt backstop (src/hal/board_hal_rp2040.cpp) when the hardware dog did not fire
   Panic = 0xFD,      // written by the panic()/_exit() wrap (src/hal/board_hal_rp2040.cpp): the SDK default spins forever
-  Hardfault = 0xFE,  // written by the HardFault handler (src/hal/board_hal_rp2040.cpp); scratch[1] = pc, scratch[3] = lr
+  Hardfault = 0xFE,  // written by the HardFault handler (src/hal/board_hal_rp2040.cpp); scratch[1] = pc, scratch[2] = lr
 };
 
 constexpr uint32_t kCrashMarkMagic = 0xFA110000u;  // upper 16 bits
@@ -59,6 +60,7 @@ inline const char* crashStepName(uint8_t s) {
     case CrashStep::Register: return "register";
     case CrashStep::VpnStart: return "vpn_start";
     case CrashStep::OtaCheck: return "ota_check";
+    case CrashStep::Stall: return "stall_backstop";
     case CrashStep::Panic: return "panic";
     case CrashStep::Hardfault: return "hardfault";
   }

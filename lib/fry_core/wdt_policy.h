@@ -14,6 +14,15 @@ namespace fry {
 constexpr uint32_t kWdtTimeoutMs = 8000;    // RP2040 hardware maximum is ~8388 ms
 constexpr uint32_t kWdtMaxBlockMs = 15000;  // hard cap on how long the counter may stand still while the dog is still being petted
 
+// Software backstop, evaluated by the same timer interrupt: the hardware watchdog should have reset the chip kWdtTimeoutMs after the
+// last pet, so a stall that has outlived kWdtMaxBlockMs + kWdtTimeoutMs + a grace second means the hardware dog did NOT fire (D3 on
+// the bench: no reset ever came). The timer then forces the reset itself (trigger bit, then a core reset request) instead of
+// waiting for hardware that is not delivering.
+constexpr uint32_t kWdtBackstopGraceMs = 1000;
+inline bool wdtBackstopDue(uint32_t nowMs, uint32_t lastAdvanceMs) {
+  return static_cast<uint32_t>(nowMs - lastAdvanceMs) >= kWdtMaxBlockMs + kWdtTimeoutMs + kWdtBackstopGraceMs;
+}
+
 // Age check only (kept for the existing callers/tests).
 inline bool wdtShouldFeed(uint32_t nowMs, uint32_t lastProgressMs) {
   return static_cast<uint32_t>(nowMs - lastProgressMs) < kWdtMaxBlockMs;

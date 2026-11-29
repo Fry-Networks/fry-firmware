@@ -46,6 +46,14 @@ bool takeFault(uint32_t* pc, uint32_t* lr);
 int32_t stackFree();
 // Reboots into the USB bootloader (BOOTSEL). Never returns; boards without one just restart.
 void rebootToBootloader();
+// Recovery kit (lib/fry_core/recovery_kit.h; Pico only, inert elsewhere). bootselWindow(): right after Serial.begin, listens ~2.5 s for the
+// line FRY-BOOTSEL and prints "[boot] bootsel-window open". bootOk(): the boot reached its first loop() pass, clears the boot-attempt
+// counter that an early constructor incremented (two unfinished boots in a row enter the ROM bootloader before anything else runs).
+// bootAttemptsAtEntry(): what that counter showed at the start of this boot. hostConnected(): the USB host has the port open (DTR).
+void bootselWindow();
+void bootOk();
+uint32_t bootAttemptsAtEntry();
+bool hostConnected();
 bool readButton(int pin);  // active-low reset button helper
 
 }  // namespace board

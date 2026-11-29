@@ -31,6 +31,16 @@ constexpr uint32_t kCrumbMagic = 0xB7C00000u;  // upper 16 bits
 
 inline uint32_t crumbWord(uint8_t id) { return kCrumbMagic | static_cast<uint32_t>(id); }
 
+// Same word with the time stamp folded in (bits 15..8 = millis/256, saturating at 255 = ~65 s): the breadcrumb and its time share
+// scratch[2], which frees scratch[3] for the boot-attempt counter (lib/fry_core/recovery_kit.h). crumbDecode() ignores the time.
+inline uint32_t crumbWordMs(uint8_t id, uint32_t ms) {
+  uint32_t t = ms >> 8;
+  if (t > 0xFFu) t = 0xFFu;
+  return kCrumbMagic | (t << 8) | static_cast<uint32_t>(id);
+}
+
+inline uint32_t crumbWordMsOf(uint32_t word) { return ((word >> 8) & 0xFFu) << 8; }
+
 inline bool crumbDecode(uint32_t word, uint8_t* id) {
   if ((word & 0xFFFF0000u) != kCrumbMagic) return false;
   const uint8_t v = static_cast<uint8_t>(word & 0xFFu);
@@ -67,7 +77,7 @@ inline int formatCrumbLine(char* out, size_t cap, uint8_t id, uint32_t ms) {
 }
 
 // Crash-marker register value written by the HardFault handler: the crash-marker magic (0xFA11....) with step 0xFE. The banner maps
-// it to "hardfault" and prints scratch[1] (pc) and scratch[3] (lr) as hex.
+// it to "hardfault" and prints scratch[1] (pc) and scratch[2] (lr) as hex.
 constexpr uint32_t kHardfaultWord = 0xFA1100FEu;
 inline bool faultWordIsHardfault(uint32_t word) { return word == kHardfaultWord; }
 
