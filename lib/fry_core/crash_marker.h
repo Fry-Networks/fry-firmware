@@ -24,6 +24,7 @@ enum class CrashStep : uint8_t {
   Register = 31,
   VpnStart = 32,
   OtaCheck = 33,
+  Hardfault = 0xFE,  // written by the HardFault handler (src/hal/board_hal_rp2040.cpp); scratch[1] = pc, scratch[3] = lr
 };
 
 constexpr uint32_t kCrashMarkMagic = 0xFA110000u;  // upper 16 bits
@@ -57,6 +58,7 @@ inline const char* crashStepName(uint8_t s) {
     case CrashStep::Register: return "register";
     case CrashStep::VpnStart: return "vpn_start";
     case CrashStep::OtaCheck: return "ota_check";
+    case CrashStep::Hardfault: return "hardfault";
   }
   return "unknown";
 }

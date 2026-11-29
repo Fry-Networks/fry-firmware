@@ -6,8 +6,10 @@
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <hardware/watchdog.h>
+#include <lwip_wrap.h>  // LWIPMutex: arduino-pico's recursive lwIP / CYW43 async-context lock
 #include <pico/time.h>
 
+#include "breadcrumb.h"
 #include "crash_marker.h"
 #include "fry_board_hal.h"
 #include "wdt_policy.h"
@@ -36,10 +38,19 @@ const char* s_cause = "unknown";
 bool s_haveMarker = false;
 uint8_t s_markerStep = 0;
 uint32_t s_markerUpS = 0;
+bool s_haveCrumb = false;
+uint8_t s_crumbId = 0;
+uint32_t s_crumbMs = 0;
+bool s_haveFault = false;
+uint32_t s_faultPc = 0;
+uint32_t s_faultLr = 0;
+repeating_timer_t s_feedTimer;
 
 // watchdog scratch[0..3] are free for the application (the SDK keeps scratch[4..7]); they survive a watchdog reset, not a power cycle.
 constexpr int kMarkWordReg = 0;
 constexpr int kMarkUpReg = 1;
+constexpr int kCrumbReg = 2;    // breadcrumb word (lib/fry_core/breadcrumb.h); scratch[3] = its millis, or the fault lr
+constexpr int kCrumbMsReg = 3;
 constexpr uint32_t kStackPaint = 0xA5A5A5A5u;
 
 const char* causeFromHardware() {
@@ -65,8 +76,21 @@ void captureBootState() {
     s_markerStep = step;
     s_markerUpS = watchdog_hw->scratch[kMarkUpReg];
   }
+  if (s_haveMarker && fry::faultWordIsHardfault(watchdog_hw->scratch[kMarkWordReg])) {
+    s_haveFault = true;
+    s_faultPc = watchdog_hw->scratch[kMarkUpReg];
+    s_faultLr = watchdog_hw->scratch[kCrumbMsReg];
+  }
+  uint8_t crumb = 0;
+  if (fry::crumbDecode(watchdog_hw->scratch[kCrumbReg], &crumb)) {
+    s_haveCrumb = true;
+    s_crumbId = crumb;
+    s_crumbMs = watchdog_hw->scratch[kCrumbMsReg];
+  }
   watchdog_hw->scratch[kMarkWordReg] = 0;  // consumed: a later clean reboot must not report it again
   watchdog_hw->scratch[kMarkUpReg] = 0;
+  watchdog_hw->scratch[kCrumbReg] = 0;
+  watchdog_hw->scratch[kCrumbMsReg] = 0;
 }
 
 // Fills everything between the stack limit and just under the live stack pointer, so stackFree() can later see how deep the main
@@ -78,25 +102,54 @@ void paintStack() {
   while (p < end) *p++ = kStackPaint;
 }
 
-inline void feedIfAllowed() {
-  if (s_armed && fry::wdtShouldFeed(millis(), s_lastProgressMs)) rp2040.wdt_reset();
+// Fed from a 1 s repeating timer (IRQ context), not from delay()/yield() overrides: the round-1 image replaced the core's weak
+// delay() and yield() with strong versions, which put code of ours under EVERY blocking call of the core and its libraries (USB CDC,
+// CYW43, LittleFS, lwIP). The timer needs no hook in any wait, still stops feeding when the main loop makes no progress for
+// kWdtMaxBlockMs (lib/fry_core/wdt_policy.h), and, being an interrupt, also stops when the CPU is wedged with interrupts masked or
+// in a fault.
+bool feedTimerCb(repeating_timer_t*) {
+  if (s_armed && fry::wdtShouldFeed(millis(), s_lastProgressMs)) watchdog_update();
+  return true;
 }
+
+#if defined(FRY_BOARD_RPIPICOW)
+// The scratch registers are written from the assembly below with literal addresses.
+static_assert(WATCHDOG_BASE == 0x40058000u, "RP2040 watchdog block moved: update the HardFault handler");
+#endif
 
 }  // namespace
 
-// Every blocking step of the core and of the libraries (WiFi scan/join, DNS, BearSSL handshakes, HTTP reads, LittleFS) waits in
-// delay()/yield(). Overriding the core's weak versions lets those waits pet the watchdog while the main loop is making progress
-// (lib/fry_core/wdt_policy.h); a wait that never returns to loop() is no longer fed and the chip resets.
-extern "C" void delay(unsigned long ms) {
-  while (ms) {
-    const unsigned long step = ms > 50 ? 50 : ms;
-    sleep_ms(static_cast<uint32_t>(step));
-    ms -= step;
-    feedIfAllowed();
-  }
+#if defined(FRY_BOARD_RPIPICOW)
+// HardFault: the SDK default spins in a bkpt loop at fault priority, which masks every interrupt - including the USB task, so the
+// board looks like it "stopped answering USB" with no clue. Instead record the faulting pc and lr in the watchdog scratch registers
+// (marker step 0xFE "hardfault") and reboot through watchdog_reboot(); the next boot prints "[boot] hardfault pc=0x.. lr=0x..".
+// Pure assembly until the registers are written, so a corrupt stack cannot stop the record. RP2040 only (Cortex-M0+ Thumb-1).
+extern "C" __attribute__((naked, used)) void isr_hardfault(void) {
+  __asm volatile(
+      "mov r0, lr\n"
+      "movs r1, #4\n"
+      "tst r0, r1\n"
+      "bne 1f\n"
+      "mrs r0, msp\n"
+      "b 2f\n"
+      "1: mrs r0, psp\n"
+      "2: ldr r1, [r0, #24]\n"   // stacked pc
+      "ldr r2, [r0, #20]\n"      // stacked lr
+      "ldr r3, =0x4005800c\n"    // watchdog scratch[0]
+      "ldr r0, =0xFA1100FE\n"    // fry::kHardfaultWord
+      "str r0, [r3, #0]\n"
+      "str r1, [r3, #4]\n"       // scratch[1] = pc
+      "str r2, [r3, #12]\n"      // scratch[3] = lr
+      "movs r0, #0\n"
+      "str r0, [r3, #8]\n"       // scratch[2]: no breadcrumb word (the fault replaces it)
+      "movs r0, #0\n"
+      "movs r1, #0\n"
+      "movs r2, #1\n"
+      "ldr r3, =watchdog_reboot\n"
+      "bx r3\n"
+      ".ltorg\n");
 }
-
-extern "C" void yield() { feedIfAllowed(); }
+#endif
 
 namespace fry {
 namespace board {
@@ -115,6 +168,11 @@ uint32_t maxFreeBlock() { return static_cast<uint32_t>(rp2040.getFreeHeap()); }
 
 bool macAddress(uint8_t out[6]) {
   if (!out) return false;
+  // WiFi.macAddress() before any WiFi.begin() runs cyw43_wifi_set_up() (core libraries/WiFi/src/WiFiClass.cpp), i.e. loads the
+  // CYW43 firmware over SPI/PIO and brings the interface up. The CYW43 driver is serviced by the async-context worker from an IRQ;
+  // the call does not take the context lock itself, so it races that worker. Hold the core's own lock (the same one WiFi.begin()
+  // callers and the WireGuard bring-up use) across it.
+  LWIPMutex lock;
   WiFi.macAddress(out);
   return true;
 }
@@ -129,9 +187,44 @@ const char* resetCause() {
   return s_cause;
 }
 
+// Prints "[bc] <id> <name> t=<ms>" and flushes, so the line is on the wire BEFORE the step runs; the id also goes to scratch[2]/[3].
+void crumb(uint8_t id) {
+  captureBootState();  // the previous run's registers are read (then cleared) before this one overwrites them
+  const uint32_t ms = millis();
+  watchdog_hw->scratch[kCrumbReg] = fry::crumbWord(id);
+  watchdog_hw->scratch[kCrumbMsReg] = ms;
+  char line[48];
+  fry::formatCrumbLine(line, sizeof(line), id, ms);
+  Serial.println(line);
+  Serial.flush();
+}
+
+bool takeCrumb(uint8_t* id, uint32_t* ms) {
+  captureBootState();
+  if (!s_haveCrumb) return false;
+  if (id) *id = s_crumbId;
+  if (ms) *ms = s_crumbMs;
+  return true;
+}
+
+bool takeFault(uint32_t* pc, uint32_t* lr) {
+  captureBootState();
+  if (!s_haveFault) return false;
+  if (pc) *pc = s_faultPc;
+  if (lr) *lr = s_faultLr;
+  return true;
+}
+
 void markStep(uint8_t step) {
+  captureBootState();
   watchdog_hw->scratch[kMarkWordReg] = fry::crashMarkWord(static_cast<fry::CrashStep>(step));
   watchdog_hw->scratch[kMarkUpReg] = millis() / 1000UL;
+  // Live trail of the later steps too (provisioning alloc / scan / AP / server, join, register, vpn): same "[bc]" shape.
+  Serial.print("[bc] step ");
+  Serial.print(fry::crashStepName(step));
+  Serial.print(" t=");
+  Serial.println(static_cast<unsigned long>(millis()));
+  Serial.flush();
 }
 
 bool takeCrashMarker(uint8_t* step, uint32_t* upS) {
@@ -149,6 +242,7 @@ void armWatchdog() {
   static_assert(fry::kWdtTimeoutMs == 8000, "wdt_policy.h and the armed timeout must agree");
   rp2040.wdt_begin(8000);
   s_armed = true;
+  add_repeating_timer_ms(1000, feedTimerCb, nullptr, &s_feedTimer);  // see feedTimerCb: no delay()/yield() overrides
 }
 
 // The lowest point the main stack has reached, measured against the linker's end of RAM (board_upload.maximum_ram_size in
