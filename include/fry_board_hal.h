@@ -14,7 +14,10 @@ uint32_t uptimeMs();
 void restart();  // never returns
 uint32_t freeHeap();
 uint32_t maxFreeBlock();
+// Always fills `out`. Returns true for the real station MAC; false when only a provisional one (RP2040 unique board id, Pico W after a
+// CYW43 bring-up that did not finish in 3 s) could be given. Cached after the first call.
 bool macAddress(uint8_t out[6]);
+bool macIsProvisional();  // true once macAddress() had to fall back
 uint32_t random32();  // hardware RNG
 const char* resetReason();  // short token
 
@@ -25,7 +28,8 @@ FlashInfo flashInfo();
 
 // Arms the hardware watchdog (Pico: 8 s, lib/fry_core/wdt_policy.h). Call first in setup(); a no-op where it is armed elsewhere.
 void armWatchdog();
-// A pet that also records PROGRESS (lib/fry_core/wdt_policy.h): the end of a loop() pass, an OTA chunk.
+// Records PROGRESS (lib/fry_core/wdt_policy.h): the end of a loop() pass, an OTA chunk, a scan. On the Pico it does not pet the dog
+// itself: a timer does, only while this keeps being called (a 15 s stall stops the pet and the 8 s watchdog resets the chip).
 void feedWatchdog();
 // Short token for the boot banner: "power_on", "watchdog_timeout" (the armed watchdog fired), "watchdog_reboot" (a deliberate
 // restart() / OTA reboot) or "unknown".

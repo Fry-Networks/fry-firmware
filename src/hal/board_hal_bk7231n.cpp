@@ -34,6 +34,7 @@ bool macAddress(uint8_t out[6]) {
   WiFi.macAddress(out);
   return true;
 }
+bool macIsProvisional() { return false; }
 
 extern "C" int os_get_random(unsigned char* buf, size_t len);  // Beken SDK (hostapd os layer), the SDK's own random source
 

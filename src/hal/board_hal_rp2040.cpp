@@ -7,11 +7,14 @@
 #include <WiFi.h>
 #include <hardware/watchdog.h>
 #include <lwip_wrap.h>  // LWIPMutex: arduino-pico's recursive lwIP / CYW43 async-context lock
+#include <pico/cyw43_arch.h>
 #include <pico/time.h>
+#include <pico/unique_id.h>
 
 #include "breadcrumb.h"
 #include "crash_marker.h"
 #include "fry_board_hal.h"
+#include "mac_policy.h"
 #include "wdt_policy.h"
 
 #ifndef FRY_CHIP
@@ -32,7 +35,12 @@ namespace {
 // Watchdog state. The hardware reports the cause of the LAST reset only until watchdog_enable() runs (the SDK clears its reboot
 // magic there), so armWatchdog() captures cause + crash marker first and everything else reads the captured copy.
 bool s_armed = false;
-volatile uint32_t s_lastProgressMs = 0;
+volatile uint32_t s_progress = 0;       // main-loop progress counter: bumped by feedWatchdog() / crumb() / markStep(), read by the feed timer
+volatile bool s_feedHold = false;       // true during the 3 s MAC bring-up window: the timer must not stretch the short deadline
+fry::WdtGovernor s_gov;                 // touched only by feedTimerCb
+uint8_t s_mac[6] = {0};
+bool s_macDone = false;
+bool s_macReal = false;
 bool s_captured = false;
 const char* s_cause = "unknown";
 bool s_haveMarker = false;
@@ -102,14 +110,26 @@ void paintStack() {
   while (p < end) *p++ = kStackPaint;
 }
 
-// Fed from a 1 s repeating timer (IRQ context), not from delay()/yield() overrides: the round-1 image replaced the core's weak
-// delay() and yield() with strong versions, which put code of ours under EVERY blocking call of the core and its libraries (USB CDC,
-// CYW43, LittleFS, lwIP). The timer needs no hook in any wait, still stops feeding when the main loop makes no progress for
-// kWdtMaxBlockMs (lib/fry_core/wdt_policy.h), and, being an interrupt, also stops when the CPU is wedged with interrupts masked or
-// in a fault.
+// The ONLY place the watchdog is petted: a 500 ms repeating timer (IRQ context). There is no delay()/yield() override and no pet in any
+// wait loop: the round-1 image petted from delay()/yield(), which the CYW43 driver's own wait loops call, so a stall inside the driver
+// kept the dog fed and the board latched with USB dead. The governor (lib/fry_core/wdt_policy.h) pets only while the main-loop progress
+// counter has advanced within the last kWdtMaxBlockMs (15 s); otherwise the 8 s hardware watchdog fires. Being an interrupt, the timer
+// also stops when the CPU is wedged with interrupts masked or in a fault.
 bool feedTimerCb(repeating_timer_t*) {
-  if (s_armed && fry::wdtShouldFeed(millis(), s_lastProgressMs)) watchdog_update();
+  if (s_armed && !s_feedHold && s_gov.shouldFeed(millis(), s_progress)) watchdog_update();
   return true;
+}
+
+inline void noteProgress() { s_progress = s_progress + 1; }
+
+// Last-gasp reset for panic() / _exit(): record the marker, then force a reset through the watchdog (never spin).
+void crashReset(fry::CrashStep step) {
+  watchdog_hw->scratch[kMarkWordReg] = fry::crashMarkWord(step);
+  watchdog_hw->scratch[kMarkUpReg] = millis() / 1000UL;
+  watchdog_hw->scratch[kCrumbReg] = 0;
+  watchdog_reboot(0, 0, 0);
+  for (;;) {
+  }
 }
 
 #if defined(FRY_BOARD_RPIPICOW)
@@ -118,6 +138,11 @@ static_assert(WATCHDOG_BASE == 0x40058000u, "RP2040 watchdog block moved: update
 #endif
 
 }  // namespace
+
+// panic() / hard_assert / abort() / exit() end in the SDK's _exit(), which spins forever with the timer still petting the dog, i.e. a
+// latch. Linked in through -Wl,--wrap=panic and -Wl,--wrap=_exit (platformio.boards.ini [pico_common]): record the marker and reset at once.
+extern "C" __attribute__((noreturn)) void __wrap_panic(const char*, ...) { crashReset(fry::CrashStep::Panic); }
+extern "C" __attribute__((noreturn)) void __wrap__exit(int) { crashReset(fry::CrashStep::Panic); }
 
 #if defined(FRY_BOARD_RPIPICOW)
 // HardFault: the SDK default spins in a bkpt loop at fault priority, which masks every interrupt - including the USB task, so the
@@ -166,16 +191,64 @@ uint32_t freeHeap() { return static_cast<uint32_t>(rp2040.getFreeHeap()); }
 // newlib's mallinfo has no largest-free-block figure; the total free heap is the upper bound a gate can use here.
 uint32_t maxFreeBlock() { return static_cast<uint32_t>(rp2040.getFreeHeap()); }
 
+namespace {
+void provisionalMac(const char* why) {
+  pico_unique_board_id_t id;
+  pico_get_unique_board_id(&id);
+  fry::provisionalMacFromBoardId(id.id, s_mac);
+  s_macReal = false;
+  Serial.print("[mac] provisional ");
+  Serial.print(why);
+  Serial.printf(" mac=%02X:%02X:%02X:%02X:%02X:%02X (RP2040 board id, not the CYW43 OTP MAC)\n", s_mac[0], s_mac[1], s_mac[2], s_mac[3],
+                s_mac[4], s_mac[5]);
+  Serial.flush();
+}
+
+// The station MAC exists only once the CYW43 is up. Read it with the driver's own calls under the core's async-context lock, in a
+// 3 s hardware-watchdog window: cyw43_wifi_set_up() is what the core's WiFi class runs for a MAC read when neither STA nor AP is initialised
+// (framework-arduinopico libraries/WiFi/src/WiFiClass.cpp:508-517), cyw43_wifi_get_mac() what WiFiClass then returns
+// (libraries/lwIP_CYW43/src/lwIP_CYW43.cpp:36-39, pico-sdk lib/cyw43-driver/src/cyw43_ctrl.c:538-544): the same bytes, so the identity is
+// unchanged. A bring-up that does not return in kMacProbeTimeoutMs resets the board (the feed is held); the next boot sees breadcrumb
+// mac_address + watchdog_timeout and does not touch the radio here (macProbeShouldSkip).
+void resolveMac() {
+  captureBootState();
+  if (fry::macProbeShouldSkip(s_haveCrumb, s_crumbId, s_cause)) {
+    provisionalMac("(the CYW43 bring-up did not finish within 3 s last boot; radio not touched before the banner)");
+    return;
+  }
+  uint8_t mac[6] = {0};
+  s_feedHold = true;
+  watchdog_enable(fry::kMacProbeTimeoutMs, false);  // 3 s window, restarts the countdown; pause_on_debug off so nothing can hold it
+  {
+    LWIPMutex lock;
+    cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_STA, true, CYW43_COUNTRY_WORLDWIDE);
+    cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, mac);
+  }
+  watchdog_enable(fry::kWdtTimeoutMs, false);
+  noteProgress();
+  s_feedHold = false;
+  if (fry::macIsZero(mac)) {
+    provisionalMac("(the CYW43 returned an all-zero MAC)");
+    return;
+  }
+  memcpy(s_mac, mac, 6);
+  s_macReal = true;
+}
+}  // namespace
+
+// Fills `out` always; returns true for the real CYW43 MAC, false for the provisional board-id one (already logged as "[mac] ...").
+// Cached: later callers (setup identity, provisioning AP name) never touch the radio through this path again.
 bool macAddress(uint8_t out[6]) {
   if (!out) return false;
-  // WiFi.macAddress() before any WiFi.begin() runs cyw43_wifi_set_up() (core libraries/WiFi/src/WiFiClass.cpp), i.e. loads the
-  // CYW43 firmware over SPI/PIO and brings the interface up. The CYW43 driver is serviced by the async-context worker from an IRQ;
-  // the call does not take the context lock itself, so it races that worker. Hold the core's own lock (the same one WiFi.begin()
-  // callers and the WireGuard bring-up use) across it.
-  LWIPMutex lock;
-  WiFi.macAddress(out);
-  return true;
+  if (!s_macDone) {
+    s_macDone = true;
+    resolveMac();
+  }
+  memcpy(out, s_mac, 6);
+  return s_macReal;
 }
+
+bool macIsProvisional() { return s_macDone && !s_macReal; }
 
 uint32_t random32() { return rp2040.hwrand32(); }
 
@@ -190,6 +263,7 @@ const char* resetCause() {
 // Prints "[bc] <id> <name> t=<ms>" and flushes, so the line is on the wire BEFORE the step runs; the id also goes to scratch[2]/[3].
 void crumb(uint8_t id) {
   captureBootState();  // the previous run's registers are read (then cleared) before this one overwrites them
+  noteProgress();
   const uint32_t ms = millis();
   watchdog_hw->scratch[kCrumbReg] = fry::crumbWord(id);
   watchdog_hw->scratch[kCrumbMsReg] = ms;
@@ -217,6 +291,7 @@ bool takeFault(uint32_t* pc, uint32_t* lr) {
 
 void markStep(uint8_t step) {
   captureBootState();
+  noteProgress();
   watchdog_hw->scratch[kMarkWordReg] = fry::crashMarkWord(static_cast<fry::CrashStep>(step));
   watchdog_hw->scratch[kMarkUpReg] = millis() / 1000UL;
   // Live trail of the later steps too (provisioning alloc / scan / AP / server, join, register, vpn): same "[bc]" shape.
@@ -237,12 +312,12 @@ bool takeCrashMarker(uint8_t* step, uint32_t* upS) {
 
 void armWatchdog() {
   captureBootState();
-  s_lastProgressMs = millis();
-  paintStack();
   static_assert(fry::kWdtTimeoutMs == 8000, "wdt_policy.h and the armed timeout must agree");
-  rp2040.wdt_begin(8000);
+  s_gov.start(millis(), s_progress);
+  watchdog_enable(fry::kWdtTimeoutMs, false);  // pause_on_debug = false: a debugger / probe attached to SWD can never hold the dog
   s_armed = true;
-  add_repeating_timer_ms(1000, feedTimerCb, nullptr, &s_feedTimer);  // see feedTimerCb: no delay()/yield() overrides
+  add_repeating_timer_ms(500, feedTimerCb, nullptr, &s_feedTimer);  // see feedTimerCb: the only pet; no delay()/yield() overrides
+  paintStack();  // after the arm: the 24 KB paint is quick, but nothing may precede the dog
 }
 
 // The lowest point the main stack has reached, measured against the linker's end of RAM (board_upload.maximum_ram_size in
@@ -283,11 +358,9 @@ FlashInfo flashInfo() {
   return f;
 }
 
-// Progress + pet. armWatchdog() arms the 8 s watchdog; this is called at the end of every loop() pass and per OTA chunk.
-void feedWatchdog() {
-  s_lastProgressMs = millis();
-  if (s_armed) rp2040.wdt_reset();
-}
+// Progress mark only: bumps the counter the feed timer watches (end of every loop() pass, an OTA chunk, a scan, the join hook). The
+// watchdog itself is petted by feedTimerCb alone, and only while this counter keeps advancing (lib/fry_core/wdt_policy.h).
+void feedWatchdog() { noteProgress(); }
 
 bool readButton(int pin) {
   if (pin < 0) return false;
