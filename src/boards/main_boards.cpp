@@ -20,6 +20,7 @@
 #include "alive_line.h"
 #include "board_presets.h"
 #include "boot_policy.h"
+#include "breadcrumb.h"
 #include "crash_marker.h"
 #include "flash_fmt.h"
 #include "fry_board_hal.h"
@@ -178,16 +179,43 @@ void onOwnerKeyChanged() {
 }  // namespace
 
 void setup() {
-  // First thing: capture why the last run ended, then arm the 8 s hardware watchdog (the Pico hang had no way to recover or to say
-  // where it was). Everything below stamps its step into a watchdog scratch register so the next boot can print it.
-  fry::board::armWatchdog();
-  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SetupEnter));
-  Serial.begin(115200);
+  // The very first statement: one line and a flush, before ANY init step. The round-1 image emitted not a single byte before it
+  // reset every ~11 s, so what runs first must be able to say it ran. (The core's main() has already started the USB CDC.)
+  Serial.println("[boot] t0");
+  Serial.flush();
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SetupEntry));
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SerialWait));
+  Serial.begin(115200);  // no-op where the core already did it
 #if defined(FRY_BOARD_PICO)
-  // USB CDC: give the host a moment to open the port, so the boot banner is not lost.
+  // USB CDC: give the host a moment to open the port, so the boot banner is not lost. The watchdog is not armed yet, so this wait
+  // needs no hook.
   for (unsigned long t = millis(); !Serial && millis() - t < 3000;) delay(10);
 #endif
   delay(200);
+  FRY_PRINTF("[boot] serial up t=%lu\n", static_cast<unsigned long>(millis()));
+
+  // Capture why the last run ended BEFORE anything can clear it (arming the watchdog clears the SDK's reboot magic), and say what
+  // the last breadcrumb / HardFault of that run was.
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::BootCapture));
+  FRY_PRINTF("[boot] early reset_cause=%s\n", fry::board::resetCause());
+  {
+    uint8_t crumbId = 0;
+    uint32_t crumbMs = 0;
+    if (fry::board::takeCrumb(&crumbId, &crumbMs)) {
+      FRY_PRINTF("[boot] prev_breadcrumb=%u name=%s at=%lums\n", static_cast<unsigned>(crumbId), fry::crumbName(crumbId),
+                 static_cast<unsigned long>(crumbMs));
+    }
+    uint32_t faultPc = 0, faultLr = 0;
+    if (fry::board::takeFault(&faultPc, &faultLr)) {
+      FRY_PRINTF("[boot] hardfault pc=0x%08lx lr=0x%08lx\n", static_cast<unsigned long>(faultPc), static_cast<unsigned long>(faultLr));
+    }
+  }
+
+  // Arm the 8 s hardware watchdog only now, after the first prints: a reset loop can then no longer hide a hang that happens before
+  // the first byte. Everything below stamps its step into watchdog scratch registers so the next boot can print it.
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::WdtArm));
+  fry::board::armWatchdog();
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SetupEnter));
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SerialUp));
 
 #ifdef FRY_BOARD_BUTTON_OVERRIDE
@@ -199,15 +227,18 @@ void setup() {
   if (s_buttonPin >= 0) pinMode(s_buttonPin, INPUT_PULLUP);  // active low
   fry_wifi::setWaitHook(pollFactoryResetButton);             // a hold is also seen during a (background) join
 
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::MacAddress));
   uint8_t macb[6] = {0};
   fry::board::macAddress(macb);
   char mac[18];
   FRY_SNPRINTF(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", macb[0], macb[1], macb[2], macb[3], macb[4], macb[5]);
 
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::KvIdentity));
   fry_identity::ensureMinerKey(s_minerKey, sizeof(s_minerKey));
   fry_identity::getDeviceName(s_deviceName, sizeof(s_deviceName));
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::Identity));
 
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::Banner));
   // The log only ever shows FEM-<U+2026>last4 (key_policy.h); NONE and the compiled-in FEM-PENDING placeholder stay readable.
   char keyMasked[12];
   const char* keyForLog = "NONE";
@@ -230,8 +261,10 @@ void setup() {
   }
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::BannerDone));
 
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::OtaInit));
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::OtaInit));
   fry_ota::init();
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::ImprovInit));
   fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::ImprovInit));
   fry_improv::init(s_deviceName, s_minerKey);  // no-op unless FRY_HAS_IMPROV
 
@@ -240,16 +273,24 @@ void setup() {
   const bool hasCredentials = fry::hasBootCredentials(fry_config::hasWifi(), fry_config::hasWallet(), fry_config::hasProvDone());
   const bool keyOk = fry::keyAllowsJoin(fry::kBuildKeyModel, s_minerKey[0] != 0);
   if (hasCredentials && !keyOk) FRY_PRINTLN("[boot] wifi credentials stored but no miner key - staying provisionable");
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::PhaseInit));
   setPhase(fry::initialBootPhase(hasCredentials && keyOk));
 
 #if defined(FRY_HAS_DISPLAY)
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::UiSetup));
   fry_ui_setup();
 #endif
 
+  fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SetupDone));
   FRY_PRINTLN("[boot] ready");
 }
 
 void loop() {
+  static bool s_firstPass = true;
+  if (s_firstPass) {
+    s_firstPass = false;
+    fry::board::crumb(static_cast<uint8_t>(fry::Crumb::LoopFirst));
+  }
   emitAliveIfDue();  // every phase: the switch below must not be able to skip it
   fry_ota::loopGuard();
 #if defined(FRY_HAS_DISPLAY)

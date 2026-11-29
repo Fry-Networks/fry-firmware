@@ -89,10 +89,15 @@ void test_hal_feed_is_real() {
   TEST_ASSERT_FALSE_MESSAGE(has(hal, "void feedWatchdog() {}"), "feedWatchdog() is still the no-op");
 }
 
-void test_hal_blocking_waits_feed_under_the_progress_governor() {
+// Round 2: the strong delay()/yield() overrides of round 1 are gone (they sat under every blocking call of the core, USB CDC, CYW43 and
+// LittleFS included, and the Pico W stayed silent). The 8 s watchdog is fed from a repeating timer under the same progress governor.
+void test_hal_feeds_from_a_timer_under_the_progress_governor() {
   const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
-  TEST_ASSERT_TRUE_MESSAGE(has(hal, "wdtShouldFeed("), "delay()/yield() feed must be gated by wdt_policy.h wdtShouldFeed()");
-  TEST_ASSERT_TRUE_MESSAGE(has(hal, "void delay(unsigned long"), "HAL must override the core's weak delay() so a blocking step feeds");
+  TEST_ASSERT_TRUE_MESSAGE(has(hal, "wdtShouldFeed("), "the periodic feed must be gated by wdt_policy.h wdtShouldFeed()");
+  TEST_ASSERT_TRUE_MESSAGE(has(hal, "add_repeating_timer_ms("), "the feed is a repeating timer");
+  TEST_ASSERT_TRUE_MESSAGE(has(hal, "watchdog_update()"), "the timer callback must really pet the watchdog");
+  TEST_ASSERT_FALSE_MESSAGE(has(hal, "void delay(unsigned long"), "no strong delay() override: it sits under USB CDC / CYW43 / LittleFS");
+  TEST_ASSERT_FALSE_MESSAGE(has(hal, "void yield()"), "no strong yield() override");
 }
 
 void test_hal_reset_cause_and_crash_marker() {
@@ -130,15 +135,71 @@ void test_alive_line_also_runs_inside_the_blocking_wait_hook() {
                            "the WiFi join waits through this hook for up to 20 s: it must keep printing [alive]");
 }
 
-void test_watchdog_armed_first_in_setup_and_fed_by_the_loop() {
+// The first statement of setup() prints and flushes; the watchdog is armed only after that first print (a reset loop must not be able
+// to hide a hang that happens before any byte), and before the CYW43 / LittleFS bring-up it is there to catch.
+void test_first_print_then_watchdog_then_everything_else() {
   const std::string m = mustLoad("src/boards/main_boards.cpp");
   const std::string setup = bodyOf(m, "void setup()");
+  const size_t t0 = setup.find("[boot] t0");
+  const size_t flush = setup.find("Serial.flush()");
   const size_t arm = setup.find("armWatchdog()");
-  const size_t serial = setup.find("Serial.begin");
-  TEST_ASSERT_TRUE_MESSAGE(arm != std::string::npos, "setup() must call fry::board::armWatchdog()");
-  TEST_ASSERT_TRUE_MESSAGE(serial != std::string::npos && arm < serial, "the watchdog is armed before Serial.begin / the 3 s wait");
+  const size_t mac = setup.find("macAddress(");
+  const size_t kv = setup.find("ensureMinerKey(");
+  TEST_ASSERT_TRUE_MESSAGE(t0 != std::string::npos, "setup() must print \"[boot] t0\"");
+  TEST_ASSERT_TRUE_MESSAGE(setup.find_first_not_of(" \t\n", setup.find('{') + 1) == setup.find("//"), "setup() starts with its comment");
+  TEST_ASSERT_TRUE_MESSAGE(t0 < setup.find("fry::board::crumb("), "the t0 print comes before every other step");
+  TEST_ASSERT_TRUE_MESSAGE(flush != std::string::npos && flush < arm, "the first print is flushed before the watchdog arms");
+  TEST_ASSERT_TRUE_MESSAGE(arm != std::string::npos && t0 < arm, "the watchdog is armed after the first print");
+  TEST_ASSERT_TRUE_MESSAGE(arm < mac && arm < kv, "the watchdog is armed before the CYW43 and LittleFS bring-up");
   const std::string loop = bodyOf(m, "void loop()");
   TEST_ASSERT_TRUE(has(loop, "feedWatchdog()"));
+}
+
+// Every init step is announced (printed + flushed, id into a scratch register) BEFORE it runs, in boot order.
+void test_breadcrumb_before_every_init_step() {
+  const std::string m = mustLoad("src/boards/main_boards.cpp");
+  const std::string setup = bodyOf(m, "void setup()");
+  const char* order[] = {"Crumb::SetupEntry", "Crumb::SerialWait", "Crumb::BootCapture", "Crumb::WdtArm",       "Crumb::MacAddress",
+                         "Crumb::KvIdentity", "Crumb::Banner",     "Crumb::OtaInit",     "Crumb::ImprovInit",   "Crumb::PhaseInit",
+                         "Crumb::SetupDone"};
+  size_t last = 0;
+  for (size_t i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
+    const size_t at = setup.find(order[i]);
+    TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, order[i]);
+    TEST_ASSERT_TRUE_MESSAGE(at >= last, order[i]);
+    last = at;
+  }
+  const size_t macCrumb = setup.find("Crumb::MacAddress");
+  TEST_ASSERT_TRUE_MESSAGE(macCrumb < setup.find("fry::board::macAddress("), "the mac_address crumb precedes the CYW43 bring-up");
+  TEST_ASSERT_TRUE_MESSAGE(setup.find("Crumb::KvIdentity") < setup.find("ensureMinerKey("), "the kv_identity crumb precedes the LittleFS mount");
+  TEST_ASSERT_TRUE_MESSAGE(setup.find("Crumb::PhaseInit") < setup.find("setPhase("), "the phase_init crumb precedes the portal / scan / WebServer");
+  TEST_ASSERT_TRUE_MESSAGE(has(bodyOf(m, "void loop()"), "Crumb::LoopFirst"), "loop() announces its first pass");
+  TEST_ASSERT_TRUE_MESSAGE(has(m, "prev_breadcrumb="), "the next boot prints the last breadcrumb of the run that ended");
+  TEST_ASSERT_TRUE_MESSAGE(has(m, "[boot] hardfault pc="), "the next boot prints the pc / lr of a HardFault");
+}
+
+void test_hal_breadcrumb_register_is_not_the_crash_marker() {
+  const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
+  TEST_ASSERT_TRUE(has(hal, "kCrumbReg = 2"));
+  TEST_ASSERT_TRUE(has(hal, "kCrumbMsReg = 3"));
+  TEST_ASSERT_TRUE(has(hal, "kMarkWordReg = 0"));
+  const std::string crumb = bodyOf(hal, "void crumb(uint8_t id)");
+  TEST_ASSERT_TRUE_MESSAGE(has(crumb, "captureBootState()"), "the previous run's registers are read before they are overwritten");
+  TEST_ASSERT_TRUE_MESSAGE(has(crumb, "Serial.flush()"), "the breadcrumb line is flushed before the step runs");
+}
+
+void test_hal_hardfault_handler_records_pc_and_reboots() {
+  const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
+  TEST_ASSERT_TRUE_MESSAGE(has(hal, "void isr_hardfault(void)"), "the default HardFault handler spins with interrupts masked (USB dies)");
+  TEST_ASSERT_TRUE(has(hal, "0xFA1100FE"));
+  TEST_ASSERT_TRUE(has(hal, "watchdog_reboot"));
+}
+
+void test_hal_mac_read_holds_the_cyw43_lock() {
+  const std::string hal = mustLoad("src/hal/board_hal_rp2040.cpp");
+  const std::string mac = bodyOf(hal, "bool macAddress(");
+  TEST_ASSERT_TRUE_MESSAGE(has(mac, "LWIPMutex"), "WiFi.macAddress() runs cyw43_wifi_set_up(): hold the async-context lock");
+  TEST_ASSERT_TRUE(mac.find("LWIPMutex lock;") < mac.find("WiFi.macAddress(out)"));
 }
 
 void test_banner_prints_reset_cause_and_crash_marker() {
@@ -191,12 +252,16 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_hal_arms_an_8s_watchdog);
   RUN_TEST(test_hal_feed_is_real);
-  RUN_TEST(test_hal_blocking_waits_feed_under_the_progress_governor);
+  RUN_TEST(test_hal_feeds_from_a_timer_under_the_progress_governor);
   RUN_TEST(test_hal_reset_cause_and_crash_marker);
   RUN_TEST(test_hal_reports_stack_headroom_against_the_linker_limit);
   RUN_TEST(test_alive_line_in_every_phase);
   RUN_TEST(test_alive_line_also_runs_inside_the_blocking_wait_hook);
-  RUN_TEST(test_watchdog_armed_first_in_setup_and_fed_by_the_loop);
+  RUN_TEST(test_first_print_then_watchdog_then_everything_else);
+  RUN_TEST(test_breadcrumb_before_every_init_step);
+  RUN_TEST(test_hal_breadcrumb_register_is_not_the_crash_marker);
+  RUN_TEST(test_hal_hardfault_handler_records_pc_and_reboots);
+  RUN_TEST(test_hal_mac_read_holds_the_cyw43_lock);
   RUN_TEST(test_banner_prints_reset_cause_and_crash_marker);
   RUN_TEST(test_bootloader_command_exists);
   RUN_TEST(test_usb_reset_interface_not_disabled);

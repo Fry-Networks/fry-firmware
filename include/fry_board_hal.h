@@ -33,6 +33,11 @@ const char* resetCause();
 // Crash marker (lib/fry_core/crash_marker.h): stamp the step being entered; at the next boot read and clear what the last run left.
 void markStep(uint8_t step);
 bool takeCrashMarker(uint8_t* step, uint32_t* upS);
+// Boot breadcrumb (lib/fry_core/breadcrumb.h): prints "[bc] <id> <name> t=<ms>" (flushed) and stores the id in a watchdog scratch
+// register; takeCrumb() returns the previous run's last one, takeFault() the pc / lr of the HardFault that ended it.
+void crumb(uint8_t id);
+bool takeCrumb(uint8_t* id, uint32_t* ms);
+bool takeFault(uint32_t* pc, uint32_t* lr);
 // Worst-case headroom of the main stack in bytes (high-water, painted at armWatchdog()), or -1 when not measurable.
 int32_t stackFree();
 // Reboots into the USB bootloader (BOOTSEL). Never returns; boards without one just restart.

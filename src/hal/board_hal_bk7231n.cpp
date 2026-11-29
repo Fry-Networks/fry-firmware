@@ -86,6 +86,9 @@ const char* resetCause() { return resetReason(); }
 // ROM bootloader). Here they are inert: no marker survives, the stack headroom is "not measurable", a bootloader request restarts.
 void markStep(uint8_t) {}
 bool takeCrashMarker(uint8_t*, uint32_t*) { return false; }
+void crumb(uint8_t) {}
+bool takeCrumb(uint8_t*, uint32_t*) { return false; }
+bool takeFault(uint32_t*, uint32_t*) { return false; }
 int32_t stackFree() { return -1; }
 void rebootToBootloader() { restart(); }
 
