@@ -92,6 +92,10 @@ bool takeCrumb(uint8_t*, uint32_t*) { return false; }
 bool takeFault(uint32_t*, uint32_t*) { return false; }
 int32_t stackFree() { return -1; }
 void rebootToBootloader() { restart(); }
+void bootOk() {}
+void bootselWindow() {}
+uint32_t bootAttemptsAtEntry() { return 0; }
+bool hostConnected() { return true; }
 
 bool readButton(int pin) {
   if (pin < 0) return false;

@@ -10,6 +10,7 @@
 #include "breadcrumb.h"
 #include "crash_marker.h"
 #include "mac_policy.h"
+#include "recovery_kit.h"
 #include "wdt_policy.h"
 
 void setUp() {}
@@ -206,6 +207,86 @@ void test_bootsel_matcher_accepts_crlf_and_a_noisy_prefix_and_rearms() {
   TEST_ASSERT_TRUE(fired);
 }
 
+// ---- D4 recovery kit (lib/fry_core/recovery_kit.h) ----
+void test_boot_attempt_counts_unfinished_boots_and_trips_at_two() {
+  uint32_t w = 0, next = 0;
+  // power-on / cleared register: first unfinished boot -> count 1, no bootloader
+  TEST_ASSERT_FALSE(fry::bootAttemptEnter(w, &next));
+  TEST_ASSERT_EQUAL_UINT32(1u, fry::bootAttemptDecode(next));
+  w = next;
+  // second boot in a row that never reached boot-ok: count 2, still runs the image
+  TEST_ASSERT_FALSE(fry::bootAttemptEnter(w, &next));
+  TEST_ASSERT_EQUAL_UINT32(2u, fry::bootAttemptDecode(next));
+  w = next;
+  // third boot: two unfinished boots already -> bootloader, counter cleared on the way in
+  TEST_ASSERT_TRUE(fry::bootAttemptEnter(w, &next));
+  TEST_ASSERT_EQUAL_UINT32(0u, fry::bootAttemptDecode(next));
+}
+
+void test_boot_ok_clears_the_counter_so_a_healthy_image_never_trips() {
+  uint32_t w = 0, next = 0;
+  for (int i = 0; i < 50; i++) {
+    TEST_ASSERT_FALSE(fry::bootAttemptEnter(w, &next));
+    TEST_ASSERT_EQUAL_UINT32(1u, fry::bootAttemptDecode(next));
+    w = fry::bootAttemptOkWord();  // first loop pass reached
+    TEST_ASSERT_EQUAL_UINT32(0u, fry::bootAttemptDecode(w));
+  }
+}
+
+void test_boot_attempt_ignores_foreign_scratch3_values() {
+  // what older images left in scratch[3]: a millis value, a HardFault lr, all-ones, all-zero
+  const uint32_t foreign[] = {0u, 0xFFFFFFFFu, 654u, 0x10001234u, 0xB7C00005u, 0xFA1100FEu, 0xB0A6FFFFu};
+  for (size_t i = 0; i < sizeof(foreign) / sizeof(foreign[0]); i++) {
+    uint32_t next = 9;
+    TEST_ASSERT_EQUAL_UINT32(0u, fry::bootAttemptDecode(foreign[i]));
+    TEST_ASSERT_FALSE(fry::bootAttemptEnter(foreign[i], &next));
+    TEST_ASSERT_EQUAL_UINT32(1u, fry::bootAttemptDecode(next));
+  }
+  TEST_ASSERT_EQUAL_UINT32(2u, fry::kBootAttemptLimit);
+  TEST_ASSERT_EQUAL_UINT32(0xFFFFu, fry::bootAttemptDecode(fry::bootAttemptWord(0x12345u)));  // saturates, never wraps to 0
+}
+
+void test_boot_attempt_word_does_not_collide_with_crumb_or_marker_magic() {
+  uint8_t id = 0, step = 0;
+  const uint32_t w = fry::bootAttemptWord(1);
+  TEST_ASSERT_FALSE(fry::crumbDecode(w, &id));
+  TEST_ASSERT_FALSE(fry::crashMarkDecode(w, &step));
+  TEST_ASSERT_FALSE(fry::faultWordIsHardfault(w));
+}
+
+void test_crumb_time_shares_scratch2_with_the_id() {
+  uint8_t id = 0;
+  const uint32_t w = fry::crumbWordMs(5, 654);
+  TEST_ASSERT_TRUE(fry::crumbDecode(w, &id));
+  TEST_ASSERT_EQUAL_UINT8(5, id);
+  TEST_ASSERT_EQUAL_UINT32(512u, fry::crumbWordMsOf(w));  // 654 ms -> 2 * 256
+  TEST_ASSERT_EQUAL_UINT32(0xFF00u, fry::crumbWordMsOf(fry::crumbWordMs(5, 10u * 1000u * 1000u)));  // saturates
+  TEST_ASSERT_EQUAL_UINT32(0u, fry::crumbWordMsOf(fry::crumbWord(5)));
+}
+
+void test_bootsel_window_is_2500ms_extended_by_dtr_and_capped() {
+  TEST_ASSERT_EQUAL_UINT32(2500u, fry::kBootselWindowMs);
+  TEST_ASSERT_TRUE(fry::bootselWindowOpen(1000, 1000, 0));
+  TEST_ASSERT_TRUE(fry::bootselWindowOpen(1000 + 2499, 1000, 0));
+  TEST_ASSERT_FALSE(fry::bootselWindowOpen(1000 + 2500, 1000, 0));   // no host: closes at 2.5 s
+  // host opened the port at +2000: kept open 1.5 s past that
+  TEST_ASSERT_TRUE(fry::bootselWindowOpen(1000 + 3400, 1000, 1000 + 2000));
+  TEST_ASSERT_FALSE(fry::bootselWindowOpen(1000 + 3500, 1000, 1000 + 2000));
+  // but never past 4 s in total
+  TEST_ASSERT_FALSE(fry::bootselWindowOpen(1000 + 4000, 1000, 1000 + 3900));
+  // millis wrap
+  TEST_ASSERT_TRUE(fry::bootselWindowOpen(100u, 0xFFFFFF00u, 0));
+}
+
+void test_stall_backstop_fires_after_cap_plus_hardware_timeout_plus_grace() {
+  TEST_ASSERT_FALSE(fry::wdtBackstopDue(1000 + 15000 + 8000, 1000));  // the hardware dog is still allowed to do its job
+  TEST_ASSERT_TRUE(fry::wdtBackstopDue(1000 + 15000 + 8000 + 1000, 1000));
+  TEST_ASSERT_TRUE(fry::wdtBackstopDue(100u, 0xFFFF8000u));          // wrap
+  TEST_ASSERT_FALSE(fry::macWindowBackstopDue(5000 + 3999, 5000));
+  TEST_ASSERT_TRUE(fry::macWindowBackstopDue(5000 + 4000, 5000));
+  TEST_ASSERT_TRUE(fry::macWindowBackstopDue(2000u, 0xFFFFF000u));   // wrap
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_alive_first_call_is_due_then_every_5s);
@@ -229,5 +310,12 @@ int main(int, char**) {
   RUN_TEST(test_crash_steps_are_distinct_and_named);
   RUN_TEST(test_bootsel_matcher_fires_on_the_exact_line_only);
   RUN_TEST(test_bootsel_matcher_accepts_crlf_and_a_noisy_prefix_and_rearms);
+  RUN_TEST(test_boot_attempt_counts_unfinished_boots_and_trips_at_two);
+  RUN_TEST(test_boot_ok_clears_the_counter_so_a_healthy_image_never_trips);
+  RUN_TEST(test_boot_attempt_ignores_foreign_scratch3_values);
+  RUN_TEST(test_boot_attempt_word_does_not_collide_with_crumb_or_marker_magic);
+  RUN_TEST(test_crumb_time_shares_scratch2_with_the_id);
+  RUN_TEST(test_bootsel_window_is_2500ms_extended_by_dtr_and_capped);
+  RUN_TEST(test_stall_backstop_fires_after_cap_plus_hardware_timeout_plus_grace);
   return UNITY_END();
 }

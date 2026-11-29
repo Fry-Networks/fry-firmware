@@ -13,6 +13,13 @@ namespace fry {
 constexpr uint32_t kMacProbeTimeoutMs = 3000;
 constexpr uint8_t kCrumbMacAddressId = 5;  // fry::Crumb::MacAddress
 
+// The same software backstop for the short MAC window: the hardware dog is armed for kMacProbeTimeoutMs, so a window that has been
+// open for that plus a grace second without closing means the hardware did not reset the chip; the timer interrupt forces it.
+constexpr uint32_t kMacProbeBackstopGraceMs = 1000;
+inline bool macWindowBackstopDue(uint32_t nowMs, uint32_t windowStartMs) {
+  return static_cast<uint32_t>(nowMs - windowStartMs) >= kMacProbeTimeoutMs + kMacProbeBackstopGraceMs;
+}
+
 // Skip the radio read this boot? True when the previous run died (watchdog, not a power cycle or a deliberate reboot) inside the
 // mac_address step.
 inline bool macProbeShouldSkip(bool haveCrumb, uint8_t crumbId, const char* resetCause) {
