@@ -23,7 +23,20 @@ struct FlashInfo {
 };
 FlashInfo flashInfo();
 
+// Arms the hardware watchdog (Pico: 8 s, lib/fry_core/wdt_policy.h). Call first in setup(); a no-op where it is armed elsewhere.
+void armWatchdog();
+// A pet that also records PROGRESS (lib/fry_core/wdt_policy.h): the end of a loop() pass, an OTA chunk.
 void feedWatchdog();
+// Short token for the boot banner: "power_on", "watchdog_timeout" (the armed watchdog fired), "watchdog_reboot" (a deliberate
+// restart() / OTA reboot) or "unknown".
+const char* resetCause();
+// Crash marker (lib/fry_core/crash_marker.h): stamp the step being entered; at the next boot read and clear what the last run left.
+void markStep(uint8_t step);
+bool takeCrashMarker(uint8_t* step, uint32_t* upS);
+// Worst-case headroom of the main stack in bytes (high-water, painted at armWatchdog()), or -1 when not measurable.
+int32_t stackFree();
+// Reboots into the USB bootloader (BOOTSEL). Never returns; boards without one just restart.
+void rebootToBootloader();
 bool readButton(int pin);  // active-low reset button helper
 
 }  // namespace board

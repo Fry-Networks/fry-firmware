@@ -17,8 +17,10 @@
 #include "../core/trigger_hooks.h"
 #include "../core/vpn_relay.h"
 #include "../core/wifi_station.h"
+#include "alive_line.h"
 #include "board_presets.h"
 #include "boot_policy.h"
+#include "crash_marker.h"
 #include "flash_fmt.h"
 #include "fry_board_hal.h"
 #include "heap_gate.h"
@@ -54,20 +56,36 @@ fry::ResetButton s_resetButton;
 fry::JoinRetry s_joinRetry;  // background retry of the stored network
 unsigned long s_lastResetHintMs = 0;
 unsigned long s_lastHealthLogMs = 0;
+fry::AliveCadence s_alive;  // "[alive]" every 5 s in every phase (lib/fry_core/alive_line.h)
 char s_minerKey[40] = "FEM-PENDING";
 char s_deviceName[32] = {0};
 int s_buttonPin = -1;
+
+// "[alive] phase=<name> up=<s> heap=<free> stack_free=<n>" every 5 s, whatever the phase. AwaitingProvisioning used to log nothing
+// periodic at all, so a board that stopped there was indistinguishable from an idle one. Also called from the wait hook, so a join
+// or a scan that blocks for seconds keeps the line coming.
+void emitAliveIfDue() {
+  const uint32_t now = static_cast<uint32_t>(millis());
+  if (!s_alive.due(now)) return;
+  char line[112];
+  fry::formatAliveLine(line, sizeof(line), fry::alivePhaseName(s_phase), now, fry::board::freeHeap(), fry::board::stackFree());
+  Serial.println(line);
+}
 
 // The only way to change phase: routing every transition through the policy means no call site can forget to bring the
 // provisioning transport up (lib/fry_core/boot_policy.h).
 void setPhase(BootPhase phase) {
   s_phase = phase;
+  fry::board::markStep(static_cast<uint8_t>(phase == BootPhase::Ready        ? fry::CrashStep::PhaseReady
+                                            : phase == BootPhase::ConnectingWifi ? fry::CrashStep::PhaseConnecting
+                                                                                 : fry::CrashStep::PhaseAwaiting));
   if (s_bootPolicy.onPhaseEntry(phase)) fry_provisioning::init(s_deviceName, s_minerKey);
 }
 
 // Recovery of last resort, polled in every phase. Clears stored WiFi credentials and wallet so the board comes back up advertising
 // for provisioning; fry_config::factoryReset() keeps the salt and miner key, so the server identity survives.
 void pollFactoryResetButton() {
+  emitAliveIfDue();  // this is also the wait hook of the (up to 20 s) WiFi join
   if (s_buttonPin < 0) return;
   const unsigned long now = millis();
   const bool pressed = fry::board::readButton(s_buttonPin);
@@ -102,6 +120,7 @@ void attemptWifiConnect() {
   fry_config::getWifi(ssid, sizeof(ssid), pass, sizeof(pass));
 
   fry::ProvErr err = fry::ProvErr::None;
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::WifiJoin));
   if (fry_wifi::connect(ssid, pass, WIFI_CONNECT_TIMEOUT_MS, &err)) {
     fry_provisioning::notifyWifiUp();
     if (s_joinRetry.failures() > 0) {
@@ -110,7 +129,9 @@ void attemptWifiConnect() {
     s_joinRetry.onSuccess();
     // Registration is one optional subsystem, not a boot gate: it reports its own outcome via notifyApiOk()/notifyApiFail(), and
     // the relay hook and the Ready-phase report loop start whether or not it succeeds.
+    fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::Register));
     fry_trigger_register_now();
+    fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::VpnStart));
     fry_trigger_start_vpn();
     fry_ota::noteStartupDone();
     setPhase(BootPhase::Ready);
@@ -157,12 +178,17 @@ void onOwnerKeyChanged() {
 }  // namespace
 
 void setup() {
+  // First thing: capture why the last run ended, then arm the 8 s hardware watchdog (the Pico hang had no way to recover or to say
+  // where it was). Everything below stamps its step into a watchdog scratch register so the next boot can print it.
+  fry::board::armWatchdog();
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SetupEnter));
   Serial.begin(115200);
 #if defined(FRY_BOARD_PICO)
   // USB CDC: give the host a moment to open the port, so the boot banner is not lost.
   for (unsigned long t = millis(); !Serial && millis() - t < 3000;) delay(10);
 #endif
   delay(200);
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::SerialUp));
 
 #ifdef FRY_BOARD_BUTTON_OVERRIDE
   s_buttonPin = FRY_RESET_BUTTON_PIN;
@@ -180,6 +206,7 @@ void setup() {
 
   fry_identity::ensureMinerKey(s_minerKey, sizeof(s_minerKey));
   fry_identity::getDeviceName(s_deviceName, sizeof(s_deviceName));
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::Identity));
 
   // The log only ever shows FEM-<U+2026>last4 (key_policy.h); NONE and the compiled-in FEM-PENDING placeholder stay readable.
   char keyMasked[12];
@@ -192,8 +219,20 @@ void setup() {
   }
   FRY_PRINTF("FRY boot v%s chip=%s mac=%s minerkey=%s\n", FRY_FIRMWARE_VERSION, FRY_CHIP, mac, keyForLog);
   FRY_PRINTF("[boot] reset_reason=%u os=%s\n", static_cast<unsigned>(fry_hwapi::resetReason()), FRY_BUILD_ENV);
+  FRY_PRINTF("[boot] reset_cause=%s\n", fry::board::resetCause());
+  {
+    // What the previous run was doing when it died (a watchdog scratch register survives a watchdog reset, not a power cycle).
+    uint8_t lastStep = 0;
+    uint32_t markUpS = 0;
+    if (fry::board::takeCrashMarker(&lastStep, &markUpS)) {
+      FRY_PRINTF("[boot] crash_marker step=%s up=%lus\n", fry::crashStepName(lastStep), static_cast<unsigned long>(markUpS));
+    }
+  }
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::BannerDone));
 
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::OtaInit));
   fry_ota::init();
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::ImprovInit));
   fry_improv::init(s_deviceName, s_minerKey);  // no-op unless FRY_HAS_IMPROV
 
   // A board with stored credentials skips straight to the join; the transport starts lazily if that join fails. A USER_SUPPLIED
@@ -211,6 +250,7 @@ void setup() {
 }
 
 void loop() {
+  emitAliveIfDue();  // every phase: the switch below must not be able to skip it
   fry_ota::loopGuard();
 #if defined(FRY_HAS_DISPLAY)
   fry_ui_loop();

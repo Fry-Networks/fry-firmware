@@ -20,6 +20,7 @@
 #include "config.h"
 #include "device_status.h"
 #include "dns_catchall.h"
+#include "crash_marker.h"
 #include "flash_fmt.h"
 #include "fry_board_hal.h"
 #include "key_policy.h"
@@ -312,6 +313,7 @@ void init(const char* deviceName, const char* minerKey) {
   s_apSecure = !fry::keyAllowsJoin(fry::kBuildKeyModel, minerKey && minerKey[0]);
   if (s_apSecure) ensureApCode();
 
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::ProvAlloc));
   if (!s_scanCache) s_scanCache = new (std::nothrow) ScanEntry[kMaxScanEntries];
   if (!s_dns) s_dns = new (std::nothrow) fry_boards::DnsCatchAll();
   if (!s_server) s_server = new (std::nothrow) WebServer(80);
@@ -327,16 +329,20 @@ void init(const char* deviceName, const char* minerKey) {
   }
 
   // Pre-scan in STA mode BEFORE bringing the AP up: scanning while the AP serves clients is unreliable on these radios.
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::ProvScan));
   WiFi.mode(WIFI_STA);
   cacheScan();
+  fry::board::feedWatchdog();  // a scan of a crowded band is several seconds; it is progress, not a hang
 
   uint8_t mac[6] = {0};
   fry::board::macAddress(mac);
   FRY_SNPRINTF(s_apName, sizeof(s_apName), "FRY-SETUP-%02X%02X%02X", mac[3], mac[4], mac[5]);
 
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::ProvAp));
   startAp();
   s_apActive = true;
   touch();
+  fry::board::markStep(static_cast<uint8_t>(fry::CrashStep::ProvServer));
 
   s_server->on("/", HTTP_GET, handleRoot);
   s_server->on("/info", HTTP_GET, handleInfo);
