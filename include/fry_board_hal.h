@@ -56,6 +56,22 @@ uint32_t bootAttemptsAtEntry();
 bool hostConnected();
 bool readButton(int pin);  // active-low reset button helper
 
+// Radio gate (lib/fry_core/radio_gate.h, src/hal/radio_rp2040.cpp). Every path that reaches WiFi / cyw43 asks radioReady() FIRST: true only when the
+// CYW43 bring-up returned 0 AND the driver's async context exists. When it is not up it logs "[wifi] cyw43 init failed rc=<rc>" once, retries the init
+// once after 2 s and otherwise returns false (the board keeps running without a radio, serviceable over USB). radioInitRc(): the stored return code of
+// cyw43_arch_init_with_country (-99 = never called). Boards without this problem return true / 0.
+bool radioReady();
+int radioInitRc();
+// Anti-lockout boot guard (lib/fry_core/boot_guard.h; Pico only, inert elsewhere). guardStage(id): the init stage about to run (0 = none, clears the
+// record); guardClear(): "[boot] ready"; guardBoot(): in setup() after the FRY-BOOTSEL window - when the previous run died inside a guarded stage it
+// prints the crash stage for 2 s (dog fed), clears the record, turns the dog off and enters the USB bootloader. watchdogCausedReboot() / guardPrevStage():
+// the banner fields.
+void guardStage(uint8_t stage);
+void guardClear();
+void guardBoot();
+bool watchdogCausedReboot();
+const char* guardPrevStage();
+
 }  // namespace board
 }  // namespace fry
 

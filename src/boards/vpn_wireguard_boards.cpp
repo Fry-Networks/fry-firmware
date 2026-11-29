@@ -142,6 +142,7 @@ bool ensureKeypair(char pubOut[45]) {
 }
 
 void provisionTick() {
+  if (!fry::board::radioReady()) return;  // D5: WiFi.localIP() / the TLS client below need a live CYW43 context
   if (fry_config::hasVpnConfig()) return;  // never re-provisions an existing config
 
   const unsigned long now = millis();
@@ -382,6 +383,7 @@ void init() {
 }
 
 void tick() {
+  if (!fry::board::radioReady()) return;  // D5: no tunnel work without the radio (the driver context is NULL)
   if (s_initialized) {
     bool up;
     {

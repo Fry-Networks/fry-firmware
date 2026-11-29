@@ -7,17 +7,20 @@
 #include <WiFi.h>
 
 #include "bootsel_cmd.h"
+#include "fry_board_hal.h"
 
 namespace {
+// D5: every forward asks fry::board::radioReady() first - with the CYW43 driver context NULL a WiFi call faults (D4R2). No radio: an empty / failed
+// scan, so Improv answers "no networks" instead of the board dying; the serial recovery paths keep working.
 struct FryPicoWifiScanCompat {
-  WiFiMode_t getMode() { return WiFi.getMode(); }
-  void mode(WiFiMode_t m) { WiFi.mode(m); }
-  int scanNetworks(bool async, bool /*showHidden*/) { return WiFi.scanNetworks(async); }
-  int scanComplete() { return WiFi.scanComplete(); }
-  void scanDelete() { WiFi.scanDelete(); }
-  String SSID(int i) { return String(WiFi.SSID(static_cast<uint8_t>(i))); }
-  int32_t RSSI(int i) { return WiFi.RSSI(static_cast<uint8_t>(i)); }
-  uint8_t encryptionType(int i) { return WiFi.encryptionType(static_cast<uint8_t>(i)); }
+  WiFiMode_t getMode() { return fry::board::radioReady() ? WiFi.getMode() : WIFI_OFF; }
+  void mode(WiFiMode_t m) { if (fry::board::radioReady()) WiFi.mode(m); }
+  int scanNetworks(bool async, bool /*showHidden*/) { return fry::board::radioReady() ? WiFi.scanNetworks(async) : -2; }  // -2 = WIFI_SCAN_FAILED
+  int scanComplete() { return fry::board::radioReady() ? WiFi.scanComplete() : -2; }
+  void scanDelete() { if (fry::board::radioReady()) WiFi.scanDelete(); }
+  String SSID(int i) { return fry::board::radioReady() ? String(WiFi.SSID(static_cast<uint8_t>(i))) : String(); }
+  int32_t RSSI(int i) { return fry::board::radioReady() ? WiFi.RSSI(static_cast<uint8_t>(i)) : 0; }
+  uint8_t encryptionType(int i) { return fry::board::radioReady() ? WiFi.encryptionType(static_cast<uint8_t>(i)) : ENC_TYPE_NONE; }
 };
 FryPicoWifiScanCompat fry_pico_wifi_scan;
 

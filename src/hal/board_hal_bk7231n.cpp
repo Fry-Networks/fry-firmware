@@ -97,6 +97,15 @@ void bootselWindow() {}
 uint32_t bootAttemptsAtEntry() { return 0; }
 bool hostConnected() { return true; }
 
+// Radio gate / boot guard (include/fry_board_hal.h): the Pico-only recovery pieces are inert here.
+bool radioReady() { return true; }
+int radioInitRc() { return 0; }
+void guardStage(uint8_t) {}
+void guardClear() {}
+void guardBoot() {}
+bool watchdogCausedReboot() { return false; }
+const char* guardPrevStage() { return "none"; }
+
 bool readButton(int pin) {
   if (pin < 0) return false;
   return digitalRead(pin) == LOW;
