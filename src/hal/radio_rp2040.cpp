@@ -53,7 +53,10 @@ extern bool __isPicoW;  // cores/rp2040/cyw43_wrappers.cpp:149
 namespace {
 
 fry::RadioGate g_gate;
-bool g_tripped = false;  // this boot follows a death inside a guarded stage: the radio is not touched, setup() reports and enters BOOTSEL
+bool g_tripped = false;  // kGuardBootLoopCap consecutive stage deaths: the radio is not touched, setup() reports and enters BOOTSEL
+bool g_continued = false;  // the previous run died inside a stage but the loop cap is not reached: boot normally, log it
+bool g_ready = false;      // "[boot] ready" reached: runtime stages (a later WG_INIT, SOFTAP restart, reconnect) never arm the magic
+uint32_t g_fails = 0;
 uint8_t g_prevStage = 0;
 uint32_t g_reason = 0;
 
@@ -64,11 +67,13 @@ void clearRec() { fry::guardClear(&g_rec); }
 // constructor(102): after D4's constructor(101) (boot-attempt counter + early 8 s dog), before main() and so before initVariant -> the radio init.
 __attribute__((constructor(102), used)) void guardSnapshot() {
   g_reason = watchdog_hw->reason;
-  if (fry::guardTrips(g_rec, g_reason)) {
-    g_tripped = true;
-    g_prevStage = fry::guardStageOf(g_rec);
-  }
-  clearRec();  // this run starts with no stage; a trip is remembered in g_prevStage
+  const fry::GuardDecision d = fry::guardBootDecision(g_rec, g_reason);
+  if (d.verdict != fry::GuardVerdict::Clean) g_prevStage = fry::guardStageOf(g_rec);
+  g_tripped = d.verdict == fry::GuardVerdict::Bootsel;
+  g_continued = d.verdict == fry::GuardVerdict::Continue;
+  g_fails = d.fails;
+  clearRec();  // this run starts with no stage; the death is remembered in g_prevStage / g_fails
+  fry::guardSetFails(&g_rec, d.fails);  // the loop count survives every stage end until guardReady()
 }
 
 // The one retry (radioReady(), 2 s after the first failure): the same init call, same stage mark, same stored rc.
@@ -122,7 +127,7 @@ bool radioReady() {
 int radioInitRc() { return g_gate.rc; }
 
 void guardStage(uint8_t stage) {
-  if (stage == fry::GS_NONE) {
+  if (stage == fry::GS_NONE || g_ready) {  // after [boot] ready a "stage" only ends the (already ended) previous one: never arms the magic
     clearRec();
   } else {
     fry::guardSet(&g_rec, stage);
@@ -131,16 +136,29 @@ void guardStage(uint8_t stage) {
 
 void guardClear() { clearRec(); }
 
+// "[boot] ready": every boot stage got through. Wipes the stage and the loop count; from here on guardStage() cannot arm the magic.
+void guardReady() {
+  g_ready = true;
+  fry::guardReadyRec(&g_rec);
+}
+
 bool watchdogCausedReboot() { return (g_reason & (fry::kGuardReasonTimer | fry::kGuardReasonForce)) != 0; }
 
 const char* guardPrevStage() { return fry::guardStageName(g_prevStage); }
 
 // setup(), right after the FRY-BOOTSEL window and before any radio / flash step.
 void guardBoot() {
+  if (g_continued) {
+    Serial.printf("[guard] previous run died in stage %s (%u), watchdog_caused_reboot=%d: boot %lu of %lu, booting normally\n", fry::guardStageName(g_prevStage),
+                  static_cast<unsigned>(g_prevStage), watchdogCausedReboot() ? 1 : 0, static_cast<unsigned long>(g_fails),
+                  static_cast<unsigned long>(fry::kGuardBootLoopCap));
+    Serial.flush();
+    return;
+  }
   if (!g_tripped) return;
   uint32_t pc = 0, lr = 0;
   const bool fault = takeFault(&pc, &lr);
-  Serial.printf("[guard] TRIPPED: previous run died in stage %s (%u) watchdog_caused_reboot=%d reason=0x%lx%s\n", fry::guardStageName(g_prevStage),
+  Serial.printf("[guard] TRIPPED: %lu boots in a row died in a guarded stage, last in %s (%u) watchdog_caused_reboot=%d reason=0x%lx%s\n", static_cast<unsigned long>(g_fails), fry::guardStageName(g_prevStage),
                 static_cast<unsigned>(g_prevStage), watchdogCausedReboot() ? 1 : 0, static_cast<unsigned long>(g_reason), fault ? " (HardFault)" : "");
   if (fault) Serial.printf("[guard] fault pc=0x%08lx lr=0x%08lx\n", static_cast<unsigned long>(pc), static_cast<unsigned long>(lr));
   Serial.println("[guard] entering the USB bootloader in 2 s (reflash the board)");
@@ -150,8 +168,9 @@ void guardBoot() {
     delay(50);
   }
   clearRec();
+  fry::guardReadyRec(&g_rec);  // the next image starts with no stage and no loop count
   hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);  // dog off: the ROM leaves a running dog running (D3 symptom)
-  reset_usb_boot(0, 0);  // -> __wrap_rom_reset_usb_boot (src/hal/rp2040_recovery.h): dog off again, boot-attempt counter cleared, then the ROM
+  reset_usb_boot(0, 0);  // -> D4's ROM-entry link wrap (src/hal/rp2040_recovery.h): dog off again, boot-attempt counter cleared, then the ROM
   for (;;) {
   }
 }
