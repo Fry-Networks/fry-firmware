@@ -4,7 +4,12 @@
 which reads `manifest.json` and picks the build from the chip it detects. ESP8266 is served by
 `manifest-hold.json` (fw/hold/).
 
-## Boards that are not flashed from the browser
+`manifest-fry.json` feeds the third button (the Fry web flasher in `vendor/fry-web-tools/`, a fork of ESP Web Tools). It lists
+the same ESP builds as `manifest.json` plus Raspberry Pi Pico W / Pico 2 W and BK7231N, whose files live under `boards/`
+(not `fw/`), and the screen choices offered after an ESP32 / ESP32-S3 install (`screen_presets`).
+`manifest.json` itself stays ESP-only.
+
+## Boards that are not flashed from the ESP button
 
 No binaries and no manifest entries exist for these here; the page only documents how to flash
 them with the release files from the GitHub releases page.

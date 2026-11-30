@@ -49,6 +49,19 @@ void ScreenAnimator::drawInto(disp::Canvas& c, const MinerStatus& s, uint32_t fr
   if (full) {
     c.drawText((int16_t)(x + 2), (int16_t)(y + 1), stateTitle(s.state), sz, p.fg, p.bg);
     top = (int16_t)(y + lh + 2);
+    // Liveness in EVERY state: an orbiting spinner (with a dim trail), a breathing pulse dot and a ticking uptime string, so the
+    // screen never looks frozen even while the state-specific animation below changes slowly.
+    static const int8_t kOrbX[8] = {0, 2, 3, 2, 0, -2, -3, -2};
+    static const int8_t kOrbY[8] = {-3, -2, 0, 2, 3, 2, 0, -2};
+    const int16_t sx = (int16_t)(x + w - 7), sy = (int16_t)(y + 1 + (lh - 2) / 2);
+    const int k = (int)(frame % 8), kp = (k + 7) % 8;
+    c.fillRect((int16_t)(sx + kOrbX[kp] - 1), (int16_t)(sy + kOrbY[kp] - 1), 2, 2, p.dim);
+    c.fillRect((int16_t)(sx + kOrbX[k] - 1), (int16_t)(sy + kOrbY[k] - 1), 2, 2, p.accent);
+    const int pr = 1 + tri(frame, 3);
+    c.fillRect((int16_t)(sx - 14 - pr / 2), (int16_t)(sy - pr / 2), (int16_t)pr, (int16_t)pr, p.ok);
+    snprintf(buf, sizeof(buf), "up %uh%02um%02us", (unsigned)(s.uptimeS / 3600), (unsigned)((s.uptimeS / 60) % 60),
+             (unsigned)(s.uptimeS % 60));
+    c.drawText((int16_t)(sx - 14 - 6 * (int16_t)strlen(buf) - 2), (int16_t)(y + 1 + (lh - 8) / 2), buf, 1, p.dim, p.bg);
   }
   const int16_t aw = w, ah = (int16_t)(bot - top);
   const int16_t cx = (int16_t)(x + aw / 2), cy = (int16_t)(top + ah / 2);
