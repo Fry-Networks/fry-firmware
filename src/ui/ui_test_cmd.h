@@ -6,6 +6,7 @@
 namespace fry_ui_test {
 // Called from loop() ahead of fry_improv::poll(). Consumes lines that begin `FRY_TEST ` and answers each with one `FRYT {json}` line.
 // Serial bytes that do not start with 'F' are never read here, so Improv sees them untouched.
-void tap();
+// Returns true when it owns the serial stream this iteration (a FRY_TEST line is being received): the caller must skip Improv then.
+bool tap();
 }  // namespace fry_ui_test
 #endif

@@ -18,6 +18,7 @@
 
 #include "../display/display_dev.h"
 #include FRY_INC_LIB(ui_widgets.h)
+#include FRY_INC_LIB(test_line.h)
 
 #ifndef FRY_FIRMWARE_VERSION
 #define FRY_FIRMWARE_VERSION "0.0.0-dev"
@@ -41,10 +42,13 @@ Pending s_pending = P_NONE;
 const char* s_pendingCmd = "";
 uint32_t s_deadline = 0, s_started = 0, s_edges0 = 0;
 
-char s_buf[96];
-size_t s_n = 0;
-bool s_inLine = false, s_drop = false;
-uint32_t s_lineStart = 0;
+struct SerialIf {
+  int available() { return Serial.available(); }
+  int peek() { return Serial.peek(); }
+  int read() { return Serial.read(); }
+};
+LineAssembler<SerialIf> s_lines;
+bool s_settle = false;  // injected tap finished: one more loop pass so the redraw of its result is done before the reply
 
 const char* kScreenNames[] = {"first_boot", "setup_choice", "wifi_list", "keyboard", "connecting", "miner_key",
                               "dashboard",  "settings",     "ota",       "confirm_reset", "calibrate", "app_qr"};
@@ -234,6 +238,10 @@ void handle(char* line) {
   for (char* c = cmd; *c; c++)
     if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
   long a, b, z;
+  if (rejectWhileBusy(s_pending != P_NONE, cmd)) {
+    reply("{\"cmd\":\"%s\",\"ok\":false,\"err\":\"busy\"}", cmd);
+    return;
+  }
   if (!strcmp(cmd, "INFO")) cmdInfo();
   else if (!strcmp(cmd, "TOUCH_HW")) cmdTouchHw();
   else if (!strcmp(cmd, "PALETTE")) cmdPalette();
@@ -299,7 +307,10 @@ void service() {
   if (s_pending == P_NONE) return;
   const uint32_t now = millis();
   if (s_pending == P_INJECT) {
-    if (fry_dispdev::lgfxTestInjectDone()) {
+    if (fry_dispdev::lgfxTestInjectDone() && !s_settle) {
+      s_settle = true;  // release samples are consumed; give the UI tick that debounces + redraws one more pass
+    } else if (s_settle) {
+      s_settle = false;
       fry_dispdev::lgfxTestInjectClear();
       s_pending = P_NONE;
       replyState(s_pendingCmd);
@@ -324,39 +335,13 @@ void service() {
 
 }  // namespace
 
-void tap() {
+bool tap() {
   service();
-  // A line is only started by an 'F' at the head of the RX buffer; every other byte stays where Improv will read it. (Bench image: the
-  // runner sends nothing but FRY_TEST lines, so an Improv payload byte 'F' at a line start is not a case this image has to survive.)
-  int guard = 0;
-  while (Serial.available() > 0 && guard++ < 128) {
-    if (!s_inLine) {
-      if (Serial.peek() != 'F') break;
-      s_inLine = true;
-      s_drop = false;
-      s_n = 0;
-      s_lineStart = millis();
-    }
-    const int c = Serial.read();
-    if (c < 0) break;
-    if (c == '\n' || c == '\r') {
-      s_inLine = false;
-      if (!s_drop && s_n > 0) {
-        s_buf[s_n] = 0;
-        if (strncmp(s_buf, "FRY_TEST ", 9) == 0) handle(s_buf);
-      }
-      s_n = 0;
-      s_drop = false;
-      continue;
-    }
-    if (s_n < sizeof(s_buf) - 1) s_buf[s_n++] = (char)c;
-    else s_drop = true;
-    if (s_n == 9 && strncmp(s_buf, "FRY_TEST ", 9) != 0) s_drop = true;
-  }
-  if (s_inLine && (uint32_t)(millis() - s_lineStart) > 1000) {  // stalled half line
-    s_inLine = false;
-    s_n = 0;
-  }
+  // The assembler leaves every byte that does not start a FRY_TEST line where Improv will read it, and reports when it owns the stream
+  // (half a line received, or an 'F' at the head) so main.cpp keeps Improv off the stream in that iteration: Improv discards bytes it does
+  // not recognise and used to swallow the tail of a line that was still arriving (a lost command, no reply).
+  SerialIf io;
+  return s_lines.step(io, millis(), [](char* line) { handle(line); });
 }
 
 }  // namespace fry_ui_test
