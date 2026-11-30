@@ -111,8 +111,8 @@
       "chipFamily": "BK7231N",
       "parts": [
         {
-          "path": "boards/fry-bk7231n.bin",
-          "offset": 0
+          "path": "boards/fry-bk7231n-app.0x011000.rbl",
+          "offset": 69632
         }
       ]
     }
