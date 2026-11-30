@@ -235,6 +235,8 @@ class DevStatus : public ui::StatusSource {
   }
 };
 
+uint8_t s_bootRot = 0;  // rotation canvas_lgfx.cpp put the panel in at boot (set once the display is resolved)
+
 class DevActions : public ui::Actions {
  public:
 #if defined(FRY_BOARDS_PORT)
@@ -274,6 +276,9 @@ class DevActions : public ui::Actions {
   void reboot() override { scheduleRestart(1500); }
   void setBrightness(uint8_t pct) override { fry_dispdev::driverSetBrightness(pct); }
   void setRotation(uint8_t r) override { fry_dispdev::driverSetRotation(r); }
+  // canvas_lgfx.cpp boots a portrait-native panel (height > width) in rotation 1 (landscape); the cycle must start from there
+  uint8_t bootRotation() override { return s_bootRot; }
+  void applyTouchCal(const int16_t cal[8]) override { fry_dispdev::driverApplyCal(cal); }
 
   void serviceRestart() {
     if (restartAt_ && (int32_t)(millis() - restartAt_) >= 0) {
@@ -304,6 +309,9 @@ disp::Mode s_mode = disp::FRY_DISP_NONE;
 uint32_t s_lastTickMs = 0;
 uint32_t s_lastStatusMs = 0;
 ui::MinerStatus s_cached;
+#if defined(FRY_UI_TEST_CMD)
+disp::Info s_resolved;
+#endif
 
 void logLine(const char* line) { FRY_PRINTF("%s\n", line); }
 
@@ -380,6 +388,10 @@ extern "C" void fry_ui_setup(void) {
   }
 
   const disp::Info res = disp::resolve(probed, (uint8_t)prefs.mode, preset);
+  s_bootRot = res.height > res.width ? 1 : 0;
+#if defined(FRY_UI_TEST_CMD)
+  s_resolved = res;
+#endif
   if (!havePins) {
     disp::BoardPins none;
     memset(&none, 0xFF, sizeof(none));  // every pin -1
@@ -439,5 +451,12 @@ extern "C" void fry_ui_loop(void) {
     s_anim->tick(now, s_cached);
   }
 }
+
+#if defined(FRY_UI_TEST_CMD)  // bench image only: read access for src/ui/ui_test_cmd.cpp
+namespace fry_uitest_hooks {
+fry::ui::TouchUI* touchUi() { return s_touchUi; }
+const fry::disp::Info& resolved() { return s_resolved; }
+}  // namespace fry_uitest_hooks
+#endif
 
 #endif  // FRY_HAS_DISPLAY

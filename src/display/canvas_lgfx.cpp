@@ -4,6 +4,7 @@
 
 #include FRY_INC_SYS(LovyanGFX.hpp)
 #include FRY_INC_LIB(touch_cal.h)
+#include FRY_INC_LIB(xpt2046_seq.h)
 
 namespace fry_dispdev {
 
@@ -17,6 +18,12 @@ const spi_host_device_t kTftHost = SPI2_HOST;  // HSPI: CYD display pins 14/13/1
 const spi_host_device_t kTouchHost = SPI3_HOST;  // VSPI: CYD touch pins 25/32/39
 #endif
 
+// Exposes the protected "init() succeeded" flag of a LovyanGFX touch driver (LovyanGFX itself ignores init()'s result).
+template <class T>
+struct Inited : public T {
+  const bool* initedPtr() const { return &this->_inited; }
+};
+
 // One LovyanGFX device whose panel and touch driver are chosen at runtime from the probe result.
 class Dev : public lgfx::LGFX_Device {
  public:
@@ -25,10 +32,11 @@ class Dev : public lgfx::LGFX_Device {
   lgfx::Panel_ST7735S st35;
   lgfx::Bus_SPI bus;
   lgfx::Light_PWM light;
-  lgfx::Touch_XPT2046 xpt;
-  lgfx::Touch_FT5x06 ft;
-  lgfx::Touch_CST816S cst;
-  lgfx::Touch_GT911 gt;
+  Inited<lgfx::Touch_XPT2046> xpt;
+  Inited<lgfx::Touch_FT5x06> ft;
+  Inited<lgfx::Touch_CST816S> cst;
+  Inited<lgfx::Touch_GT911> gt;
+  const bool* touchInited = nullptr;  // points at the active touch driver's init flag
 
   bool setup(const fry::disp::Info& info, const fry::disp::BoardPins& p, const DevPins& dev) {
     using fry::disp::Panel;
@@ -103,6 +111,7 @@ class Dev : public lgfx::LGFX_Device {
       cfg.pin_cs = p.touchCs;
       xpt.config(cfg);
       panel->setTouch(&xpt);
+      touchInited = xpt.initedPtr();
     } else if (info.touch != Touch::None) {
       const int sda = p.touchSda >= 0 ? p.touchSda : p.sda;
       const int scl = p.touchScl >= 0 ? p.touchScl : p.scl;
@@ -122,6 +131,7 @@ class Dev : public lgfx::LGFX_Device {
         cfg.bus_shared = false;
         ft.config(cfg);
         t = &ft;
+        touchInited = ft.initedPtr();
       } else if (info.touch == Touch::CST816S) {
         auto cfg = cst.config();
         cfg.i2c_addr = info.touchAddr ? info.touchAddr : 0x15;
@@ -138,6 +148,7 @@ class Dev : public lgfx::LGFX_Device {
         cfg.bus_shared = false;
         cst.config(cfg);
         t = &cst;
+        touchInited = cst.initedPtr();
       } else {
         auto cfg = gt.config();
         cfg.i2c_addr = info.touchAddr ? info.touchAddr : 0x5D;
@@ -154,6 +165,7 @@ class Dev : public lgfx::LGFX_Device {
         cfg.bus_shared = false;
         gt.config(cfg);
         t = &gt;
+        touchInited = gt.initedPtr();
       }
       panel->setTouch(t);
     }
@@ -192,12 +204,56 @@ class LgfxCanvas : public fry::disp::Canvas {
   Dev& d_;
 };
 
+#if defined(FRY_UI_TEST_CMD)
+// Bench-image test injection (src/ui/ui_test_cmd.cpp). A scripted press/release replaces the XPT2046 read at the TouchHal boundary:
+// the injected point goes through the SAME software calibration, debounce, hit test, state change and redraw as a finger would.
+struct Inject {
+  bool active = false, hold = false, screenSpace = false, done = false;
+  int16_t x = 0, y = 0;
+  uint16_t z = 0;
+  uint8_t pressLeft = 0, releaseLeft = 0;
+};
+Inject g_inj;
+uint32_t g_edges = 0;  // rising edges of the real (non-injected) panel
+bool g_lastDown = false;
+const uint16_t kMinZ = 300;  // injected pressure below this is "no touch" (the panel's own threshold is inside LovyanGFX)
+#endif
+
 class LgfxTouch : public fry::ui::TouchHal {
  public:
   explicit LgfxTouch(Dev& d) : d_(d) {}
   bool read(fry::ui::TouchPoint& o) override {
+#if defined(FRY_UI_TEST_CMD)
+    if (g_inj.active) {
+      bool press = false;
+      if (g_inj.hold || g_inj.pressLeft > 0) {
+        press = g_inj.z >= kMinZ;
+        if (!g_inj.hold) g_inj.pressLeft--;
+      } else if (g_inj.releaseLeft > 0) {
+        if (--g_inj.releaseLeft == 0) {
+          g_inj.active = false;
+          g_inj.done = true;
+        }
+      } else {
+        g_inj.active = false;
+        g_inj.done = true;
+      }
+      o.pressed = press;
+      if (press) {
+        int16_t ix = g_inj.x, iy = g_inj.y;
+        if (!g_inj.screenSpace && calOk_) fry::ui::calApply(A_, &ix, &iy, d_.width(), d_.height());
+        o.x = ix;
+        o.y = iy;
+      }
+      return true;
+    }
+#endif
     int32_t x = 0, y = 0;
     const bool down = d_.getTouch(&x, &y);
+#if defined(FRY_UI_TEST_CMD)
+    if (down && !g_lastDown) g_edges++;
+    g_lastDown = down;
+#endif
     o.pressed = down;
     if (down) {
       int16_t ix = (int16_t)x, iy = (int16_t)y;
@@ -208,6 +264,12 @@ class LgfxTouch : public fry::ui::TouchHal {
     return true;
   }
   void setCal(const int16_t cal[8], int W, int H) { calOk_ = fry::ui::calFit(cal, W, H, A_); }
+#if defined(FRY_UI_TEST_CMD)
+  bool mapThroughCal(int16_t* x, int16_t* y) const {
+    if (calOk_) fry::ui::calApply(A_, x, y, d_.width(), d_.height());
+    return calOk_;
+  }
+#endif
 
  private:
   Dev& d_;
@@ -219,6 +281,7 @@ Dev* s_dev = nullptr;
 LgfxCanvas* s_canvas = nullptr;
 LgfxTouch* s_touch = nullptr;
 bool s_hasTouch = false;
+bool s_touchInitOk = false;
 
 }  // namespace
 
@@ -230,10 +293,20 @@ bool lgfxInit(const fry::disp::Info& info, const fry::disp::BoardPins& pins, con
   // Landscape on the tall panels; the UI layout follows width()/height().
   if (info.height > info.width) s_dev->setRotation(1);
   s_dev->setBrightness(255);
-  s_dev->fillScreen(0);
+  {
+    lgfx::rgb565_t bg;
+    bg.raw = 0x0841;  // Fry background (#09090B), not pure black
+    s_dev->fillScreen(bg);
+  }
   s_canvas = new LgfxCanvas(*s_dev);
   s_hasTouch = info.touch != fry::disp::Touch::None;
-  if (s_hasTouch) s_touch = new LgfxTouch(*s_dev);
+  if (s_hasTouch) {
+    s_touch = new LgfxTouch(*s_dev);
+    // LovyanGFX runs the touch driver's init() inside s_dev->init() and drops its result; read the driver's own flag so a dead touch
+    // controller shows up in the boot log instead of as a UI that silently never answers.
+    s_touchInitOk = s_dev->touchInited && *s_dev->touchInited;
+    Serial.printf("[ui] touch init %s controller=%s\n", s_touchInitOk ? "OK" : "FAIL", fry::disp::touchName(info.touch));
+  }
   return true;
 }
 
@@ -248,6 +321,84 @@ void lgfxSetRotation(uint8_t rot) {
 void lgfxApplyCal(const int16_t cal[8]) {
   if (s_touch && s_dev) s_touch->setCal(cal, s_dev->width(), s_dev->height());
 }
+
+#if defined(FRY_UI_TEST_CMD)
+bool lgfxTouchInitOk() { return s_touchInitOk; }
+
+void lgfxTestTap(int16_t x, int16_t y, uint16_t z, bool screenSpace) {
+  g_inj = Inject();
+  g_inj.active = true;
+  g_inj.screenSpace = screenSpace;
+  g_inj.x = x;
+  g_inj.y = y;
+  g_inj.z = z;
+  g_inj.pressLeft = 4;
+  g_inj.releaseLeft = 4;
+}
+void lgfxTestPress(int16_t x, int16_t y, uint16_t z, bool screenSpace) {
+  lgfxTestTap(x, y, z, screenSpace);
+  g_inj.hold = true;
+}
+void lgfxTestRelease() {
+  if (!g_inj.active) return;
+  g_inj.hold = false;
+  g_inj.pressLeft = 0;
+  g_inj.releaseLeft = 4;
+}
+bool lgfxTestInjectActive() { return g_inj.active; }
+bool lgfxTestInjectDone() {
+  const bool d = g_inj.done;
+  return d;
+}
+void lgfxTestInjectClear() { g_inj.done = false; }
+void lgfxTestInjectAbort() { g_inj = Inject(); }
+uint32_t lgfxTestEdges() { return g_edges; }
+bool lgfxTestMapCal(int16_t* x, int16_t* y) { return s_touch ? s_touch->mapThroughCal(x, y) : false; }
+bool lgfxTestPixel(int16_t x, int16_t y, uint8_t* r, uint8_t* g, uint8_t* b) {
+  if (!s_dev) return false;
+  const lgfx::bgr888_t c = s_dev->readPixelRGB(x, y);
+  *r = c.r;
+  *g = c.g;
+  *b = c.b;
+  return true;
+}
+
+// One XPT2046 read cycle over the SAME SPI3 host / pins LovyanGFX uses (lgfx::spi, CS toggled here): no pin is re-muxed. Two bytes per
+// command (the result of command i shifts out during bytes 2i+1 / 2i+2, exactly like Touch_XPT2046::getTouchRaw), last command 0x80.
+bool lgfxTestTouchHw(TestTouchHw& o) {
+  memset(&o, 0, sizeof(o));
+  o.penirqBefore = o.penirqAfter = -1;
+  if (!s_dev || !s_dev->touchInited || s_dev->touchInited != s_dev->xpt.initedPtr() || !*s_dev->touchInited) return false;
+  const auto cfg = s_dev->xpt.config();
+  if (cfg.pin_int >= 0) o.penirqBefore = lgfx::gpio_in(cfg.pin_int) ? 1 : 0;
+  // Y, Z1, X, Z2, then 10 TEMP0 conversions (the first two after the reference comes on are settling and discarded, the other 8 are reduced
+  // to their median: one conversion is noisy), VBAT, then the power-down command. Result of the command at index c is v(c+1).
+  constexpr int kTemp = 10, kT0 = 8, kVb = kT0 + 2 * kTemp, kLast = kVb + 2;
+  uint8_t b[kLast + 1] = {0x91, 0, 0xB1, 0, 0xD1, 0, 0xC1, 0};
+  for (int i = 0; i < kTemp; i++) b[kT0 + 2 * i] = 0x87;
+  b[kVb] = 0xA7;
+  b[kLast] = 0x80;
+  o.lastCmd = b[kLast];
+  lgfx::spi::beginTransaction(cfg.spi_host, cfg.freq, 0);
+  if (cfg.pin_cs >= 0) lgfx::gpio_lo(cfg.pin_cs);
+  lgfx::spi::readBytes(cfg.spi_host, b, sizeof(b));
+  if (cfg.pin_cs >= 0) lgfx::gpio_hi(cfg.pin_cs);
+  lgfx::spi::endTransaction(cfg.spi_host);
+  if (cfg.pin_int >= 0) o.penirqAfter = lgfx::gpio_in(cfg.pin_int) ? 1 : 0;
+  auto v = [&](int i) { return (uint16_t)(((b[i] << 8) | b[i + 1]) >> 3); };
+  o.y = v(1);
+  o.z1 = v(3);
+  o.x = v(5);
+  o.z2 = v(7);
+  uint16_t temps[kTemp - 2];
+  for (int i = 2; i < kTemp; i++) temps[i - 2] = v(kT0 + 2 * i + 1);
+  o.temp0 = fry_xpt::median(temps, kTemp - 2);
+  o.vbat = v(kVb + 1);
+  o.z = 0x3200 + (int)o.y - (int)o.x + (((b[3] << 8 | b[4]) - (b[7] << 8 | b[8])) >> 1);
+  o.ok = true;
+  return true;
+}
+#endif
 
 }  // namespace fry_dispdev
 

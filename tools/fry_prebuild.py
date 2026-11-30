@@ -25,6 +25,12 @@ _bench_problem = bench_guard.check(_env_name, _smuggled, os.environ)
 if _bench_problem:
     print("fry_prebuild: REFUSED - %s" % _bench_problem)
     env.Exit(1)
+# FRY_UI_TEST_CMD (the on-device touch test protocol) is for esp32-cyd-touch_hwtest only (tools/ui_test_guard.py). Additive: nothing above changes.
+import ui_test_guard
+_ui_test_problem = ui_test_guard.check(_env_name, _smuggled)
+if _ui_test_problem:
+    print("fry_prebuild: REFUSED - %s" % _ui_test_problem)
+    env.Exit(1)
 if _fault:
     if _fault not in ("1", "2", "3"):
         print("fry_prebuild: REFUSED - FRY_TEST_FAULT must be 1, 2 or 3 (got %r)" % _fault)
