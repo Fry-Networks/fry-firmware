@@ -156,6 +156,74 @@
   .note strong { color: var(--text); }
   .note code { color: var(--accent); }
 
+  /* Supported boards strip: compact so Connect & Flash stays visible in a 620px-tall iframe. */
+  #supportedBoards { margin: 0 0 14px; }
+  #supportedBoards h2 {
+    margin: 0 0 8px;
+    font-size: var(--fs-meta);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+  .board-grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .board-card {
+    margin: 0;
+    padding: 4px 4px 5px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    text-align: center;
+    font-size: var(--fs-meta);
+    line-height: 1.2;
+    color: var(--text);
+    min-width: 0;
+  }
+  .board-card img {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    border-radius: 5px;
+    margin-bottom: 3px;
+    background: var(--bg);
+  }
+  figure.board-figure { margin: 8px 0 12px; }
+  figure.board-figure img {
+    display: block;
+    width: 100%;
+    max-width: 320px;
+    height: auto;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    margin: 0 auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+  figure.board-figure figcaption {
+    margin-top: 4px;
+    text-align: center;
+    font-size: var(--fs-meta);
+    color: var(--muted);
+  }
+  #imageCredits {
+    margin: 10px 0 0;
+    text-align: left;
+    color: var(--muted);
+  }
+  #imageCredits h2 { margin: 0 0 4px; font-size: var(--fs-meta); font-weight: 600; color: var(--muted); }
+  #imageCredits ul { margin: 0; padding-left: 16px; }
+  #imageCredits li { margin: 0 0 4px; line-height: 1.35; }
+
 </style>
 </head>
 <body>
@@ -169,6 +237,19 @@
     <span id="manifestStatus">Loading firmware release info&hellip;</span>
     <p id="latestReleaseNote" class="latest-release-note" hidden></p>
   </div>
+
+  <section id="supportedBoards">
+    <h2>Supported boards</h2>
+    <ul class="board-grid">
+      <li class="board-card" data-board="esp32"><img src="img/esp32.webp" width="88" height="66" loading="lazy" alt="ESP32 development board with a WROOM-32 module and micro-USB port" /><span>ESP32</span></li>
+      <li class="board-card" data-board="esp32-s3"><img src="img/esp32-s3.svg" width="88" height="66" loading="lazy" alt="Illustration of an ESP32-S3 development board with two USB-C ports" /><span>ESP32-S3</span></li>
+      <li class="board-card" data-board="esp32-c3"><img src="img/esp32-c3.webp" width="88" height="66" loading="lazy" alt="ESP32-C3 development board with an ESP-C3-32S module and CH340 USB chip" /><span>ESP32-C3</span></li>
+      <li class="board-card" data-board="esp8266"><img src="img/esp8266.webp" width="88" height="66" loading="lazy" alt="NodeMCU ESP8266 development board with a micro-USB port" /><span>ESP8266</span></li>
+      <li class="board-card" data-board="pico"><img src="img/pico-w.webp" width="88" height="66" loading="lazy" alt="Raspberry Pi Pico W board with a metal Wi-Fi module" /><span>Pico W / 2 W</span></li>
+      <li class="board-card" data-board="bk7231n"><img src="img/bk7231n.svg" width="88" height="66" loading="lazy" alt="Illustration of a BK7231N Wi-Fi module with TX1, RX1, GND and 3V3 pads" /><span>BK7231N</span></li>
+      <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD touchscreen</span></li>
+    </ul>
+  </section>
 
   <!-- ESP Web Tools reads manifest.json itself, detects the chip over the serial connection and
        picks the matching build, so this page needs no board selector: a mismatch between the board
@@ -207,6 +288,7 @@
     once they ship &mdash; this page holds no binaries for them yet.</p>
 
     <h3 id="board-pico">Raspberry Pi Pico W / Pico 2 W (UF2 drag-and-drop)</h3>
+    <figure class="board-figure"><img src="img/pico-w.webp" width="320" height="240" loading="lazy" alt="Raspberry Pi Pico W board seen from above at an angle, with BOOTSEL button and micro-USB port" /><figcaption>Pico W (the Pico 2 W has the same shape and BOOTSEL button)</figcaption></figure>
     <ol>
       <li>Download the <code>.uf2</code> file that matches your board: Pico W is an RP2040,
       Pico 2 W is an RP2350. They are not interchangeable.</li>
@@ -218,6 +300,7 @@
     </ol>
 
     <h3 id="board-bk7231n">BK7231N (ltchiptool)</h3>
+    <figure class="board-figure"><img src="img/bk7231n.svg" width="320" height="240" loading="lazy" alt="Illustration of a BK7231N module with the TX1, RX1, GND and 3V3 pads labeled" /><figcaption>Connect the adapter to TX1, RX1 and ground</figcaption></figure>
     <ol>
       <li>Install the flasher: <code>pip install ltchiptool</code> (Python 3.9 or newer).</li>
       <li>Connect a USB-serial adapter (3.3 V logic) to the module&rsquo;s <code>TX1</code> and
@@ -257,6 +340,16 @@
 
   <footer>
     <a href="https://github.com/Fry-Networks/fry-firmware" target="_blank" rel="noopener noreferrer">Firmware source &amp; advanced flashing (esptool) &rarr;</a>
+    <div id="imageCredits">
+    <h2>Image credits</h2>
+    <ul>
+      <li data-img="img/esp32.webp">&ldquo;<a href="https://commons.wikimedia.org/wiki/File:ESP32_Dev_Board.jpg" target="_blank" rel="noopener noreferrer">ESP32 Dev Board.jpg</a>&rdquo; by Edwiyanto, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a>; modified (resized/re-encoded), cropped.</li>
+      <li data-img="img/esp32-c3.webp">&ldquo;<a href="https://commons.wikimedia.org/wiki/File:ESP32-C3_RISC-V_NodeMCU_board.jpg" target="_blank" rel="noopener noreferrer">ESP32-C3 RISC-V NodeMCU board.jpg</a>&rdquo; by Popolon, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a>; modified (resized/re-encoded), rotated.</li>
+      <li data-img="img/esp8266.webp">&ldquo;<a href="https://commons.wikimedia.org/wiki/File:NodeMCU_DEVKIT_1.0.jpg" target="_blank" rel="noopener noreferrer">NodeMCU DEVKIT 1.0.jpg</a>&rdquo; by Vowstar, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a>; modified (resized/re-encoded), cropped.</li>
+      <li data-img="img/pico-w.webp">&ldquo;<a href="https://commons.wikimedia.org/wiki/File:RPI_PICO_W_1.jpg" target="_blank" rel="noopener noreferrer">RPI PICO W 1.jpg</a>&rdquo; by SparkFun Electronics, <a href="https://creativecommons.org/licenses/by/2.0/" target="_blank" rel="noopener noreferrer">CC BY 2.0</a>; modified (resized/re-encoded), cropped.</li>
+    </ul>
+    <p>Photos from Wikimedia Commons; the CC BY-SA photos stay under CC BY-SA 4.0. The ESP32-S3, BK7231N and CYD pictures are original Fry Networks illustrations.</p>
+    </div>
     <p class="powered-by">Powered by Fry Networks</p>
   </footer>
 </main>

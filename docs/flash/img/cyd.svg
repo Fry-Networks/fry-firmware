@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480" width="640" height="480" role="img" aria-labelledby="t d">
+<title id="t">ESP32-2432S028 Cheap Yellow Display, illustration</title>
+<desc id="d">Illustration of the ESP32-2432S028 touchscreen board, front view, in landscape. A 2.8 inch 320 by 240 color display with resistive touch sits on a board with a micro-USB port, BOOT and RESET buttons.</desc>
+<rect width="640" height="480" fill="#232328"/>
+<g font-family="sans-serif" font-size="18" fill="#EFECEA">
+<!-- board -->
+<rect x="70" y="60" width="500" height="330" rx="14" fill="#141418" stroke="#3C3C45" stroke-width="3"/>
+<g fill="#09090B" stroke="#3C3C45" stroke-width="2">
+<circle cx="92" cy="82" r="8"/><circle cx="548" cy="82" r="8"/><circle cx="92" cy="368" r="8"/><circle cx="548" cy="368" r="8"/>
+</g>
+<!-- display bezel and screen -->
+<rect x="120" y="86" width="400" height="278" rx="8" fill="#09090B" stroke="#9B9793" stroke-width="3"/>
+<rect x="136" y="100" width="368" height="250" rx="4" fill="#09090B" stroke="#00C49A" stroke-width="2"/>
+<!-- sample UI -->
+<rect x="136" y="100" width="368" height="34" fill="#141418"/>
+<text x="150" y="124" font-size="16" fill="#EFECEA">Fry Miner</text>
+<circle cx="480" cy="117" r="7" fill="#00C49A"/>
+<rect x="156" y="156" width="150" height="72" rx="8" fill="#232328" stroke="#3C3C45" stroke-width="2"/>
+<rect x="334" y="156" width="150" height="72" rx="8" fill="#232328" stroke="#3C3C45" stroke-width="2"/>
+<text x="231" y="200" text-anchor="middle" font-size="16" fill="#9B9793">Status</text>
+<text x="409" y="200" text-anchor="middle" font-size="16" fill="#9B9793">Wi-Fi</text>
+<rect x="156" y="258" width="328" height="56" rx="10" fill="#E5271C"/>
+<text x="320" y="294" text-anchor="middle" font-size="22" font-weight="bold" fill="#FFFFFF">Tap to start</text>
+<!-- touch finger marker -->
+<circle cx="420" cy="296" r="14" fill="none" stroke="#F0A500" stroke-width="3"/>
+<circle cx="420" cy="296" r="4" fill="#F0A500"/>
+<!-- callouts -->
+<g fill="#00C49A" font-size="16" font-weight="bold">
+<text x="320" y="42" text-anchor="middle">2.8 in, 320 x 240 TFT + resistive touch</text>
+<text x="320" y="420" text-anchor="middle">ESP32-WROOM-32 on the back, micro-USB, BOOT and RESET</text>
+</g>
+<text x="320" y="452" text-anchor="middle" font-size="14" fill="#9B9793">ESP32-2432S028 "Cheap Yellow Display" (illustration)</text>
+</g>
+</svg>
