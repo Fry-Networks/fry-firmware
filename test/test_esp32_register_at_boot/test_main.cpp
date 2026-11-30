@@ -117,11 +117,11 @@ void test_esp32_registerInstallation_records_boot_success_on_both_ok_and_heal_pa
                                 "failed registration must leave s_registered untouched");
 }
 
-void test_version_0_4_31_and_tunnel_prerequisite_wiring() {
+void test_version_0_4_32_and_tunnel_prerequisite_wiring() {
   std::string ini, wg, hw;
   TEST_ASSERT_TRUE(loadSource("platformio.ini", ini));
-  TEST_ASSERT_TRUE_MESSAGE(ini.find("-DFRY_FIRMWARE_VERSION='\"0.4.31\"'") != std::string::npos,
-                           "platformio.ini must declare FRY_FIRMWARE_VERSION 0.4.31");
+  TEST_ASSERT_TRUE_MESSAGE(ini.find("-DFRY_FIRMWARE_VERSION='\"0.4.32\"'") != std::string::npos,
+                           "platformio.ini must declare FRY_FIRMWARE_VERSION 0.4.32");
   TEST_ASSERT_TRUE(loadSource("src/esp32/wg_provision_client.cpp", wg));
   TEST_ASSERT_TRUE_MESSAGE(wg.find("fry_config::getDeviceToken()") != std::string::npos,
                            "WG provisioning depends on fry_config::getDeviceToken()");
@@ -386,7 +386,7 @@ void tearDown() {}
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_esp32_registerInstallation_records_boot_success_on_both_ok_and_heal_paths);
-  RUN_TEST(test_version_0_4_31_and_tunnel_prerequisite_wiring);
+  RUN_TEST(test_version_0_4_32_and_tunnel_prerequisite_wiring);
   RUN_TEST(test_case1_boot_success_suppresses_duplicate_on_tick_within_heartbeat);
   RUN_TEST(test_case2_boot_failure_retries_immediately_on_next_tick);
   RUN_TEST(test_case3_ota_reboot_on_0_4_30_sends_exactly_one_registration_with_new_version);
