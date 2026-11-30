@@ -1,6 +1,6 @@
-// node --test test/flash/release-v0432.test.mjs
+// node --test test/flash/release-v0433.test.mjs
 //
-// Release consistency checks for fw-v0.4.32. The tag gate in release-fw.yml greps platformio.ini for
+// Release consistency checks for fw-v0.4.33. The tag gate in release-fw.yml greps platformio.ini for
 // the tag version; this proves both ini files agree before a tag is pushed, and that the ESP8266
 // hold (0.3.x boards stay on 0.3.3 via the flasher) and the flasher board pictures are intact.
 import { test } from "node:test";
@@ -15,7 +15,7 @@ const root = path.resolve(here, "../..");
 const flashDir = path.join(root, "docs/flash");
 const read = (p) => readFileSync(p, "utf8");
 
-const VERSION = "0.4.32";
+const VERSION = "0.4.33";
 const defineRe = /-DFRY_FIRMWARE_VERSION='"([^"]*)"'/g;
 const versionsIn = (file) => [...read(path.join(root, file)).matchAll(defineRe)].map((m) => m[1]);
 
