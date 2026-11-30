@@ -42,6 +42,19 @@
 #define FRY_PRINTLN(text) Serial.println(text)
 #endif
 #include "../display/display_dev.h"
+#include FRY_INC_LIB(display_cmd.h)
+#if !defined(FRY_UI_BARE)
+#include "../core/improv_serial_glue.h"
+#endif
+
+// The chip class the stored board preset and the `FRY+DISPLAY=` command are validated against (Other = no per-chip table).
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#define FRY_UI_CHIP fry::disp::Chip::Esp32S3
+#elif defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32C3) && !defined(FRY_BOARDS_PORT)
+#define FRY_UI_CHIP fry::disp::Chip::Esp32
+#else
+#define FRY_UI_CHIP fry::disp::Chip::Other
+#endif
 
 #if defined(ARDUINO_ARCH_ESP8266)
 #define WIFI_AUTH_OPEN_VALUE ENC_TYPE_NONE
@@ -335,7 +348,10 @@ extern "C" void fry_ui_setup(void) {
   fry_dispdev::Bus bus;
   disp::Info probed;
   memset(&probed, 0, sizeof(probed));
-  uint8_t preset = prefs.preset ? prefs.preset : (uint8_t)FRY_UI_PRESET;
+  // A stored preset another chip would drive the wrong pins for (a CYD value left in an S3's NVS) is ignored for this boot.
+  uint8_t preset = disp::effectivePreset(prefs.preset, (uint8_t)FRY_UI_PRESET, FRY_UI_CHIP);
+  if (prefs.preset && !disp::presetValidForChip(prefs.preset, FRY_UI_CHIP))
+    FRY_PRINTF("[ui] stored preset %u is not valid on this chip - ignored\n", (unsigned)prefs.preset);
 #if !defined(FRY_UI_BARE)
   if (!prefs.preset && FRY_UI_PRESET) {
     // A preset image (esp32-cyd-touch ...) remembers its board in the config store, so an OTA to the unified default image
@@ -427,7 +443,7 @@ extern "C" void fry_ui_setup(void) {
 #endif
   } else {
     s_anim = new ui::ScreenAnimator();
-    s_anim->begin(*canvas, 15);
+    s_anim->begin(*canvas, canvas->mono() ? 15 : 20);  // colour panels 20 fps (50 ms); the I2C OLED keeps 15 (flush cost)
     s_mode = disp::FRY_DISP_SCREEN_ONLY;
     FRY_PRINTLN("[ui] ScreenAnimator init");
   }
@@ -451,6 +467,47 @@ extern "C" void fry_ui_loop(void) {
     s_anim->tick(now, s_cached);
   }
 }
+
+// `FRY+DISPLAY=<none|oled|cyd|s3tft|s3cap>` over USB serial (the web flasher's screen chooser): validates the name for THIS chip, stores
+// the preset through the config store, answers `FRY+OK DISPLAY=<name>` / `FRY+ERR <reason>` and restarts ~400 ms later. USB serial is
+// physical access (the trust Improv 0xF0 already has); nothing here is reachable from the network. Not in the FRY_TEST bench image,
+// whose own tap is the sole serial reader.
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_UI_BARE) && !defined(FRY_BOARDS_PORT) && !defined(FRY_UI_TEST_CMD) && defined(FRY_UI_OWNS_DEVICE_STORE)
+namespace {
+struct CmdSerial {
+  int available() { return Serial.available(); }
+  int peek() { return Serial.peek(); }
+  int read() { return Serial.read(); }
+};
+fry::disp::DisplayLineAssembler<CmdSerial> s_cmdLines;
+uint32_t s_cmdRestartAt = 0;
+
+void onDisplayLine(char* line) {
+  const fry::disp::DisplayCmd c = fry::disp::parseDisplayCommand(line, FRY_UI_CHIP);
+  const bool stored = c.ok && fry::disp::applyDisplayCommand(c, fry::cfg::deviceStore());
+  char out[48];
+  fry::disp::formatDisplayReply(out, sizeof(out), c, stored);
+  Serial.println(out);
+  Serial.flush();
+  if (stored) {
+    s_cmdRestartAt = millis() + 400;
+    if (s_cmdRestartAt == 0) s_cmdRestartAt = 1;
+  }
+}
+}  // namespace
+
+extern "C" bool fry_ui_serial_tap(bool improvTransportRunning) {
+  if (s_cmdRestartAt && (int32_t)(millis() - s_cmdRestartAt) >= 0) {  // own timer: the UI loop is idle on a headless board
+    FRY_PRINTLN("[ui] display preset stored - restarting");
+    fry_ota::notePlannedRestart();
+    Serial.flush();
+    ESP.restart();
+  }
+  CmdSerial io;
+  return s_cmdLines.step(io, millis(), onDisplayLine,
+                         [improvTransportRunning](uint8_t b) { fry_improv::feedByte(b, improvTransportRunning); });
+}
+#endif
 
 #if defined(FRY_UI_TEST_CMD)  // bench image only: read access for src/ui/ui_test_cmd.cpp
 namespace fry_uitest_hooks {

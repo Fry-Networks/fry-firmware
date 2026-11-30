@@ -186,6 +186,7 @@
     color: var(--text);
     min-width: 0;
   }
+  .board-card small { color: var(--muted); }
   .board-card img {
     display: block;
     width: 100%;
@@ -241,14 +242,17 @@
   <section id="supportedBoards">
     <h2>Supported boards</h2>
     <ul class="board-grid">
-      <li class="board-card" data-board="esp32"><img src="img/esp32.webp" width="88" height="66" loading="lazy" alt="ESP32 development board with a WROOM-32 module and micro-USB port" /><span>ESP32</span></li>
-      <li class="board-card" data-board="esp32-s3"><img src="img/esp32-s3.svg" width="88" height="66" loading="lazy" alt="Illustration of an ESP32-S3 development board with two USB-C ports" /><span>ESP32-S3</span></li>
-      <li class="board-card" data-board="esp32-c3"><img src="img/esp32-c3.webp" width="88" height="66" loading="lazy" alt="ESP32-C3 development board with an ESP-C3-32S module and CH340 USB chip" /><span>ESP32-C3</span></li>
+      <li class="board-card" data-board="esp32"><img src="img/esp32.webp" width="88" height="66" loading="lazy" alt="ESP32 development board with a WROOM-32 module and micro-USB port" /><span>ESP32 WROOM<small> &mdash; headless, OLED or CYD touchscreen, one firmware</small></span></li>
+      <li class="board-card" data-board="esp32-s3"><img src="img/esp32-s3.svg" width="88" height="66" loading="lazy" alt="Illustration of an ESP32-S3 development board with two USB-C ports" /><span>ESP32-S3<small> &mdash; headless, TFT or capacitive touch, one firmware</small></span></li>
+      <li class="board-card" data-board="esp32-c3"><img src="img/esp32-c3.webp" width="88" height="66" loading="lazy" alt="ESP32-C3 development board with an ESP-C3-32S module and CH340 USB chip" /><span>ESP32-C3 Super Mini</span></li>
       <li class="board-card" data-board="esp8266"><img src="img/esp8266.webp" width="88" height="66" loading="lazy" alt="NodeMCU ESP8266 development board with a micro-USB port" /><span>ESP8266</span></li>
-      <li class="board-card" data-board="pico"><img src="img/pico-w.webp" width="88" height="66" loading="lazy" alt="Raspberry Pi Pico W board with a metal Wi-Fi module" /><span>Pico W / 2 W</span></li>
+      <li class="board-card" data-board="pico"><img src="img/pico-w.webp" width="88" height="66" loading="lazy" alt="Raspberry Pi Pico W board with a metal Wi-Fi module" /><span>Raspberry Pi Pico W / Pico 2 W</span></li>
       <li class="board-card" data-board="bk7231n"><img src="img/bk7231n.svg" width="88" height="66" loading="lazy" alt="Illustration of a BK7231N Wi-Fi module with generic castellated edge pads" /><span>BK7231N</span></li>
-      <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD touchscreen</span></li>
+      <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD (flash ESP32, then pick the CYD screen)</span></li>
     </ul>
+    <p class="note">The chip is detected automatically over USB/serial &mdash; there is no board menu.
+    After an ESP32 or ESP32-S3 install you pick the screen (none, OLED, CYD, TFT or touch) in the same
+    dialog; one firmware serves every screen variant.</p>
   </section>
 
   <!-- ESP Web Tools reads manifest.json itself, detects the chip over the serial connection and
@@ -273,6 +277,17 @@
     <span slot="not-allowed" class="unsupported-msg">Flashing needs a secure context — open this page over HTTPS.</span>
   </esp-web-install-button>
 
+  <!-- One button for every board family: the Fry web flasher (a fork of ESP Web Tools, vendored in vendor/fry-web-tools/) reads
+       manifest-fry.json, which lists the same ESP builds as manifest.json plus Raspberry Pi Pico W / Pico 2 W (WebUSB) and
+       BK7231N (Web Serial). The two buttons above stay as the plain ESP Web Tools path. -->
+  <p class="note"><strong>Pico W, Pico 2 W or BK7231N?</strong> Use this button to install in the browser
+  (Chrome or Edge on desktop). The manual steps below remain as a fallback.</p>
+  <esp-web-install-button manifest="manifest-fry.json">
+    <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash (all boards)</button>
+    <span slot="unsupported" class="unsupported-msg">Web Serial requires Chrome or Edge on desktop</span>
+    <span slot="not-allowed" class="unsupported-msg">Flashing needs a secure context — open this page over HTTPS.</span>
+  </esp-web-install-button>
+
   <p class="note">No Android? After flashing choose <strong>Connect to Wi-Fi</strong>, then
   <strong>Visit Device</strong> to register your miner key.</p>
 
@@ -288,6 +303,7 @@
     once they ship &mdash; this page holds no binaries for them yet.</p>
 
     <h3 id="board-pico">Raspberry Pi Pico W / Pico 2 W (UF2 drag-and-drop)</h3>
+    <p>Fallback for the in-browser install above.</p>
     <figure class="board-figure"><img src="img/pico-w.webp" width="320" height="240" loading="lazy" alt="Raspberry Pi Pico W board seen from above at an angle, with BOOTSEL button and micro-USB port" /><figcaption>Pico W (the Pico 2 W has the same shape and BOOTSEL button)</figcaption></figure>
     <ol>
       <li>Download the <code>.uf2</code> file that matches your board: Pico W is an RP2040,
@@ -300,6 +316,7 @@
     </ol>
 
     <h3 id="board-bk7231n">BK7231N (ltchiptool)</h3>
+    <p>Fallback for the in-browser install above.</p>
     <figure class="board-figure"><img src="img/bk7231n.svg" width="320" height="240" loading="lazy" alt="Illustration of a BK7231N module with generic unlabeled edge pads; pad layout varies by module" /><figcaption>Pad layout varies by module: use your module&rsquo;s pinout for TX1 and RX1</figcaption></figure>
     <ol>
       <li>Install the flasher: <code>pip install ltchiptool</code> (Python 3.9 or newer).</li>
@@ -354,9 +371,9 @@
   </footer>
 </main>
 
-<!-- esp-web-tools 10.4.0, Apache-2.0, vendored from the npm tarball whose sha512 was checked
-     against the registry's dist.integrity — see vendor/esp-web-tools-10.4.0/README.md. -->
-<script type="module" src="vendor/esp-web-tools-10.4.0/install-button.js"></script>
+<!-- Fry web flasher: the fry-web-tools fork of esp-web-tools 10.5.2 (Apache-2.0), self-hosted in vendor/fry-web-tools/. The 10.5.2
+     path below is a one-line shim that imports it; vendor/esp-web-tools-10.4.0/ stays for reference. -->
+<script type="module" src="vendor/esp-web-tools-10.5.2/install-button.js"></script>
 
 <script type="module">
 // The install button reads manifest.json by itself; this only renders the version line and the

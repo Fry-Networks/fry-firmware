@@ -277,7 +277,9 @@ void loop() {
 #if defined(FRY_UI_TEST_CMD)
   const bool frytestOwnsSerial = fry_ui_test::tap(s_bootPolicy.transportStarted());  // bench image only (esp32-cyd-touch_hwtest): consumes `FRY_TEST ...` lines, leaves every other byte to Improv
 #else
-  const bool frytestOwnsSerial = false;
+  // `FRY+DISPLAY=<name>` (web flasher screen chooser; esp32 / esp32s3 only, weak no-op elsewhere). Never reads a byte that does not
+  // start such a line, so Improv keeps its own frames.
+  const bool frytestOwnsSerial = fry_ui_serial_tap(s_bootPolicy.transportStarted());
 #endif
   if (!frytestOwnsSerial) fry_improv::poll(s_bootPolicy.transportStarted());
   if (fry_improv::consumeKeyChanged()) onOwnerKeyChanged();
