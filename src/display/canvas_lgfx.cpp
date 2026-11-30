@@ -350,6 +350,7 @@ bool lgfxTestInjectDone() {
   return d;
 }
 void lgfxTestInjectClear() { g_inj.done = false; }
+void lgfxTestInjectAbort() { g_inj = Inject(); }
 uint32_t lgfxTestEdges() { return g_edges; }
 bool lgfxTestMapCal(int16_t* x, int16_t* y) { return s_touch ? s_touch->mapThroughCal(x, y) : false; }
 bool lgfxTestPixel(int16_t x, int16_t y, uint8_t* r, uint8_t* g, uint8_t* b) {

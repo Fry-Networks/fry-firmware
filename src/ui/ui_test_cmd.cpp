@@ -42,6 +42,8 @@ enum Pending { P_NONE, P_INJECT, P_PRESS, P_SOAK };
 Pending s_pending = P_NONE;
 const char* s_pendingCmd = "";
 uint32_t s_deadline = 0, s_started = 0, s_edges0 = 0;
+long s_replySeq = -1, s_pendSeq = -1;  // sequence id of the request being answered / of the pending (deferred) request
+uint32_t s_replyRx = 0, s_pendRx = 0;   // millis() when that request was handled
 
 struct SerialIf {
   int available() { return Serial.available(); }
@@ -64,13 +66,15 @@ uint32_t crc32(const uint8_t* p, size_t n) {
 }
 
 void reply(const char* fmt, ...) {
-  char out[512];
+  char out[640], framed[704];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(out, sizeof(out), fmt, ap);
   va_end(ap);
+  // every reply (busy / timeout / args NACKs too) carries the request's seq + timing, so the host can attribute it or discard it as stale
+  if (!withSeq(framed, sizeof(framed), out, s_replySeq, millis(), s_replyRx)) snprintf(framed, sizeof(framed), "%s", out);
   Serial.print("FRYT ");
-  Serial.println(out);
+  Serial.println(framed);
 }
 
 const char* tModeName(fry::disp::Mode m) {
@@ -196,6 +200,8 @@ void armInject(const char* cmd, int16_t x, int16_t y, uint16_t z, bool screen, b
   }
   fry_dispdev::lgfxTestInjectClear();
   s_pendingCmd = cmd;
+  s_pendSeq = s_replySeq;
+  s_pendRx = s_replyRx;
   s_started = millis();
   if (hold) {
     fry_dispdev::lgfxTestPress(x, y, z, screen);
@@ -228,7 +234,9 @@ void cmdCalib() {
 }
 
 void handle(char* line) {
-  // line = "FRY_TEST CMD args"
+  // line = "FRY_TEST CMD args [#seq]"
+  s_replySeq = parseSeq(line);
+  s_replyRx = millis();
   char* save = nullptr;
   strtok_r(line, " ", &save);  // FRY_TEST
   char* cmd = strtok_r(nullptr, " ", &save);
@@ -265,6 +273,8 @@ void handle(char* line) {
     } else {
       s_pending = P_INJECT;
       s_pendingCmd = "RELEASE";
+      s_pendSeq = s_replySeq;
+      s_pendRx = s_replyRx;
       s_started = millis();
       s_deadline = s_started + 3000;
       fry_dispdev::lgfxTestInjectClear();
@@ -280,6 +290,8 @@ void handle(char* line) {
     if (nextInt(&save, &a) && a >= 100 && a <= 60000 && s_pending == P_NONE) {
       s_pending = P_SOAK;
       s_pendingCmd = "SOAK";
+      s_pendSeq = s_replySeq;
+      s_pendRx = s_replyRx;
       s_started = millis();
       s_deadline = s_started + (uint32_t)a;
       s_edges0 = fry_dispdev::lgfxTestEdges();
@@ -307,6 +319,8 @@ void handle(char* line) {
 void service() {
   if (s_pending == P_NONE) return;
   const uint32_t now = millis();
+  s_replySeq = s_pendSeq;  // deferred replies answer the request that armed them, not whichever line came last
+  s_replyRx = s_pendRx;
   if (s_pending == P_INJECT) {
     if (fry_dispdev::lgfxTestInjectDone() && !s_settle) {
       s_settle = true;  // release samples are consumed; give the UI tick that debounces + redraws one more pass
@@ -317,6 +331,8 @@ void service() {
       replyState(s_pendingCmd);
     } else if ((int32_t)(now - s_deadline) >= 0) {
       s_pending = P_NONE;
+      s_settle = false;
+      fry_dispdev::lgfxTestInjectAbort();  // a tap reported as failed must not execute later and desynchronise the next steps
       reply("{\"cmd\":\"%s\",\"ok\":false,\"err\":\"timeout\"}", s_pendingCmd);
     }
   } else if (s_pending == P_PRESS) {
@@ -342,6 +358,7 @@ bool tap(bool improvTransportRunning) {
   // (half a line received, or an 'F' at the head) so main.cpp keeps Improv off the stream in that iteration: Improv discards bytes it does
   // not recognise and used to swallow the tail of a line that was still arriving (a lost command, no reply).
   SerialIf io;
+  s_lines.drainOthers = true;  // sole reader of the bench image's serial stream (Improv's own read loop is compiled out): see test_line.h
   return s_lines.step(io, millis(), [](char* line) { handle(line); },
                       [improvTransportRunning](uint8_t b) { fry_improv::feedByte(b, improvTransportRunning); });
 }

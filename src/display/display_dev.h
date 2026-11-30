@@ -70,6 +70,7 @@ void lgfxTestRelease();
 bool lgfxTestInjectActive();
 bool lgfxTestInjectDone();
 void lgfxTestInjectClear();
+void lgfxTestInjectAbort();  // drop a pending injection (press/release not yet consumed)
 uint32_t lgfxTestEdges();
 bool lgfxTestMapCal(int16_t* x, int16_t* y);
 bool lgfxTestPixel(int16_t x, int16_t y, uint8_t* r, uint8_t* g, uint8_t* b);
