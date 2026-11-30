@@ -8,3 +8,16 @@
 #define FRY_INC_STR(x) FRY_INC_STR2(x)
 #define FRY_INC_LIB(f) FRY_INC_STR(../../lib/fry_ui/f)  // from src/ui or src/display
 #define FRY_INC_SYS(f) <f>
+
+// Never compiled. SCons' dependency scan (unlike the LDF and the compiler) reads this literal list, so an edit to any lib/fry_ui/*.cpp
+// rebuilds the src/ui/lib_*.cpp wrappers that pull them in by macro; without it incremental builds kept stale objects.
+#if 0
+#include "../../lib/fry_ui/config_snapshot.cpp"
+#include "../../lib/fry_ui/display_presets.cpp"
+#include "../../lib/fry_ui/display_probe.cpp"
+#include "../../lib/fry_ui/qr_draw.cpp"
+#include "../../lib/fry_ui/screen_animator.cpp"
+#include "../../lib/fry_ui/touch_cal.cpp"
+#include "../../lib/fry_ui/touch_ui.cpp"
+#include "../../lib/fry_ui/ui_widgets.cpp"
+#endif

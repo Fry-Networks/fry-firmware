@@ -31,6 +31,15 @@ bool pinsAllowed(const BoardPins& p) {
   return true;
 }
 
+size_t busReleasePins(const BoardPins& p, int xptClk, int xptMosi, int xptMiso, int out[16]) {
+  const int all[] = {p.sda,    p.scl,      p.spiSck,  p.spiMosi, p.spiMiso, p.tftCs,  p.tftDc,
+                     p.touchCs, p.touchIrq, p.touchSda, p.touchScl, p.touchRst, xptClk, xptMosi, xptMiso};
+  size_t n = 0;
+  for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+    if (all[i] >= 0 && !pinForbidden(p, all[i])) out[n++] = all[i];
+  return n;
+}
+
 namespace {
 
 const int* gForbidOverride = nullptr;

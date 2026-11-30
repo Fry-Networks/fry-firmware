@@ -327,10 +327,9 @@ void Bus::pulseReset(int pin) {
 }
 
 void Bus::release(const fry::disp::BoardPins& p) {
-  const int all[] = {p.sda,    p.scl,      p.spiSck,   p.spiMosi, p.spiMiso, p.tftCs, p.tftDc,
-                     p.touchCs, p.touchIrq, p.touchSda, p.touchScl, xpt_.xptClk, xpt_.xptMosi, xpt_.xptMiso};
-  for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
-    if (all[i] >= 0 && !fry::disp::pinForbidden(p, all[i])) pinMode(all[i], INPUT);
+  int all[16];
+  const size_t n = fry::disp::busReleasePins(p, xpt_.xptClk, xpt_.xptMosi, xpt_.xptMiso, all);
+  for (size_t i = 0; i < n; i++) pinMode(all[i], INPUT);
 }
 
 }  // namespace fry_dispdev

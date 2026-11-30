@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../core/improv_serial_glue.h"
 #include "../display/display_dev.h"
 #include FRY_INC_LIB(ui_widgets.h)
 #include FRY_INC_LIB(test_line.h)
@@ -335,13 +336,14 @@ void service() {
 
 }  // namespace
 
-bool tap() {
+bool tap(bool improvTransportRunning) {
   service();
   // The assembler leaves every byte that does not start a FRY_TEST line where Improv will read it, and reports when it owns the stream
   // (half a line received, or an 'F' at the head) so main.cpp keeps Improv off the stream in that iteration: Improv discards bytes it does
   // not recognise and used to swallow the tail of a line that was still arriving (a lost command, no reply).
   SerialIf io;
-  return s_lines.step(io, millis(), [](char* line) { handle(line); });
+  return s_lines.step(io, millis(), [](char* line) { handle(line); },
+                      [improvTransportRunning](uint8_t b) { fry_improv::feedByte(b, improvTransportRunning); });
 }
 
 }  // namespace fry_ui_test

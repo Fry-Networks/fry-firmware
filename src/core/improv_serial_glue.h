@@ -33,6 +33,10 @@ void init(const char* deviceName, const char* minerKey);
 // joined its network is scanned only when that is safe (fry::improv::admitScan, 11.8).
 void poll(bool transportRunning);
 
+// One serial byte handed to the parser exactly as poll() would read it from Serial. poll() uses it; the bench image's FRY_TEST line tap
+// (src/ui/ui_test_cmd.cpp) uses it to give back bytes it had held while a possible "FRY_TEST " prefix turned out not to be one.
+void feedByte(uint8_t b, bool transportRunning);
+
 // True once after a 0xF0 write stored a key DIFFERENT from the previous one, and only after 3 s
 // without another Improv command. src/main.cpp restarts a board that is already Ready so it
 // registers with the new key.
@@ -42,6 +46,7 @@ bool consumeKeyChanged();
 
 inline void init(const char*, const char*) {}
 inline void poll(bool) {}
+inline void feedByte(uint8_t, bool) {}
 inline bool consumeKeyChanged() { return false; }
 
 #endif
