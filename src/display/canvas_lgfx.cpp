@@ -4,6 +4,7 @@
 
 #include FRY_INC_SYS(LovyanGFX.hpp)
 #include FRY_INC_LIB(touch_cal.h)
+#include FRY_INC_LIB(xpt2046_seq.h)
 
 namespace fry_dispdev {
 
@@ -370,9 +371,14 @@ bool lgfxTestTouchHw(TestTouchHw& o) {
   if (!s_dev || !s_dev->touchInited || s_dev->touchInited != s_dev->xpt.initedPtr() || !*s_dev->touchInited) return false;
   const auto cfg = s_dev->xpt.config();
   if (cfg.pin_int >= 0) o.penirqBefore = lgfx::gpio_in(cfg.pin_int) ? 1 : 0;
-  // Y, Z1, X, Z2, TEMP0 x3 (the first two after the reference comes on are settling and discarded: the first alone still read ~65 counts high), VBAT, then the power-down command.
-  uint8_t b[17] = {0x91, 0, 0xB1, 0, 0xD1, 0, 0xC1, 0, 0x87, 0, 0x87, 0, 0x87, 0, 0xA7, 0, 0x80};
-  o.lastCmd = b[16];
+  // Y, Z1, X, Z2, then 10 TEMP0 conversions (the first two after the reference comes on are settling and discarded, the other 8 are reduced
+  // to their median: one conversion is noisy), VBAT, then the power-down command. Result of the command at index c is v(c+1).
+  constexpr int kTemp = 10, kT0 = 8, kVb = kT0 + 2 * kTemp, kLast = kVb + 2;
+  uint8_t b[kLast + 1] = {0x91, 0, 0xB1, 0, 0xD1, 0, 0xC1, 0};
+  for (int i = 0; i < kTemp; i++) b[kT0 + 2 * i] = 0x87;
+  b[kVb] = 0xA7;
+  b[kLast] = 0x80;
+  o.lastCmd = b[kLast];
   lgfx::spi::beginTransaction(cfg.spi_host, cfg.freq, 0);
   if (cfg.pin_cs >= 0) lgfx::gpio_lo(cfg.pin_cs);
   lgfx::spi::readBytes(cfg.spi_host, b, sizeof(b));
@@ -384,8 +390,10 @@ bool lgfxTestTouchHw(TestTouchHw& o) {
   o.z1 = v(3);
   o.x = v(5);
   o.z2 = v(7);
-  o.temp0 = v(13);
-  o.vbat = v(15);
+  uint16_t temps[kTemp - 2];
+  for (int i = 2; i < kTemp; i++) temps[i - 2] = v(kT0 + 2 * i + 1);
+  o.temp0 = fry_xpt::median(temps, kTemp - 2);
+  o.vbat = v(kVb + 1);
   o.z = 0x3200 + (int)o.y - (int)o.x + (((b[3] << 8 | b[4]) - (b[7] << 8 | b[8])) >> 1);
   o.ok = true;
   return true;
