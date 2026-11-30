@@ -1,8 +1,8 @@
-// node --test test/flash/flasher-manifest-v0432.test.mjs
+// node --test test/flash/flasher-manifest-v0433.test.mjs
 //
-// The Pages flasher serves firmware 0.4.32: both manifests say so, every part on disk matches the
+// The Pages flasher serves firmware 0.4.33: both manifests say so, every part on disk matches the
 // sha256 the manifest states, the served ESP32-family images are byte-for-byte the published
-// fw-v0.4.32 release assets, and the held ESP8266 build is untouched.
+// fw-v0.4.33 release assets, and the held ESP8266 build is untouched.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
@@ -15,19 +15,19 @@ const flashDir = path.resolve(here, "../../docs/flash");
 const json = (p) => JSON.parse(readFileSync(path.join(flashDir, p), "utf8"));
 const sha = (p) => createHash("sha256").update(readFileSync(path.join(flashDir, p))).digest("hex");
 
-const VERSION = "0.4.32";
+const VERSION = "0.4.33";
 
-// The release contract: sha256 of the assets published on the fw-v0.4.32 release (its manifest.json).
+// The release contract: sha256 of the assets published on the fw-v0.4.33 release (its manifest.json).
 const RELEASE = {
-  esp32: { app: "6860a96e5d7d798a36b1b1a07c07ee2c572727160c44073f10ac1a7a34659039",
-           factory: "79a8b32d79c6979c6c033f14776b2684611af4f9a8962a4875a3dbaf414d605c" },
-  esp32c3: { app: "ae75ae26fcb3befd68025af07ca27e50318e05ce13b40158206c6393f1b509a7",
-             factory: "d29af8c8de52df77e2e3bb5a681b3d2aa1ba196e1d7579d4fcbfa57d24f67274" },
-  esp32s3: { app: "afb7ad4914e184ecc1ac20b5dcc2026df6cdcf75733eadd266cf8ade5e0e8460",
-             factory: "4fa507709310f174ee6d6376dd8d9fc18f3e3b135d305c0818c9a682ccf9ea2c" },
+  esp32: { app: "974d6157ca2519593a4e8d62ba9bf7cf5bc893d92c5f02cdac3ac59a8ba9cb02",
+           factory: "3afd3ea6d913a130d22200b115b8437fd29b64977ecd786110100e93b59f8abc" },
+  esp32c3: { app: "cd5c07051f57efb7e3e05ddcd587b400d751cd22a7274c5f68a6cdf996211a0c",
+             factory: "474a8177aa58a23e3dc90e7028553a74bee02cf36c18a888d24f3ad7814abb1f" },
+  esp32s3: { app: "85ff9c2ce2086ad39a131b887b4c1a124b015ba308531c2786ac43e892f4f47e",
+             factory: "a5b0e833261521679635e64bc0b17316ccce0d1ed0eb5b9311bde0812e379f2c" },
 };
 
-test("docs/flash/manifest.json is Fry Firmware 0.4.32", () => {
+test("docs/flash/manifest.json is Fry Firmware 0.4.33", () => {
   const m = json("manifest.json");
   assert.equal(m.name, "Fry Firmware");
   assert.equal(m.version, VERSION);
@@ -44,7 +44,7 @@ test("every EWT part exists and its sha256 equals the file", () => {
   }
 });
 
-test("docs/flash/fw/manifest.json is 0.4.32 and its urls match the files", () => {
+test("docs/flash/fw/manifest.json is 0.4.33 and its urls match the files", () => {
   const fw = json("fw/manifest.json");
   assert.equal(fw.firmware_version, VERSION);
   assert.deepEqual(Object.keys(fw.builds).sort(), ["esp32", "esp32c3", "esp32s3"]);
