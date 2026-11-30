@@ -77,7 +77,7 @@ void drawQr(disp::Canvas& c, const uint8_t* m, int n, int16_t x, int16_t y, int1
   if (scale < 1) scale = 1;
   const int px = total * scale;
   const int16_t ox = (int16_t)(x + (w - px) / 2), oy = (int16_t)(y + (h - px) / 2);
-  const uint16_t white = c.mono() ? 1 : 0xFFFF, black = 0;
+  const uint16_t white = c.mono() ? 1 : 0xFFFF, black = c.mono() ? 0 : 0x0841;  // Fry background colour (#09090B) for the dark modules
   c.fillRect(ox, oy, (int16_t)px, (int16_t)px, white);
   for (int my = 0; my < n; my++)
     for (int mx = 0; mx < n; mx++)

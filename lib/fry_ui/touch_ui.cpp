@@ -64,6 +64,7 @@ void TouchUI::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& 
   armed_ = false;
   started_ = false;
   prevPressed_ = false;
+  relCount_ = 0;
   bright_ = 100;
   rot_ = 0;
   st_->load(snap_);
@@ -74,6 +75,15 @@ void TouchUI::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& 
 }
 
 uint8_t TouchUI::screenId() const { return screen_; }
+
+#if defined(FRY_UI_TEST_CMD)
+void TouchUI::resetForTest(uint32_t nowMs) {
+  prevPressed_ = false;
+  relCount_ = 0;
+  st_->load(snap_);
+  go((snap_.hasWifi && snap_.hasMinerKey) ? S_Dashboard : S_FirstBoot, nowMs);
+}
+#endif
 
 void TouchUI::go(uint8_t s, uint32_t now) {
   screen_ = s;
@@ -340,7 +350,10 @@ void TouchUI::poll(uint32_t now) {
 }
 
 void TouchUI::renderButtons(const char* const* labels, int n, int cols, int rows) {
-  const Pal p = palette(c_->mono());
+  Pal p = palette(c_->mono());
+  p.down = prevPressed_;
+  p.downX = last_.x;
+  p.downY = last_.y;
   for (int i = 0; i < n; i++) drawButton(*c_, gridBtn(i, cols, rows, c_->width(), c_->height()), labels[i], p, i == 0);
 }
 
@@ -390,7 +403,10 @@ void TouchUI::renderKeyboard(const char* title) {
 
 void TouchUI::render() {
   const int W = c_->width(), H = c_->height();
-  const Pal p = palette(c_->mono());
+  Pal p = palette(c_->mono());
+  p.down = prevPressed_;
+  p.downX = last_.x;
+  p.downY = last_.y;
   char buf[72];
   c_->clear(p.bg);
   auto title = [&](const char* t) { c_->drawText(6, 4, t, 2, p.accent, p.bg); };
@@ -434,7 +450,7 @@ void TouchUI::render() {
       ms.state = MinerState::WifiConnecting;
       if (selSsid_[0]) copyStr(ms.ssid, sizeof(ms.ssid), selSsid_);
       ScreenAnimator::drawInto(*c_, ms, animFrame_, 0, 0, (int16_t)W, (int16_t)(H - 40), true);
-      if (connectFailed_) c_->drawText(6, (int16_t)(H - 52), "Connect failed - Cancel and retry", 1, p.err, p.bg);
+      if (connectFailed_) c_->drawText(6, (int16_t)(H - 52), "Connect failed - Cancel and retry", 1, p.errText, p.bg);
       drawButton(*c_, backBtn(W, H), "Cancel", p);
       break;
     }
@@ -541,11 +557,18 @@ bool TouchUI::tick(uint32_t now) {
   TouchPoint p = {0, 0, false};
   if (t_->read(p)) {
     if (p.pressed) {
+      if (!prevPressed_) dirty_ = true;  // draw the button under the finger pressed
       last_ = p;
       prevPressed_ = true;
+      relCount_ = 0;
     } else if (prevPressed_) {
-      prevPressed_ = false;
-      onTap(last_.x, last_.y, now);
+      // A resistive panel drops a sample now and then mid-press: only the second released sample in a row ends the press.
+      if (++relCount_ >= 2) {
+        prevPressed_ = false;
+        relCount_ = 0;
+        dirty_ = true;
+        onTap(last_.x, last_.y, now);
+      }
     }
   }
 
@@ -591,6 +614,9 @@ bool TouchUI::tick(uint32_t now) {
 
   if (!dirty_) return false;
   dirty_ = false;
+#if defined(FRY_UI_TEST_CMD)
+  redraws_++;
+#endif
   render();
   return true;
 }

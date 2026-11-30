@@ -10,9 +10,16 @@
 namespace fry {
 namespace ui {
 
+// Fry Networks palette (RGB565 of the frynetworks.com custom vars; mono OLED stays 0/1). Text pairs rendered from here are >= 4.5:1:
+// fg/bg, dim/bg, dim/btn, accent/bg, bg/accent, onPrimary/primary, pressedText/pressed, errText/bg. `err` is for outlines and fills.
 struct Pal {
   uint16_t bg, fg, accent, ok, err, warn, dim, btn;
+  uint16_t primary, onPrimary, pressed, pressedText, errText, surface, border;
+  // The finger that is currently down (set by TouchUI before drawing): a button under it is drawn pressed.
+  bool down;
+  int16_t downX, downY;
 };
+#define FRY_PAL_V2 1
 Pal palette(bool mono);
 
 void drawOutline(disp::Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t col);

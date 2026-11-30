@@ -31,6 +31,7 @@ class Bus : public fry::disp::BusOps {
   void setMisoPull(int miso, int pull) override;
   bool xpt2046Sample(int cs, uint16_t* x, uint16_t* y, uint16_t* z) override;
   int xpt2046Channels(int cs, uint16_t out[6]) override;
+  void pulseReset(int pin) override;
   // Return every probed pin to a high-impedance input so the real driver can claim it.
   void release(const fry::disp::BoardPins& p);
 
@@ -53,6 +54,27 @@ fry::ui::TouchHal* lgfxTouch();
 void lgfxSetBrightness(uint8_t pct);
 void lgfxSetRotation(uint8_t rot);
 void lgfxApplyCal(const int16_t cal[8]);
+
+#if defined(FRY_UI_TEST_CMD)  // bench image only (esp32-cyd-touch_hwtest): hooks for src/ui/ui_test_cmd.cpp
+struct TestTouchHw {
+  bool ok;
+  int penirqBefore, penirqAfter;  // GPIO level, -1 = no PENIRQ pin
+  uint8_t lastCmd;                // last control byte sent (must be 0x80 = START + PD=00)
+  uint16_t y, z1, x, z2, temp0, vbat;
+  int z;                          // LovyanGFX's pressure formula over the same samples
+};
+bool lgfxTouchInitOk();
+void lgfxTestTap(int16_t x, int16_t y, uint16_t z, bool screenSpace);
+void lgfxTestPress(int16_t x, int16_t y, uint16_t z, bool screenSpace);
+void lgfxTestRelease();
+bool lgfxTestInjectActive();
+bool lgfxTestInjectDone();
+void lgfxTestInjectClear();
+uint32_t lgfxTestEdges();
+bool lgfxTestMapCal(int16_t* x, int16_t* y);
+bool lgfxTestPixel(int16_t x, int16_t y, uint8_t* r, uint8_t* g, uint8_t* b);
+bool lgfxTestTouchHw(TestTouchHw& o);
+#endif
 
 // Display driver (U8g2 for mono OLED, LovyanGFX for colour TFT + touch).
 bool driverInit(const fry::disp::Info& info, const fry::disp::BoardPins& pins, uint8_t preset);

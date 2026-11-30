@@ -1,0 +1,352 @@
+// FRY_TEST protocol (bench image only, see ui_test_cmd.h). One request line `FRY_TEST <CMD> [args]`, one reply line `FRYT {json}`.
+//
+//   INFO | TOUCH_HW | PALETTE | PIXEL x y | HIST x y w h | TAP_RAW rx ry z | TAP x y | PRESS x y z [S] | RELEASE | CALIB_TEST |
+//   SCREEN_STATE | SOAK ms | RESET_UI
+//
+// Never printed: SSID, Wi-Fi password, miner key, wallet, tokens. Typed input is reported as length + CRC32 only; Wi-Fi scan results as
+// a count only. TAP_RAW / PRESS inject at the TouchHal boundary BEFORE the software calibration (see canvas_lgfx.cpp LgfxTouch::read), so
+// pressure threshold, calibration, release debounce, hit test, state change and redraw all run for real.
+#include "ui_test_cmd.h"
+
+#if defined(FRY_UI_TEST_CMD) && defined(FRY_HAS_DISPLAY)
+
+#include <Arduino.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../display/display_dev.h"
+#include FRY_INC_LIB(ui_widgets.h)
+
+#ifndef FRY_FIRMWARE_VERSION
+#define FRY_FIRMWARE_VERSION "0.0.0-dev"
+#endif
+#ifndef FRY_GIT_SHA
+#define FRY_GIT_SHA "n/a"
+#endif
+
+namespace fry_uitest_hooks {
+fry::ui::TouchUI* touchUi();
+const fry::disp::Info& resolved();
+}  // namespace fry_uitest_hooks
+
+namespace fry_ui_test {
+namespace {
+
+using fry::ui::TouchUI;
+
+enum Pending { P_NONE, P_INJECT, P_PRESS, P_SOAK };
+Pending s_pending = P_NONE;
+const char* s_pendingCmd = "";
+uint32_t s_deadline = 0, s_started = 0, s_edges0 = 0;
+
+char s_buf[96];
+size_t s_n = 0;
+bool s_inLine = false, s_drop = false;
+uint32_t s_lineStart = 0;
+
+const char* kScreenNames[] = {"first_boot", "setup_choice", "wifi_list", "keyboard", "connecting", "miner_key",
+                              "dashboard",  "settings",     "ota",       "confirm_reset", "calibrate", "app_qr"};
+
+uint32_t crc32(const uint8_t* p, size_t n) {
+  uint32_t c = 0xFFFFFFFFu;
+  for (size_t i = 0; i < n; i++) {
+    c ^= p[i];
+    for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(c & 1)));
+  }
+  return ~c;
+}
+
+void reply(const char* fmt, ...) {
+  char out[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(out, sizeof(out), fmt, ap);
+  va_end(ap);
+  Serial.print("FRYT ");
+  Serial.println(out);
+}
+
+const char* tModeName(fry::disp::Mode m) {
+  return m == fry::disp::FRY_DISP_TOUCHSCREEN ? "TOUCHSCREEN" : (m == fry::disp::FRY_DISP_SCREEN_ONLY ? "SCREEN_ONLY" : "NONE");
+}
+
+const char* tScreenName(uint8_t id) { return id < sizeof(kScreenNames) / sizeof(kScreenNames[0]) ? kScreenNames[id] : "?"; }
+
+void replyState(const char* cmd) {
+  TouchUI* ui = fry_uitest_hooks::touchUi();
+  if (!ui) {
+    reply("{\"cmd\":\"%s\",\"ok\":false,\"err\":\"no_touch_ui\"}", cmd);
+    return;
+  }
+  const uint8_t sc = ui->screenId();
+  const char* focus = sc == fry::ui::S_Keyboard ? "wifi_password" : (sc == fry::ui::S_MinerKey ? "miner_key" : "none");
+  const char* modal = sc == fry::ui::S_ConfirmReset ? (ui->resetArmed() ? "confirm_armed" : "confirm") : "none";
+  const uint32_t inCrc = crc32((const uint8_t*)ui->inputBytesForCrcOnly(), ui->inputLen());
+  uint32_t st[6] = {sc, ui->keyboardLayer(), ui->keyboardShowing(), ui->inputLen(), ui->resetArmed(), (uint32_t)ui->scanCount()};
+  reply("{\"cmd\":\"%s\",\"ok\":true,\"screen\":%u,\"name\":\"%s\",\"focus\":\"%s\",\"input_len\":%u,\"input_crc\":\"%08x\","
+        "\"layer\":%u,\"show\":%u,\"modal\":\"%s\",\"scan_count\":%d,\"scanning\":%u,\"has_key\":%s,\"has_wifi\":%s,\"redraws\":%u,\"state_crc\":\"%08x\",\"heap\":%u}",
+        cmd, (unsigned)sc, tScreenName(sc), focus, (unsigned)ui->inputLen(), (unsigned)inCrc, (unsigned)ui->keyboardLayer(),
+        (unsigned)ui->keyboardShowing(), modal, ui->scanCount(), (unsigned)ui->scanInProgress(), ui->hasMinerKeyStored() ? "true" : "false",
+        ui->hasWifiStored() ? "true" : "false", (unsigned)ui->redrawCount(),
+        (unsigned)crc32((const uint8_t*)st, sizeof(st)), (unsigned)ESP.getFreeHeap());
+}
+
+bool nextInt(char** save, long* out) {
+  char* t = strtok_r(nullptr, " ", save);
+  if (!t) return false;
+  char* e = nullptr;
+  *out = strtol(t, &e, 10);
+  return e && *e == 0;
+}
+
+void cmdInfo() {
+  const fry::disp::Info& r = fry_uitest_hooks::resolved();
+  reply("{\"cmd\":\"INFO\",\"ok\":true,\"fw\":\"%s\",\"git\":\"%s\",\"chip\":\"%s\",\"mode\":\"%s\",\"panel\":\"%s\",\"touch\":\"%s\","
+        "\"touch_init_ok\":%s,\"w\":%u,\"h\":%u,\"free_heap\":%u,\"uptime_ms\":%u,\"tap_raw_space\":\"lgfx_getTouch_pre_calibration\"}",
+        FRY_FIRMWARE_VERSION, FRY_GIT_SHA, ESP.getChipModel(), tModeName(r.mode), fry::disp::panelName(r.panel), fry::disp::touchName(r.touch),
+        fry_dispdev::lgfxTouchInitOk() ? "true" : "false", (unsigned)r.width, (unsigned)r.height, (unsigned)ESP.getFreeHeap(),
+        (unsigned)millis());
+}
+
+void cmdTouchHw() {
+  fry_dispdev::TestTouchHw h;
+  if (!fry_dispdev::lgfxTestTouchHw(h)) {
+    reply("{\"cmd\":\"TOUCH_HW\",\"ok\":false,\"err\":\"xpt2046_not_active\"}");
+    return;
+  }
+  // A touch is being sensed (Z1 up) while PENIRQ is still HIGH after the 0x80 power-down: PENIRQ is disabled or stuck -> reads blocked.
+  const bool blocked = h.z1 > 200 && h.penirqAfter == 1;
+  reply("{\"cmd\":\"TOUCH_HW\",\"ok\":true,\"temp0\":%u,\"vbat\":%u,\"z1\":%u,\"z2\":%u,\"x\":%u,\"y\":%u,\"z\":%d,"
+        "\"penirq_before\":%d,\"penirq_after\":%d,\"last_cmd\":\"0x%02X\",\"blocked\":%s}",
+        (unsigned)h.temp0, (unsigned)h.vbat, (unsigned)h.z1, (unsigned)h.z2, (unsigned)h.x, (unsigned)h.y, h.z, h.penirqBefore, h.penirqAfter,
+        (unsigned)h.lastCmd, blocked ? "true" : "false");
+}
+
+void cmdPalette() {
+  const fry::ui::Pal p = fry::ui::palette(false);
+  reply("{\"cmd\":\"PALETTE\",\"ok\":true,\"bg\":\"%04x\",\"fg\":\"%04x\",\"accent\":\"%04x\",\"ok_c\":\"%04x\",\"err\":\"%04x\",\"warn\":\"%04x\","
+        "\"dim\":\"%04x\",\"btn\":\"%04x\",\"primary\":\"%04x\",\"on_primary\":\"%04x\",\"pressed\":\"%04x\",\"pressed_text\":\"%04x\","
+        "\"err_text\":\"%04x\",\"surface\":\"%04x\",\"border\":\"%04x\"}",
+        p.bg, p.fg, p.accent, p.ok, p.err, p.warn, p.dim, p.btn, p.primary, p.onPrimary, p.pressed, p.pressedText, p.errText, p.surface, p.border);
+}
+
+uint16_t to565(uint8_t r, uint8_t g, uint8_t b) { return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); }
+
+void cmdPixel(char* save) {
+  long x, y;
+  if (!nextInt(&save, &x) || !nextInt(&save, &y)) {
+    reply("{\"cmd\":\"PIXEL\",\"ok\":false,\"err\":\"args\"}");
+    return;
+  }
+  uint8_t r, g, b;
+  if (!fry_dispdev::lgfxTestPixel((int16_t)x, (int16_t)y, &r, &g, &b)) {
+    reply("{\"cmd\":\"PIXEL\",\"ok\":false,\"err\":\"no_display\"}");
+    return;
+  }
+  reply("{\"cmd\":\"PIXEL\",\"ok\":true,\"x\":%d,\"y\":%d,\"rgb565\":\"%04x\",\"r\":%u,\"g\":%u,\"b\":%u}", (int)x, (int)y,
+        to565(r, g, b), r, g, b);
+}
+
+void cmdHist(char* save) {
+  long x, y, w, h;
+  if (!nextInt(&save, &x) || !nextInt(&save, &y) || !nextInt(&save, &w) || !nextInt(&save, &h) || w < 1 || h < 1 || w * h > 400) {
+    reply("{\"cmd\":\"HIST\",\"ok\":false,\"err\":\"args\"}");
+    return;
+  }
+  uint16_t col[10];
+  uint16_t cnt[10];
+  int n = 0;
+  for (long yy = y; yy < y + h; yy++)
+    for (long xx = x; xx < x + w; xx++) {
+      uint8_t r, g, b;
+      if (!fry_dispdev::lgfxTestPixel((int16_t)xx, (int16_t)yy, &r, &g, &b)) continue;
+      const uint16_t c = to565(r, g, b);
+      int i = 0;
+      while (i < n && col[i] != c) i++;
+      if (i == n && n < 10) {
+        col[n] = c;
+        cnt[n] = 0;
+        n++;
+      }
+      if (i < n) cnt[i]++;
+    }
+  char list[200];
+  size_t o = 0;
+  list[0] = 0;
+  for (int i = 0; i < n && o + 20 < sizeof(list); i++) o += snprintf(list + o, sizeof(list) - o, "%s[\"%04x\",%u]", i ? "," : "", col[i], cnt[i]);
+  reply("{\"cmd\":\"HIST\",\"ok\":true,\"colors\":[%s]}", list);
+}
+
+void armInject(const char* cmd, int16_t x, int16_t y, uint16_t z, bool screen, bool hold) {
+  if (s_pending != P_NONE) {
+    reply("{\"cmd\":\"%s\",\"ok\":false,\"err\":\"busy\"}", cmd);
+    return;
+  }
+  if (!fry_uitest_hooks::touchUi()) {
+    reply("{\"cmd\":\"%s\",\"ok\":false,\"err\":\"no_touch_ui\"}", cmd);
+    return;
+  }
+  fry_dispdev::lgfxTestInjectClear();
+  s_pendingCmd = cmd;
+  s_started = millis();
+  if (hold) {
+    fry_dispdev::lgfxTestPress(x, y, z, screen);
+    s_pending = P_PRESS;
+    s_deadline = s_started + 250;  // a few UI ticks: press edge seen, button redrawn pressed
+  } else {
+    fry_dispdev::lgfxTestTap(x, y, z, screen);
+    s_pending = P_INJECT;
+    s_deadline = s_started + 3000;
+  }
+}
+
+void cmdCalib() {
+  const fry::disp::Info& r = fry_uitest_hooks::resolved();
+  const int W = r.width > r.height ? r.width : r.height, H = r.width > r.height ? r.height : r.width;  // landscape
+  const int16_t pts[9][2] = {{0, 0},         {(int16_t)(W - 1), 0},         {(int16_t)(W - 1), (int16_t)(H - 1)},
+                             {0, (int16_t)(H - 1)}, {(int16_t)(W / 2), (int16_t)(H / 2)}, {(int16_t)(W / 4), (int16_t)(H / 4)},
+                             {(int16_t)(3 * W / 4), (int16_t)(H / 4)}, {(int16_t)(3 * W / 4), (int16_t)(3 * H / 4)},
+                             {(int16_t)(W / 4), (int16_t)(3 * H / 4)}};
+  char list[330];
+  size_t o = 0;
+  list[0] = 0;
+  bool cal = false;
+  for (int i = 0; i < 9; i++) {
+    int16_t x = pts[i][0], y = pts[i][1];
+    cal = fry_dispdev::lgfxTestMapCal(&x, &y);
+    o += snprintf(list + o, sizeof(list) - o, "%s[%d,%d,%d,%d]", i ? "," : "", pts[i][0], pts[i][1], x, y);
+  }
+  reply("{\"cmd\":\"CALIB_TEST\",\"ok\":true,\"cal\":%s,\"w\":%d,\"h\":%d,\"pts\":[%s]}", cal ? "true" : "false", W, H, list);
+}
+
+void handle(char* line) {
+  // line = "FRY_TEST CMD args"
+  char* save = nullptr;
+  strtok_r(line, " ", &save);  // FRY_TEST
+  char* cmd = strtok_r(nullptr, " ", &save);
+  if (!cmd) {
+    reply("{\"ok\":false,\"err\":\"no_cmd\"}");
+    return;
+  }
+  for (char* c = cmd; *c; c++)
+    if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+  long a, b, z;
+  if (!strcmp(cmd, "INFO")) cmdInfo();
+  else if (!strcmp(cmd, "TOUCH_HW")) cmdTouchHw();
+  else if (!strcmp(cmd, "PALETTE")) cmdPalette();
+  else if (!strcmp(cmd, "PIXEL")) cmdPixel(save);
+  else if (!strcmp(cmd, "HIST")) cmdHist(save);
+  else if (!strcmp(cmd, "TAP_RAW")) {
+    if (nextInt(&save, &a) && nextInt(&save, &b) && nextInt(&save, &z)) armInject("TAP_RAW", (int16_t)a, (int16_t)b, (uint16_t)z, false, false);
+    else reply("{\"cmd\":\"TAP_RAW\",\"ok\":false,\"err\":\"args\"}");
+  } else if (!strcmp(cmd, "TAP")) {
+    if (nextInt(&save, &a) && nextInt(&save, &b)) armInject("TAP", (int16_t)a, (int16_t)b, 900, true, false);
+    else reply("{\"cmd\":\"TAP\",\"ok\":false,\"err\":\"args\"}");
+  } else if (!strcmp(cmd, "PRESS")) {
+    if (nextInt(&save, &a) && nextInt(&save, &b) && nextInt(&save, &z)) {
+      const char* s = strtok_r(nullptr, " ", &save);
+      armInject("PRESS", (int16_t)a, (int16_t)b, (uint16_t)z, s && (s[0] == 'S' || s[0] == 's'), true);
+    } else reply("{\"cmd\":\"PRESS\",\"ok\":false,\"err\":\"args\"}");
+  } else if (!strcmp(cmd, "RELEASE")) {
+    if (s_pending != P_NONE && s_pending != P_PRESS) {
+      reply("{\"cmd\":\"RELEASE\",\"ok\":false,\"err\":\"busy\"}");
+    } else {
+      s_pending = P_INJECT;
+      s_pendingCmd = "RELEASE";
+      s_started = millis();
+      s_deadline = s_started + 3000;
+      fry_dispdev::lgfxTestInjectClear();
+      fry_dispdev::lgfxTestRelease();
+      if (!fry_dispdev::lgfxTestInjectActive()) {  // nothing was held
+        s_pending = P_NONE;
+        replyState("RELEASE");
+      }
+    }
+  } else if (!strcmp(cmd, "CALIB_TEST")) cmdCalib();
+  else if (!strcmp(cmd, "SCREEN_STATE")) replyState("SCREEN_STATE");
+  else if (!strcmp(cmd, "SOAK")) {
+    if (nextInt(&save, &a) && a >= 100 && a <= 60000 && s_pending == P_NONE) {
+      s_pending = P_SOAK;
+      s_pendingCmd = "SOAK";
+      s_started = millis();
+      s_deadline = s_started + (uint32_t)a;
+      s_edges0 = fry_dispdev::lgfxTestEdges();
+    } else reply("{\"cmd\":\"SOAK\",\"ok\":false,\"err\":\"args_or_busy\"}");
+  } else if (!strcmp(cmd, "RESET_UI")) {
+    TouchUI* ui = fry_uitest_hooks::touchUi();
+    if (ui) ui->resetForTest(millis());
+    replyState("RESET_UI");
+  } else {
+    reply("{\"ok\":false,\"err\":\"unknown_cmd\"}");
+  }
+}
+
+void service() {
+  if (s_pending == P_NONE) return;
+  const uint32_t now = millis();
+  if (s_pending == P_INJECT) {
+    if (fry_dispdev::lgfxTestInjectDone()) {
+      fry_dispdev::lgfxTestInjectClear();
+      s_pending = P_NONE;
+      replyState(s_pendingCmd);
+    } else if ((int32_t)(now - s_deadline) >= 0) {
+      s_pending = P_NONE;
+      reply("{\"cmd\":\"%s\",\"ok\":false,\"err\":\"timeout\"}", s_pendingCmd);
+    }
+  } else if (s_pending == P_PRESS) {
+    if ((int32_t)(now - s_deadline) >= 0) {
+      s_pending = P_NONE;
+      replyState(s_pendingCmd);
+    }
+  } else if (s_pending == P_SOAK) {
+    if ((int32_t)(now - s_deadline) >= 0) {
+      s_pending = P_NONE;
+      const uint32_t n = fry_dispdev::lgfxTestEdges() - s_edges0;
+      reply("{\"cmd\":\"SOAK\",\"ok\":true,\"ms\":%u,\"touches\":%u,\"phantoms\":%u,\"heap\":%u}", (unsigned)(now - s_started), (unsigned)n,
+            (unsigned)n, (unsigned)ESP.getFreeHeap());
+    }
+  }
+}
+
+}  // namespace
+
+void tap() {
+  service();
+  // A line is only started by an 'F' at the head of the RX buffer; every other byte stays where Improv will read it. (Bench image: the
+  // runner sends nothing but FRY_TEST lines, so an Improv payload byte 'F' at a line start is not a case this image has to survive.)
+  int guard = 0;
+  while (Serial.available() > 0 && guard++ < 128) {
+    if (!s_inLine) {
+      if (Serial.peek() != 'F') break;
+      s_inLine = true;
+      s_drop = false;
+      s_n = 0;
+      s_lineStart = millis();
+    }
+    const int c = Serial.read();
+    if (c < 0) break;
+    if (c == '\n' || c == '\r') {
+      s_inLine = false;
+      if (!s_drop && s_n > 0) {
+        s_buf[s_n] = 0;
+        if (strncmp(s_buf, "FRY_TEST ", 9) == 0) handle(s_buf);
+      }
+      s_n = 0;
+      s_drop = false;
+      continue;
+    }
+    if (s_n < sizeof(s_buf) - 1) s_buf[s_n++] = (char)c;
+    else s_drop = true;
+    if (s_n == 9 && strncmp(s_buf, "FRY_TEST ", 9) != 0) s_drop = true;
+  }
+  if (s_inLine && (uint32_t)(millis() - s_lineStart) > 1000) {  // stalled half line
+    s_inLine = false;
+    s_n = 0;
+  }
+}
+
+}  // namespace fry_ui_test
+
+#endif

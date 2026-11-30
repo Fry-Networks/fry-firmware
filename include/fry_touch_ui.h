@@ -89,6 +89,19 @@ class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
  public:
   void begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& src, Actions& a);
   bool tick(uint32_t nowMs);  // non-blocking; returns true if redrawn
+#if defined(FRY_UI_TEST_CMD)  // bench image only (esp32-cyd-touch_hwtest): read-only views + a state reset for src/ui/ui_test_cmd.cpp
+  uint32_t redrawCount() const { return redraws_; }
+  bool resetArmed() const { return armed_; }
+  uint8_t inputLen() const { return textLen_; }
+  const char* inputBytesForCrcOnly() const { return text_; }  // never print: callers hash it
+  uint8_t keyboardLayer() const { return layer_; }
+  bool keyboardShowing() const { return show_; }
+  int scanCount() const { return nSsid_; }
+  bool scanInProgress() const { return scanning_; }
+  bool hasMinerKeyStored() const { return snap_.hasMinerKey; }
+  bool hasWifiStored() const { return snap_.hasWifi; }
+  void resetForTest(uint32_t nowMs);  // back to the first screen for the stored config; clears typed text and the reset arm
+#endif
   uint8_t screenId() const;   // tests: FirstBoot, SetupChoice, WifiList, Keyboard, Connecting, MinerKey, Dashboard, Settings, Ota, ConfirmReset, Calibrate, AppQr
 
  private:  // state added by the implementation track (all fixed-size, no heap after begin())
@@ -112,6 +125,10 @@ class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
   bool dirty_ = true;
   bool started_ = false;
   bool prevPressed_ = false;
+#if defined(FRY_UI_TEST_CMD)
+  uint32_t redraws_ = 0;
+#endif
+  uint8_t relCount_ = 0;  // consecutive released samples while a press is open (release debounce)
   TouchPoint last_ = {0, 0, false};
   uint32_t lastPollMs_ = 0, lastFrameMs_ = 0, screenSinceMs_ = 0, lastScanMs_ = 0, armedAtMs_ = 0, nowMs_ = 0;
   uint32_t lastGen_ = 0;

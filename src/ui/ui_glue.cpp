@@ -304,6 +304,9 @@ disp::Mode s_mode = disp::FRY_DISP_NONE;
 uint32_t s_lastTickMs = 0;
 uint32_t s_lastStatusMs = 0;
 ui::MinerStatus s_cached;
+#if defined(FRY_UI_TEST_CMD)
+disp::Info s_resolved;
+#endif
 
 void logLine(const char* line) { FRY_PRINTF("%s\n", line); }
 
@@ -380,6 +383,9 @@ extern "C" void fry_ui_setup(void) {
   }
 
   const disp::Info res = disp::resolve(probed, (uint8_t)prefs.mode, preset);
+#if defined(FRY_UI_TEST_CMD)
+  s_resolved = res;
+#endif
   if (!havePins) {
     disp::BoardPins none;
     memset(&none, 0xFF, sizeof(none));  // every pin -1
@@ -439,5 +445,12 @@ extern "C" void fry_ui_loop(void) {
     s_anim->tick(now, s_cached);
   }
 }
+
+#if defined(FRY_UI_TEST_CMD)  // bench image only: read access for src/ui/ui_test_cmd.cpp
+namespace fry_uitest_hooks {
+fry::ui::TouchUI* touchUi() { return s_touchUi; }
+const fry::disp::Info& resolved() { return s_resolved; }
+}  // namespace fry_uitest_hooks
+#endif
 
 #endif  // FRY_HAS_DISPLAY
