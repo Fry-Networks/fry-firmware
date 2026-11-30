@@ -11,6 +11,8 @@
 
 extern "C" void fry_ui_setup(void);
 extern "C" void fry_ui_loop(void);
+// USB-serial `FRY+DISPLAY=<name>` line tap (strong in src/ui/ui_glue.cpp on esp32 / esp32s3). True = it owns the stream this iteration.
+extern "C" bool fry_ui_serial_tap(bool improvTransportRunning);
 
 namespace fry {
 namespace ui {
