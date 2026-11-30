@@ -81,7 +81,7 @@ test("new-family parts live under boards/ (never fw/), relative, offset 0", () =
     assert.equal(b.parts.length, 1);
     const p = b.parts[0];
     assert.match(p.path, /^boards\/[A-Za-z0-9._-]+$/);
-    assert.equal(p.offset, 0);
+    if (b.chipFamily !== "BK7231N") assert.equal(p.offset, 0);  // UF2 carries its own addresses; BK7231N: see bk7231n-part-v0433.test.mjs
   }
 });
 
