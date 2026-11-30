@@ -5,3 +5,5 @@
 extern "C" __attribute__((weak)) void fry_ui_setup(void) {}
 
 extern "C" __attribute__((weak)) void fry_ui_loop(void) {}
+
+extern "C" __attribute__((weak)) bool fry_ui_serial_tap(bool) { return false; }
