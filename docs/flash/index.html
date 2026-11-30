@@ -197,6 +197,13 @@
     margin-bottom: 3px;
     background: var(--bg);
   }
+  /* Narrow iframe embeds (240-479px): two board columns, wrap long words so nothing clips or
+     pushes the page wider than the frame (the dashboard link in #nextSteps was 197px unbroken). */
+  @media (max-width: 479px) {
+    .board-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .board-card { overflow-wrap: anywhere; }
+    #nextSteps, footer { overflow-wrap: anywhere; }
+  }
   figure.board-figure { margin: 8px 0 12px; }
   figure.board-figure img {
     display: block;
