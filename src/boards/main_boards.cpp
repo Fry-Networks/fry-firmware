@@ -27,6 +27,7 @@
 #include "heap_gate.h"
 #include "key_policy.h"
 #include "reset_button.h"
+#include "vpn_status.h"
 #include "wifi_retry.h"
 
 #ifdef FRY_RESET_BUTTON_PIN
@@ -293,6 +294,7 @@ void setup() {
 #endif
 
   fry::board::crumb(static_cast<uint8_t>(fry::Crumb::SetupDone));
+  fry_vpn::printStatus();  // the WireGuard endpoint's one-shot boot status line from persisted config only (no radio, no tunnel start)
   fry::board::guardReady();  // the boot got through every guarded stage: wipes the magic and the boot-loop count, runtime stages are exempt from here on
   FRY_PRINTLN("[boot] ready");
 }

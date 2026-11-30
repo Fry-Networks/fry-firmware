@@ -47,7 +47,9 @@ extern "C" {
 #include "heap_gate.h"
 #include "log_throttle.h"
 #include "ntp_kick.h"
+#include "vpn_status.h"
 #include "wg_board.h"
+#include "wg_status.h"
 #include "wg_provision.h"
 
 #ifndef FRY_FIRMWARE_VERSION
@@ -419,6 +421,15 @@ void tick() {
 }
 
 bool isUp() { return s_initialized && s_wasUp; }
+
+// One-shot boot status (src/boards/vpn_status.h): what the endpoint is waiting for, from persisted config only. No WiFi, no radio, no tunnel start.
+void printStatus() {
+  const char* state = fry::wgBootState(fry_config::hasWifi(), fry_config::getDeviceToken().length() > 0, fry_config::hasVpnConfig(), s_initialized, s_initialized && s_wasUp);
+  char line[120];
+  fry::wgStatusLine(line, sizeof(line), "esp_wireguard-0.4.5" /* the library pinned in platformio.boards.ini */, state);
+  Serial.println(line);
+  Serial.flush();
+}
 uint32_t relayedBytes() { return 0; }  // no relay on these boards: the tunnel is the endpoint, nothing forwards through it
 RelayLatency relayLatency() { return RelayLatency{0, 0, 0}; }
 

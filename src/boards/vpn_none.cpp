@@ -4,10 +4,12 @@
 // are the ESP-side products of the relay; these boards register, heartbeat, lease, report PoC and update, and report the relay
 // honestly as down (the [health] line prints vpn=down relayed=0).
 #include "../core/vpn_relay.h"
+#include "vpn_status.h"
 
 namespace fry_vpn {
 
 void init() {}
+void printStatus() { Serial.println("[wg] impl=none state=not_built"); }
 void tick() {}
 bool isUp() { return false; }
 uint32_t relayedBytes() { return 0; }
