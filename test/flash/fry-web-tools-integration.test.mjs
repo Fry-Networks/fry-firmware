@@ -66,7 +66,7 @@ function buildInfo() {
 
 test("BUILD-INFO.txt names the upstream repo, commit, version and licence", () => {
   const { text } = buildInfo();
-  for (const needle of ["Fry-Networks/fry-web-tools", "2d93689", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
+  for (const needle of ["Fry-Networks/fry-web-tools", "f77c64f", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
 });
 
 test("every vendored file is listed in BUILD-INFO.txt with a matching sha256, and nothing else is listed", () => {
@@ -81,7 +81,7 @@ test("the 10.5.2 shim resolves to the vendored install-button.js (the built fry-
   const target = path.resolve(path.join(flashDir, "vendor/esp-web-tools-10.5.2"), "../fry-web-tools/install-button.js");
   assert.equal(target, path.join(vendorDir, "install-button.js"));
   assert.ok(existsSync(target));
-  assert.equal(sha(target), "c3e15234df090d54d4f2eb41610aae142b9115fb99390361a0ea0b00ef3685e8");
+  assert.equal(sha(target), "fa81ff99bc911d87bd63607b0a8a7885674f8e9b8e9ecfefe116d8c07c4768c4");
 });
 
 test("the vendored bundle imports no code from a URL", () => {
