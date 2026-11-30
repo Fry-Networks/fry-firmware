@@ -352,7 +352,9 @@ void feedByte(uint8_t b, bool transportRunning) {
 void poll(bool transportRunning) {
   // Bounded: a flood on the UART must not starve the rest of loop() (the factory-reset button is
   // polled there). One wifi-settings packet is 26 bytes, so this drains any real burst.
+#if !defined(FRY_UI_TEST_CMD)  // bench image: the FRY_TEST tap is the only Serial reader and hands Improv its bytes through feedByte()
   for (int budget = 0; budget < 256 && Serial.available(); budget++) feedByte(static_cast<uint8_t>(Serial.read()), transportRunning);
+#endif
 
   pollScan();
   pollWifiOutcome();
