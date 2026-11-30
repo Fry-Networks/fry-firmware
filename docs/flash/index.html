@@ -390,7 +390,7 @@ async function checkLatestRelease() {
     const res = await fetch(LATEST_RELEASE_API, { cache: "no-store" });
     if (!res.ok || !els.latestReleaseNote) return;
     const data = await res.json();
-    const latestTag = String(data.tag_name || "").replace(/^v/, "");
+    const latestTag = String(data.tag_name || "").replace(/^(?:fw-)?v/, "");
     if (!latestTag) return;
     if (manifest && manifest.version && latestTag !== manifest.version) {
       els.latestReleaseNote.hidden = false;
