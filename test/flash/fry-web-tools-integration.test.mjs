@@ -4,7 +4,8 @@
 // `FRY+DISPLAY=` command accepts (lib/fry_ui/display_cmd.h).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -47,4 +48,44 @@ test("screen_presets match the names the firmware command accepts per chip", () 
 test("the firmware reply and request literals are the documented protocol", () => {
   const src = read(path.join(root, "lib/fry_ui/display_cmd.h"));
   for (const lit of ['"FRY+DISPLAY="', '"FRY+OK DISPLAY=%s"', '"FRY+ERR %s"']) assert.ok(src.includes(lit), lit);
+});
+
+// ---- vendored bundle (vendor/fry-web-tools = dist/web of Fry-Networks/fry-web-tools) ----------------------------------------
+const vendorDir = path.join(flashDir, "vendor/fry-web-tools");
+const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+  e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+const sha = (f) => createHash("sha256").update(readFileSync(f)).digest("hex");
+
+function buildInfo() {
+  const f = path.join(vendorDir, "BUILD-INFO.txt");
+  assert.ok(existsSync(f), "vendor/fry-web-tools/BUILD-INFO.txt missing");
+  const text = read(f);
+  const sums = new Map([...text.matchAll(/^([0-9a-f]{64})  (\S+)$/gm)].map((m) => [m[2], m[1]]));
+  return { text, sums };
+}
+
+test("BUILD-INFO.txt names the upstream repo, commit, version and licence", () => {
+  const { text } = buildInfo();
+  for (const needle of ["Fry-Networks/fry-web-tools", "3296c0a", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
+});
+
+test("every vendored file is listed in BUILD-INFO.txt with a matching sha256, and nothing else is listed", () => {
+  const { sums } = buildInfo();
+  const files = walk(vendorDir).map((f) => path.relative(vendorDir, f).split(path.sep).join("/")).filter((f) => f !== "BUILD-INFO.txt");
+  assert.ok(files.length >= 20, `only ${files.length} vendored files`);
+  assert.deepEqual([...sums.keys()].sort(), files.sort());
+  for (const [name, h] of sums) assert.equal(sha(path.join(vendorDir, name)), h, name);
+});
+
+test("the 10.5.2 shim resolves to the vendored install-button.js (the built fry-web-tools entry)", () => {
+  const target = path.resolve(path.join(flashDir, "vendor/esp-web-tools-10.5.2"), "../fry-web-tools/install-button.js");
+  assert.equal(target, path.join(vendorDir, "install-button.js"));
+  assert.ok(existsSync(target));
+  assert.equal(sha(target), "ba8062c770cfca9547729694cb8d45aec8bed7c5912683eef5b678bd82223a48");
+});
+
+test("the vendored bundle imports no code from a URL", () => {
+  for (const f of walk(vendorDir).filter((x) => x.endsWith(".js"))) {
+    assert.ok(!/\bimport\s*(?:\(|[^;]*?from\s*)["']https?:/.test(read(f)), `${f} imports code from a URL`);
+  }
 });
