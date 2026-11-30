@@ -246,7 +246,7 @@
       <li class="board-card" data-board="esp32-c3"><img src="img/esp32-c3.webp" width="88" height="66" loading="lazy" alt="ESP32-C3 development board with an ESP-C3-32S module and CH340 USB chip" /><span>ESP32-C3</span></li>
       <li class="board-card" data-board="esp8266"><img src="img/esp8266.webp" width="88" height="66" loading="lazy" alt="NodeMCU ESP8266 development board with a micro-USB port" /><span>ESP8266</span></li>
       <li class="board-card" data-board="pico"><img src="img/pico-w.webp" width="88" height="66" loading="lazy" alt="Raspberry Pi Pico W board with a metal Wi-Fi module" /><span>Pico W / 2 W</span></li>
-      <li class="board-card" data-board="bk7231n"><img src="img/bk7231n.svg" width="88" height="66" loading="lazy" alt="Illustration of a BK7231N Wi-Fi module with TX1, RX1, GND and 3V3 pads" /><span>BK7231N</span></li>
+      <li class="board-card" data-board="bk7231n"><img src="img/bk7231n.svg" width="88" height="66" loading="lazy" alt="Illustration of a BK7231N Wi-Fi module with generic castellated edge pads" /><span>BK7231N</span></li>
       <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD touchscreen</span></li>
     </ul>
   </section>
@@ -300,7 +300,7 @@
     </ol>
 
     <h3 id="board-bk7231n">BK7231N (ltchiptool)</h3>
-    <figure class="board-figure"><img src="img/bk7231n.svg" width="320" height="240" loading="lazy" alt="Illustration of a BK7231N module with the TX1, RX1, GND and 3V3 pads labeled" /><figcaption>Connect the adapter to TX1, RX1 and ground</figcaption></figure>
+    <figure class="board-figure"><img src="img/bk7231n.svg" width="320" height="240" loading="lazy" alt="Illustration of a BK7231N module with generic unlabeled edge pads; pad layout varies by module" /><figcaption>Pad layout varies by module: use your module&rsquo;s pinout for TX1 and RX1</figcaption></figure>
     <ol>
       <li>Install the flasher: <code>pip install ltchiptool</code> (Python 3.9 or newer).</li>
       <li>Connect a USB-serial adapter (3.3 V logic) to the module&rsquo;s <code>TX1</code> and
