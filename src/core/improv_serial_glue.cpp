@@ -334,23 +334,25 @@ void init(const char* deviceName, const char* minerKey) {
   (void)minerKey;  // read fresh when needed: an 0xF0 write can change it at any time
 }
 
+void feedByte(uint8_t b, bool transportRunning) {
+  switch (s_parser.feed(b)) {
+    case Result::Rpc:
+      s_lastRpcMs = millis();
+      dispatch(transportRunning);
+      break;
+    case Result::BadChecksum:
+    case Result::Malformed:
+      sendError(Error::InvalidRpc);
+      break;
+    case Result::None:
+      break;
+  }
+}
+
 void poll(bool transportRunning) {
   // Bounded: a flood on the UART must not starve the rest of loop() (the factory-reset button is
   // polled there). One wifi-settings packet is 26 bytes, so this drains any real burst.
-  for (int budget = 0; budget < 256 && Serial.available(); budget++) {
-    switch (s_parser.feed(static_cast<uint8_t>(Serial.read()))) {
-      case Result::Rpc:
-        s_lastRpcMs = millis();
-        dispatch(transportRunning);
-        break;
-      case Result::BadChecksum:
-      case Result::Malformed:
-        sendError(Error::InvalidRpc);
-        break;
-      case Result::None:
-        break;
-    }
-  }
+  for (int budget = 0; budget < 256 && Serial.available(); budget++) feedByte(static_cast<uint8_t>(Serial.read()), transportRunning);
 
   pollScan();
   pollWifiOutcome();

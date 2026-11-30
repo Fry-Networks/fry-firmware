@@ -66,7 +66,7 @@ void TouchUI::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& 
   prevPressed_ = false;
   relCount_ = 0;
   bright_ = 100;
-  rot_ = 0;
+  rot_ = (uint8_t)(a_->bootRotation() & 3);
   st_->load(snap_);
   lastGen_ = snap_.generation;
   src_->read(status_);
