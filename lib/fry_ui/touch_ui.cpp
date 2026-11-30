@@ -138,6 +138,7 @@ void TouchUI::go(uint8_t s, uint32_t now) {
       calStep_ = 0;
       memset(cal_, 0, sizeof(cal_));
       st_->saveTouchCal(cal_);  // drop the old correction so the four taps are measured raw
+      a_->applyTouchCal(cal_);  // ...and stop applying it to the live driver too (identity until the new points are saved)
       break;
     case S_Connecting:
       connectFailed_ = false;
@@ -320,6 +321,7 @@ void TouchUI::onTap(int16_t x, int16_t y, uint32_t now) {
       dirty_ = true;
       if (calStep_ >= 4) {
         st_->saveTouchCal(cal_);
+        a_->applyTouchCal(cal_);
         go(S_Settings, now);
       }
       break;

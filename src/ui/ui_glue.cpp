@@ -274,6 +274,7 @@ class DevActions : public ui::Actions {
   void reboot() override { scheduleRestart(1500); }
   void setBrightness(uint8_t pct) override { fry_dispdev::driverSetBrightness(pct); }
   void setRotation(uint8_t r) override { fry_dispdev::driverSetRotation(r); }
+  void applyTouchCal(const int16_t cal[8]) override { fry_dispdev::driverApplyCal(cal); }
 
   void serviceRestart() {
     if (restartAt_ && (int32_t)(millis() - restartAt_) >= 0) {
