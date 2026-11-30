@@ -11,16 +11,27 @@ Pal palette(bool mono) {
     p.bg = 0;
     p.fg = p.accent = p.ok = p.err = p.warn = p.dim = 1;
     p.btn = 0;
+    p.primary = p.pressed = p.errText = p.border = 1;
+    p.onPrimary = p.pressedText = p.surface = 0;
   } else {
-    p.bg = 0x0000;
-    p.fg = 0xFFFF;
-    p.accent = 0x07FF;
-    p.ok = 0x07E0;
-    p.err = 0xF800;
-    p.warn = 0xFD20;
-    p.dim = 0x7BEF;
-    p.btn = 0x2965;
+    p.bg = 0x0841;          // #09090B
+    p.fg = 0xEF7D;          // #EFECEA
+    p.accent = 0x0633;      // #00C49A
+    p.ok = 0x0633;
+    p.err = 0xE123;         // #E5271C  outlines / fills only: as text on bg it is 4.39:1
+    p.warn = 0xF520;        // #F0A500
+    p.dim = 0x9CB2;         // #9B9793
+    p.btn = 0x2105;         // #232328 card
+    p.primary = 0xE123;     // #E5271C
+    p.onPrimary = 0xFFFF;   // 4.53:1 on primary
+    p.pressed = 0xF984;     // #FF3324
+    p.pressedText = 0x0841; // 5.45:1 on pressed (white would be 3.65:1)
+    p.errText = 0xF984;     // 5.45:1 on bg
+    p.surface = 0x10A3;     // #141418
+    p.border = 0x39E8;      // #3C3C45
   }
+  p.down = false;
+  p.downX = p.downY = 0;
   return p;
 }
 
@@ -49,10 +60,14 @@ void drawCentered(disp::Canvas& c, const Rect& r, const char* s, uint8_t sz, uin
 }
 
 void drawButton(disp::Canvas& c, const Rect& r, const char* label, const Pal& p, bool emphasised, bool enabled) {
-  const uint16_t fill = emphasised ? p.accent : p.btn;
-  const uint16_t txt = emphasised ? p.bg : (enabled ? p.fg : p.dim);
+  uint16_t fill = emphasised ? p.primary : p.btn;
+  uint16_t txt = emphasised ? p.onPrimary : (enabled ? p.fg : p.dim);
+  if (enabled && p.down && r.contains(p.downX, p.downY)) {
+    fill = p.pressed;
+    txt = p.pressedText;
+  }
   c.fillRect(r.x, r.y, r.w, r.h, fill);
-  drawOutline(c, r.x, r.y, r.w, r.h, enabled ? p.fg : p.dim);
+  drawOutline(c, r.x, r.y, r.w, r.h, enabled ? p.border : p.dim);
   const uint8_t sz = (r.h >= 28 && textWidth(label, 2) <= r.w - 4) ? 2 : 1;
   drawCentered(c, r, label, sz, txt, fill);
 }

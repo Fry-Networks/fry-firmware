@@ -53,6 +53,9 @@ struct BusOps {  // injectable; native tests mock it
   // XPT2046 on a bus whose MISO has no pull (CYD GPIO39): out = temp0, temp0 again, vbat, aux, z1, z2 (12-bit each).
   // Returns -1 = not supported (the probe falls back to xpt2046Sample), 0 = read failed, 1 = ok.
   virtual int xpt2046Channels(int cs, uint16_t out[6]) { (void)cs; (void)out; return -1; }
+  // Pulse a controller's RST pin (low, then high, then settle) so a capacitive touch IC that sleeps with RST low answers the probe.
+  // Default: nothing (hosts and mocks that do not model GPIO).
+  virtual void pulseReset(int pin) { (void)pin; }
   virtual ~BusOps() {}
 };
 

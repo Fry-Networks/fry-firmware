@@ -24,6 +24,7 @@ const uint32_t kI2cTimeoutUs = 2000;
 const uint32_t kI2cRecoverUs = 1000;
 const uint32_t kSpiOpUs = 600;
 const int kMaxRecoveries = 3;
+const uint32_t kTouchResetUs = 60000;  // RST low 10 ms + 50 ms for the controller to boot
 
 struct Ctx {
   BusOps& bus;
@@ -355,6 +356,13 @@ Info probe(const BoardPins& pins, BusOps& bus, uint32_t budgetMs) {
     const int tsda = sepI2c ? pins.touchSda : pins.sda;
     const int tscl = sepI2c ? pins.touchScl : pins.scl;
     bool opened = false;
+    if (sepI2c && pins.touchRst >= 0) {  // a CST816S / GT911 held in reset or asleep does not ACK until RST has been pulsed
+      const int rp[1] = {pins.touchRst};
+      if (allPinsAllowed(pins, rp, 1) && c.ok()) {
+        c.charge(kTouchResetUs);
+        c.bus.pulseReset(pins.touchRst);
+      }
+    }
     if (sepI2c && i2cOpen(c, tsda, tscl)) opened = true;
     if (opened) {
       uint8_t a = 0;
@@ -391,6 +399,13 @@ Info resolve(const Info& probed, uint8_t displayModeOverride, uint8_t preset) {
       r.touch = declared.touch;
       r.touchAddr = declared.touchAddr;
     }
+  }
+  // Auto, the panel answered and is the one the preset declares, but the touch probe came back empty (an XPT2046 left unreadable, a
+  // CST816S not yet awake): keep the controller the preset declares instead of silently dropping to SCREEN_ONLY with a dead UI.
+  if (havePreset && ov == 0 && probed.mode != FRY_DISP_NONE && r.panel != Panel::None && r.touch == Touch::None &&
+      declared.touch != Touch::None && r.panel == declared.panel) {
+    r.touch = declared.touch;
+    r.touchAddr = declared.touchAddr;
   }
   if (ov == 2) {
     r.touch = Touch::None;

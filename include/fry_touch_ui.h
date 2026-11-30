@@ -57,6 +57,8 @@ struct Actions {  // side effects the UI requests; device impl calls existing co
   virtual void reboot() = 0;
   virtual void setBrightness(uint8_t pct) = 0;
   virtual void setRotation(uint8_t r) = 0;
+  virtual uint8_t bootRotation() { return 0; }  // the rotation the panel is in when the UI starts (Settings>Rotate cycles from it)
+  virtual void applyTouchCal(const int16_t cal[8]) { (void)cal; }  // push a reset (all zero) or fitted calibration to the live touch driver now
   virtual ~Actions() {}
 };
 
@@ -89,6 +91,26 @@ class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
  public:
   void begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& src, Actions& a);
   bool tick(uint32_t nowMs);  // non-blocking; returns true if redrawn
+#if defined(FRY_UI_TEST_CMD)  // bench image only (esp32-cyd-touch_hwtest): read-only views + a state reset for src/ui/ui_test_cmd.cpp
+  uint32_t redrawCount() const { return redraws_; }
+  bool resetArmed() const { return armed_; }
+  uint8_t inputLen() const { return textLen_; }
+  const char* inputBytesForCrcOnly() const { return text_; }  // never print: callers hash it
+  uint8_t keyboardLayer() const { return layer_; }
+  bool keyboardShowing() const { return show_; }
+  int scanCount() const { return nSsid_; }
+  bool scanInProgress() const { return scanning_; }
+  bool hasMinerKeyStored() const { return snap_.hasMinerKey; }
+  bool hasWifiStored() const { return snap_.hasWifi; }
+  int canvasW() const { return c_ ? c_->width() : 0; }
+  int canvasH() const { return c_ ? c_->height() : 0; }
+  uint8_t calibrateStep() const { return calStep_; }
+  uint8_t rotationState() const { return rot_; }
+  uint8_t brightnessState() const { return bright_; }
+  // Switch the screen state only: dashboard / settings / confirm_reset / calibrate. Writes no config, starts no Wi-Fi, touches no NVS.
+  bool gotoForTest(uint8_t screen, uint32_t nowMs);
+  void resetForTest(uint32_t nowMs);  // back to the first screen for the stored config; clears typed text and the reset arm
+#endif
   uint8_t screenId() const;   // tests: FirstBoot, SetupChoice, WifiList, Keyboard, Connecting, MinerKey, Dashboard, Settings, Ota, ConfirmReset, Calibrate, AppQr
 
  private:  // state added by the implementation track (all fixed-size, no heap after begin())
@@ -112,6 +134,10 @@ class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
   bool dirty_ = true;
   bool started_ = false;
   bool prevPressed_ = false;
+#if defined(FRY_UI_TEST_CMD)
+  uint32_t redraws_ = 0;
+#endif
+  uint8_t relCount_ = 0;  // consecutive released samples while a press is open (release debounce)
   TouchPoint last_ = {0, 0, false};
   uint32_t lastPollMs_ = 0, lastFrameMs_ = 0, screenSinceMs_ = 0, lastScanMs_ = 0, armedAtMs_ = 0, nowMs_ = 0;
   uint32_t lastGen_ = 0;

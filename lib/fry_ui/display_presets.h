@@ -40,6 +40,10 @@ extern const size_t kRp2040ForbiddenCount;
 bool pinForbidden(const BoardPins& p, int pin);
 // True if no pin this board configuration would drive is forbidden.
 bool pinsAllowed(const BoardPins& p);
+// The pins Bus::release() returns to INPUT (every pin the probe may have driven, incl. the touch RST the probe pulses and the
+// bit-banged XPT2046 pins), unused (-1) and forbidden ones left out. out holds up to 16; returns the count.
+#define FRY_HAVE_BUS_RELEASE_PINS 1
+size_t busReleasePins(const BoardPins& p, int xptClk, int xptMosi, int xptMiso, int out[16]);
 
 bool presetPins(uint8_t preset, BoardPins& out);  // false for 0 / unknown
 bool presetInfo(uint8_t preset, Info& out);       // the hardware the preset declares

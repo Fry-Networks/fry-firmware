@@ -28,6 +28,9 @@
 #include "flash_fmt.h"
 #include "key_policy.h"
 #include "reset_button.h"
+#if defined(FRY_UI_TEST_CMD)
+#include "ui/ui_test_cmd.h"
+#endif
 
 #ifndef FRY_FIRMWARE_VERSION
 #define FRY_FIRMWARE_VERSION "0.0.0-dev"
@@ -271,7 +274,12 @@ void loop() {
   // Improv Serial answers its read-only commands and the 0xF0 key write in every phase; Wi-Fi
   // settings only while the provisioning transport is up — the same predicate the boot policy
   // uses to decide the board is reachable for provisioning at all.
-  fry_improv::poll(s_bootPolicy.transportStarted());
+#if defined(FRY_UI_TEST_CMD)
+  const bool frytestOwnsSerial = fry_ui_test::tap(s_bootPolicy.transportStarted());  // bench image only (esp32-cyd-touch_hwtest): consumes `FRY_TEST ...` lines, leaves every other byte to Improv
+#else
+  const bool frytestOwnsSerial = false;
+#endif
+  if (!frytestOwnsSerial) fry_improv::poll(s_bootPolicy.transportStarted());
   if (fry_improv::consumeKeyChanged()) onOwnerKeyChanged();
 
   pollFactoryResetButton();  // every phase — a wedged board must still be recoverable
