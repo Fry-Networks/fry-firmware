@@ -37,6 +37,26 @@ void runChannels(F& conv, uint16_t out[6]) {
   conv(kPowerDown);
 }
 
+// Median of n (<= 16) conversions (even n: mean of the two middle values, rounded down). A single TEMP0 conversion is noisy; TOUCH_HW reports
+// the median of 8 so one outlier cannot make two reads of the same board differ. Does not modify v.
+#define FRY_XPT_HAS_MEDIAN 1
+inline uint16_t median(const uint16_t* v, int n) {
+  if (n <= 0) return 0;
+  if (n > 16) n = 16;
+  uint16_t s[16];
+  for (int i = 0; i < n; i++) s[i] = v[i];
+  for (int i = 1; i < n; i++) {  // insertion sort
+    const uint16_t k = s[i];
+    int j = i - 1;
+    while (j >= 0 && s[j] > k) {
+      s[j + 1] = s[j];
+      j--;
+    }
+    s[j + 1] = k;
+  }
+  return (n & 1) ? s[n / 2] : (uint16_t)(((uint32_t)s[n / 2 - 1] + s[n / 2]) / 2);
+}
+
 }  // namespace fry_xpt
 
 #endif  // FRY_UI_XPT2046_SEQ_H
