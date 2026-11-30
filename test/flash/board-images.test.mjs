@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -116,9 +117,15 @@ test("every non-SVG photo has a footer attribution entry", () => {
   for (const src of photos) {
     const entry = new RegExp(`<li[^>]*data-img="${src.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>[\\s\\S]*?</li>`).exec(credits)?.[0];
     assert.ok(entry, `no attribution entry for ${src}`);
-    assert.ok(/CC BY(-SA)? \d\.\d|CC0/.test(entry), `${src}: license name missing`);
-    assert.ok(/href="https:\/\/creativecommons\.org\/[^"]+"/.test(entry), `${src}: license URL missing`);
-    assert.ok(/href="https:\/\/commons\.wikimedia\.org\/wiki\/File:[^"]+"/.test(entry), `${src}: source URL missing`);
+    if (/Operator-approved product listing photo \(self-hosted\)/.test(entry)) {
+      assert.ok(/href="https:\/\/www\.aliexpress\.us\/item\/\d+\.html"/.test(entry), `${src}: listing URL missing or not clean`);
+      const row = readFileSync(path.join(flashDir, "img/SOURCES.md"), "utf8").split("\n").find((l) => l.includes(src.replace(/^img\//, "")));
+      assert.ok(row && row.includes(createHash("sha256").update(readFileSync(path.join(flashDir, src))).digest("hex")), `${src}: not listed in img/SOURCES.md with matching sha256`);
+    } else {
+      assert.ok(/CC BY(-SA)? \d\.\d|CC0/.test(entry), `${src}: license name missing`);
+      assert.ok(/href="https:\/\/creativecommons\.org\/[^"]+"/.test(entry), `${src}: license URL missing`);
+      assert.ok(/href="https:\/\/commons\.wikimedia\.org\/wiki\/File:[^"]+"/.test(entry), `${src}: source URL missing`);
+    }
     assert.ok(/modified \(resized\/re-encoded\)/.test(entry), `${src}: modification note missing`);
   }
 });
