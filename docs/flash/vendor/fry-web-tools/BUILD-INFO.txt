@@ -1,6 +1,6 @@
 Fry web flasher bundle (dist/web), vendored verbatim.
 Upstream repo: Fry-Networks/fry-web-tools
-Commit: 79d8dde
+Commit: cad807a
 Version: 1.0.0-fry.1
 License: Apache-2.0 (fork of ESPHome esp-web-tools 10.5.2)
 Entry point: install-button.js (loaded through vendor/esp-web-tools-10.5.2/install-button.js)
@@ -25,9 +25,9 @@ efe3cdb1b1814af740af06c9809cb53fd48ca19fc91af04d754695fc97efe08c  esp32c61-DmDn0
 34154df294eeb7701958a7244298813bc19cb979713e31a2bd004a43b002cce7  esp8266-DsDItw_h.js
 ee9c3ea0499db60e4cce277ae8f07fd9edd695f4827ecbe544621e84a0bbe981  ftdi-E6n0R6W9.js
 b603a9211a8e77bfc43c930781d9d32f5c5178a6c19081057c331594ca4e67a6  index-rScOpSrP.js
-214824072ab220dfdff40c38829fae76c8fdf54b5a1e6e4660eca20a47dcf97f  install-button.js
-213455b9acc3784fe00408d4a9d9fcf250a88d74aa2a7073be621d93e2036822  install-dialog-fedKTdzw.js
+05d8b972730ea01d469188711ec38eb7ae4b066c13a8c96bdb3731849aa921fd  install-button.js
+de026e1b84b1b74c3a5064e8e7da54b5d35cfa283600a8fa48a71abd019219b7  install-dialog-DN87pH0O.js
 a7f6dcca6c5877a1089edcdc6295e4790066144a586e2d55a1632d0c45de3acd  no-port-picked-DPUnbpty.js
 a24fbcd4455cddf8813db5498307e26f0212e04ca13dacef7afc1db1d142b921  port-3AmrEwYL.js
 07726c7af52ea64ae1a58472f6500509d2b6bac8456daa04e4ec8edd6c7ed814  styles-BiOOVrm2.js
-d30e6af010aee885634d0d2084e8ce90d87fe192dba5928bc6e474d030d0f367  web-flow-7mrIWe4b.js
+4e4c89780fa599427f48a64fd8c2a372e84acf57b594a968f73d2c41ab4db9c5  web-flow-D0o1PSUN.js
