@@ -1,7 +1,7 @@
 // FRY_TEST protocol (bench image only, see ui_test_cmd.h). One request line `FRY_TEST <CMD> [args]`, one reply line `FRYT {json}`.
 //
 //   INFO | TOUCH_HW | PALETTE | PIXEL x y | HIST x y w h | TAP_RAW rx ry z | TAP x y | PRESS x y z [S] | RELEASE | CALIB_TEST |
-//   SCREEN_STATE | SOAK ms | RESET_UI
+//   SCREEN_STATE | SOAK ms | RESET_UI | GOTO dashboard|settings|calibrate|factory_reset
 //
 // Never printed: SSID, Wi-Fi password, miner key, wallet, tokens. Typed input is reported as length + CRC32 only; Wi-Fi scan results as
 // a count only. TAP_RAW / PRESS inject at the TouchHal boundary BEFORE the software calibration (see canvas_lgfx.cpp LgfxTouch::read), so
@@ -86,9 +86,10 @@ void replyState(const char* cmd) {
   const uint32_t inCrc = crc32((const uint8_t*)ui->inputBytesForCrcOnly(), ui->inputLen());
   uint32_t st[6] = {sc, ui->keyboardLayer(), ui->keyboardShowing(), ui->inputLen(), ui->resetArmed(), (uint32_t)ui->scanCount()};
   reply("{\"cmd\":\"%s\",\"ok\":true,\"screen\":%u,\"name\":\"%s\",\"focus\":\"%s\",\"input_len\":%u,\"input_crc\":\"%08x\","
-        "\"layer\":%u,\"show\":%u,\"modal\":\"%s\",\"scan_count\":%d,\"scanning\":%u,\"has_key\":%s,\"has_wifi\":%s,\"redraws\":%u,\"state_crc\":\"%08x\",\"heap\":%u}",
+        "\"layer\":%u,\"show\":%u,\"modal\":\"%s\",\"scan_count\":%d,\"scanning\":%u,\"cw\":%d,\"ch\":%d,\"cal_step\":%u,\"rot\":%u,\"bright\":%u,\"has_key\":%s,\"has_wifi\":%s,\"redraws\":%u,\"state_crc\":\"%08x\",\"heap\":%u}",
         cmd, (unsigned)sc, tScreenName(sc), focus, (unsigned)ui->inputLen(), (unsigned)inCrc, (unsigned)ui->keyboardLayer(),
-        (unsigned)ui->keyboardShowing(), modal, ui->scanCount(), (unsigned)ui->scanInProgress(), ui->hasMinerKeyStored() ? "true" : "false",
+        (unsigned)ui->keyboardShowing(), modal, ui->scanCount(), (unsigned)ui->scanInProgress(), ui->canvasW(), ui->canvasH(), (unsigned)ui->calibrateStep(),
+        (unsigned)ui->rotationState(), (unsigned)ui->brightnessState(), ui->hasMinerKeyStored() ? "true" : "false",
         ui->hasWifiStored() ? "true" : "false", (unsigned)ui->redrawCount(),
         (unsigned)crc32((const uint8_t*)st, sizeof(st)), (unsigned)ESP.getFreeHeap());
 }
@@ -274,6 +275,17 @@ void handle(char* line) {
       s_deadline = s_started + (uint32_t)a;
       s_edges0 = fry_dispdev::lgfxTestEdges();
     } else reply("{\"cmd\":\"SOAK\",\"ok\":false,\"err\":\"args_or_busy\"}");
+  } else if (!strcmp(cmd, "GOTO")) {
+    // Screen state only (no config write, no Wi-Fi, no NVS): dashboard | settings | calibrate | factory_reset
+    const char* w = strtok_r(nullptr, " ", &save);
+    TouchUI* ui = fry_uitest_hooks::touchUi();
+    uint8_t id = 255;
+    if (w && !strcmp(w, "dashboard")) id = fry::ui::S_Dashboard;
+    else if (w && !strcmp(w, "settings")) id = fry::ui::S_Settings;
+    else if (w && !strcmp(w, "calibrate")) id = fry::ui::S_Calibrate;
+    else if (w && !strcmp(w, "factory_reset")) id = fry::ui::S_ConfirmReset;
+    if (!ui || id == 255 || !ui->gotoForTest(id, millis())) reply("{\"cmd\":\"GOTO\",\"ok\":false,\"err\":\"args\"}");
+    else replyState("GOTO");
   } else if (!strcmp(cmd, "RESET_UI")) {
     TouchUI* ui = fry_uitest_hooks::touchUi();
     if (ui) ui->resetForTest(millis());

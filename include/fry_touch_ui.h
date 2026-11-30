@@ -100,6 +100,13 @@ class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
   bool scanInProgress() const { return scanning_; }
   bool hasMinerKeyStored() const { return snap_.hasMinerKey; }
   bool hasWifiStored() const { return snap_.hasWifi; }
+  int canvasW() const { return c_ ? c_->width() : 0; }
+  int canvasH() const { return c_ ? c_->height() : 0; }
+  uint8_t calibrateStep() const { return calStep_; }
+  uint8_t rotationState() const { return rot_; }
+  uint8_t brightnessState() const { return bright_; }
+  // Switch the screen state only: dashboard / settings / confirm_reset / calibrate. Writes no config, starts no Wi-Fi, touches no NVS.
+  bool gotoForTest(uint8_t screen, uint32_t nowMs);
   void resetForTest(uint32_t nowMs);  // back to the first screen for the stored config; clears typed text and the reset arm
 #endif
   uint8_t screenId() const;   // tests: FirstBoot, SetupChoice, WifiList, Keyboard, Connecting, MinerKey, Dashboard, Settings, Ota, ConfirmReset, Calibrate, AppQr

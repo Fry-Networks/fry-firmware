@@ -77,6 +77,24 @@ void TouchUI::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& 
 uint8_t TouchUI::screenId() const { return screen_; }
 
 #if defined(FRY_UI_TEST_CMD)
+bool TouchUI::gotoForTest(uint8_t s, uint32_t nowMs) {
+  prevPressed_ = false;
+  relCount_ = 0;
+  if (s == S_Calibrate) {  // go(S_Calibrate) would saveTouchCal(zeros) to NVS: set the state by hand instead
+    screen_ = S_Calibrate;
+    screenSinceMs_ = nowMs;
+    dirty_ = true;
+    armed_ = false;
+    saveFailed_ = false;
+    calStep_ = 0;
+    memset(cal_, 0, sizeof(cal_));
+    return true;
+  }
+  if (s != S_Dashboard && s != S_Settings && s != S_ConfirmReset) return false;
+  go(s, nowMs);
+  return true;
+}
+
 void TouchUI::resetForTest(uint32_t nowMs) {
   prevPressed_ = false;
   relCount_ = 0;
