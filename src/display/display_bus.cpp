@@ -5,6 +5,7 @@
 #if !defined(FRY_SOFT_I2C)
 #include FRY_INC_SYS(Wire.h)
 #endif
+#include FRY_INC_LIB(xpt2046_seq.h)
 
 namespace fry_dispdev {
 
@@ -271,6 +272,12 @@ uint16_t xptConv(int clk, int mosi, int miso, int cs, uint8_t ctl) {
   digitalWrite(cs, HIGH);
   return v;
 }
+
+// The conversion functor the shared command sequences (lib/fry_ui/xpt2046_seq.h) run on.
+struct XptConv {
+  int clk, mosi, miso, cs;
+  uint16_t operator()(uint8_t ctl) const { return xptConv(clk, mosi, miso, cs, ctl); }
+};
 }  // namespace
 
 bool Bus::xpt2046Pins(int cs, int* clk, int* mosi, int* miso) const {
@@ -289,12 +296,10 @@ bool Bus::xpt2046Sample(int cs, uint16_t* x, uint16_t* y, uint16_t* z) {
   pinMode(cs, OUTPUT);
   digitalWrite(cs, HIGH);
   digitalWrite(clk, LOW);
-  *x = xptConv(clk, mosi, miso, cs, 0xD1);
-  *y = xptConv(clk, mosi, miso, cs, 0x91);
-  const uint16_t z1 = xptConv(clk, mosi, miso, cs, 0xB1), z2 = xptConv(clk, mosi, miso, cs, 0xC1);
-  const int32_t zz = (int32_t)z1 + 4095 - (int32_t)z2;
-  *z = (uint16_t)(zz < 0 ? 0 : (zz > 4095 ? 4095 : zz));
-  xptConv(clk, mosi, miso, cs, 0x00);  // power-down command so the next PENIRQ cycle starts clean
+  XptConv conv = {clk, mosi, miso, cs};
+  // Ends with START + PD=00 (0x80): PENIRQ back on. The old trailing 0x00 had no START bit, the chip ignored it and stayed in
+  // the PD=01 of the last Z2 read (0xC1), PENIRQ off, GPIO36 high, and LovyanGFX never read a touch.
+  fry_xpt::runSample(conv, x, y, z);
   return true;
 }
 
@@ -307,17 +312,18 @@ int Bus::xpt2046Channels(int cs, uint16_t out[6]) {
   pinMode(cs, OUTPUT);
   digitalWrite(cs, HIGH);
   digitalWrite(clk, LOW);
-  // Single-ended, 12-bit, reference + ADC on (PD=11): TEMP0 0x87, VBAT 0xA7, AUX 0xE7. The first conversion after the reference is
-  // switched on is discarded (settling), then TEMP0 is read twice.
-  xptConv(clk, mosi, miso, cs, 0x87);
-  out[0] = xptConv(clk, mosi, miso, cs, 0x87);
-  out[1] = xptConv(clk, mosi, miso, cs, 0x87);
-  out[2] = xptConv(clk, mosi, miso, cs, 0xA7);
-  out[3] = xptConv(clk, mosi, miso, cs, 0xE7);
-  out[4] = xptConv(clk, mosi, miso, cs, 0xB1);  // Z1
-  out[5] = xptConv(clk, mosi, miso, cs, 0xC1);  // Z2
-  xptConv(clk, mosi, miso, cs, 0x00);           // power down
+  XptConv conv = {clk, mosi, miso, cs};
+  fry_xpt::runChannels(conv, out);  // PD=11 channel reads, then START + PD=00 (0x80)
   return 1;
+}
+
+void Bus::pulseReset(int pin) {
+  if (pin < 0) return;
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
+  delay(10);
+  digitalWrite(pin, HIGH);
+  delay(50);
 }
 
 void Bus::release(const fry::disp::BoardPins& p) {
