@@ -141,6 +141,70 @@ void test_guard_maps_breadcrumbs_and_crash_steps_to_stages() {
   TEST_ASSERT_EQUAL_UINT8(0, fry::guardStageForStep(static_cast<uint8_t>(fry::CrashStep::PhaseReady)));
 }
 
+
+// ---- boot-loop cap (D5 decision): only boot init stages can send a board to BOOTSEL, and only after kGuardBootLoopCap consecutive such deaths ----
+void test_loop_cap_is_three() { TEST_ASSERT_EQUAL_UINT32(3, fry::kGuardBootLoopCap); }
+
+void test_first_and_second_stage_death_continue_normally() {
+  fry::GuardRec r = {0, 0, 0};
+  fry::guardSet(&r, fry::GS_WG_INIT);
+  fry::GuardDecision d = fry::guardBootDecision(r, fry::kGuardReasonTimer);
+  TEST_ASSERT_EQUAL(static_cast<int>(fry::GuardVerdict::Continue), static_cast<int>(d.verdict));
+  TEST_ASSERT_EQUAL_UINT32(1, d.fails);
+  fry::guardSetFails(&r, d.fails);
+  fry::guardSet(&r, fry::GS_SOFTAP);
+  d = fry::guardBootDecision(r, fry::kGuardReasonForce);
+  TEST_ASSERT_EQUAL(static_cast<int>(fry::GuardVerdict::Continue), static_cast<int>(d.verdict));
+  TEST_ASSERT_EQUAL_UINT32(2, d.fails);
+}
+
+void test_third_consecutive_stage_death_goes_to_bootsel() {
+  fry::GuardRec r = {0, 0, 0};
+  fry::guardSetFails(&r, 2);
+  fry::guardSet(&r, fry::GS_CYW43_INIT);
+  const fry::GuardDecision d = fry::guardBootDecision(r, fry::kGuardReasonTimer);
+  TEST_ASSERT_EQUAL(static_cast<int>(fry::GuardVerdict::Bootsel), static_cast<int>(d.verdict));
+  TEST_ASSERT_EQUAL_UINT32(3, d.fails);
+}
+
+void test_a_boot_that_did_not_die_in_a_stage_restarts_the_count() {
+  fry::GuardRec r = {0, 0, 0};
+  fry::guardSetFails(&r, 2);  // two earlier stage deaths, but this boot's predecessor was not inside a stage
+  fry::GuardDecision d = fry::guardBootDecision(r, fry::kGuardReasonTimer);
+  TEST_ASSERT_EQUAL(static_cast<int>(fry::GuardVerdict::Clean), static_cast<int>(d.verdict));
+  TEST_ASSERT_EQUAL_UINT32(0, d.fails);
+}
+
+void test_power_cycle_never_trips_whatever_sram_holds() {
+  fry::GuardRec r = {0, 0, 0};
+  fry::guardSetFails(&r, 2);
+  fry::guardSet(&r, fry::GS_WEBSERVER);
+  const fry::GuardDecision d = fry::guardBootDecision(r, 0);
+  TEST_ASSERT_EQUAL(static_cast<int>(fry::GuardVerdict::Clean), static_cast<int>(d.verdict));
+  TEST_ASSERT_EQUAL_UINT32(0, d.fails);
+}
+
+void test_corrupt_fail_count_reads_as_zero() {
+  fry::GuardRec r = {0, 0, 0};
+  r.fails = 2;
+  r.failsCheck = 0x12345678u;  // not fails ^ mask
+  fry::guardSet(&r, fry::GS_SOFTAP);
+  const fry::GuardDecision d = fry::guardBootDecision(r, fry::kGuardReasonTimer);
+  TEST_ASSERT_EQUAL(static_cast<int>(fry::GuardVerdict::Continue), static_cast<int>(d.verdict));
+  TEST_ASSERT_EQUAL_UINT32(1, d.fails);
+}
+
+void test_stage_end_keeps_the_count_and_ready_wipes_everything() {
+  fry::GuardRec r = {0, 0, 0};
+  fry::guardSetFails(&r, 2);
+  fry::guardSet(&r, fry::GS_LITTLEFS);
+  fry::guardClear(&r);  // a stage ended: the loop count must survive until [boot] ready
+  TEST_ASSERT_EQUAL_UINT32(2, fry::guardFailsOf(r));
+  fry::guardReadyRec(&r);
+  TEST_ASSERT_EQUAL_UINT32(0, fry::guardFailsOf(r));
+  TEST_ASSERT_FALSE(fry::guardValid(r));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_gate_ready_after_rc_zero_with_a_context);
@@ -157,5 +221,12 @@ int main(int, char**) {
   RUN_TEST(test_guard_stage_names_cover_the_operators_six_stages);
   RUN_TEST(test_guard_stage_ids_are_1_to_6_in_boot_order);
   RUN_TEST(test_guard_maps_breadcrumbs_and_crash_steps_to_stages);
+  RUN_TEST(test_loop_cap_is_three);
+  RUN_TEST(test_first_and_second_stage_death_continue_normally);
+  RUN_TEST(test_third_consecutive_stage_death_goes_to_bootsel);
+  RUN_TEST(test_a_boot_that_did_not_die_in_a_stage_restarts_the_count);
+  RUN_TEST(test_power_cycle_never_trips_whatever_sram_holds);
+  RUN_TEST(test_corrupt_fail_count_reads_as_zero);
+  RUN_TEST(test_stage_end_keeps_the_count_and_ready_wipes_everything);
   return UNITY_END();
 }

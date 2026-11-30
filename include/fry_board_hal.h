@@ -68,6 +68,10 @@ int radioInitRc();
 // the banner fields.
 void guardStage(uint8_t stage);
 void guardClear();
+// guardReady(): "[boot] ready" - wipes the stage AND the boot-loop count and ends the guarded phase: stages entered afterwards (runtime) never arm the magic, so a
+// field board that crashes at runtime reboots into the app instead of BOOTSEL. Before ready, only kGuardBootLoopCap (3) consecutive boots that each died inside
+// a stage end in BOOTSEL.
+void guardReady();
 void guardBoot();
 bool watchdogCausedReboot();
 const char* guardPrevStage();

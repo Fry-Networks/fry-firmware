@@ -102,6 +102,7 @@ bool radioReady() { return true; }
 int radioInitRc() { return 0; }
 void guardStage(uint8_t) {}
 void guardClear() {}
+void guardReady() {}
 void guardBoot() {}
 bool watchdogCausedReboot() { return false; }
 const char* guardPrevStage() { return "none"; }

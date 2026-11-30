@@ -131,9 +131,10 @@ void test_hal_header_declares_the_radio_and_guard_api() {
   TEST_ASSERT_TRUE(has(h, "int radioInitRc();"));
   TEST_ASSERT_TRUE(has(h, "void guardStage(uint8_t stage);"));
   TEST_ASSERT_TRUE(has(h, "void guardClear();"));
+  TEST_ASSERT_TRUE(has(h, "void guardReady();"));
   TEST_ASSERT_TRUE(has(h, "void guardBoot();"));
   const std::string bk = mustLoad("src/hal/board_hal_bk7231n.cpp");
-  TEST_ASSERT_TRUE_MESSAGE(has(bk, "bool radioReady()") && has(bk, "void guardBoot()"), "the BK7231N HAL keeps the shared interface (inert)");
+  TEST_ASSERT_TRUE_MESSAGE(has(bk, "bool radioReady()") && has(bk, "void guardBoot()") && has(bk, "void guardReady()"), "the BK7231N HAL keeps the shared interface (inert)");
 }
 
 void test_gate_logs_once_and_retries_once() {
@@ -219,9 +220,9 @@ void test_guard_is_checked_early_in_setup_and_cleared_at_ready() {
   TEST_ASSERT_TRUE_MESSAGE(gb != std::string::npos, "setup() runs the guard");
   TEST_ASSERT_TRUE_MESSAGE(win < gb, "after the FRY-BOOTSEL window (host wait, dog fed)");
   TEST_ASSERT_TRUE_MESSAGE(gb < setup.find("macAddress(") && gb < setup.find("ensureMinerKey("), "before any radio / flash step");
-  const size_t cl = setup.find("guardClear()");
+  const size_t cl = setup.find("guardReady()");
   const size_t rd = setup.find("[boot] ready");
-  TEST_ASSERT_TRUE_MESSAGE(cl != std::string::npos && rd != std::string::npos && cl < rd, "the magic is cleared right before [boot] ready");
+  TEST_ASSERT_TRUE_MESSAGE(cl != std::string::npos && rd != std::string::npos && cl < rd, "guardReady() (magic + loop count wiped, runtime stages exempt) right before [boot] ready");
   TEST_ASSERT_TRUE_MESSAGE(has(m, "watchdog_caused_reboot") && has(m, "guard_stage"), "banner shows watchdog_caused_reboot and the crash stage");
   TEST_ASSERT_TRUE_MESSAGE(has(m, "FRY_GIT_COMMIT"), "banner prints the build commit");
 }
@@ -257,6 +258,39 @@ void test_commit_stamp_is_wired_for_the_boards_envs() {
   TEST_ASSERT_TRUE(has(py, "FRY_GIT_COMMIT") && has(py, "rev-parse"));
 }
 
+
+// ---- D5 decision: runtime stages after [boot] ready never arm the boot magic; only a 3-boot loop of stage deaths reaches BOOTSEL ----------------
+void test_runtime_stages_do_not_arm_the_magic() {
+  const std::string r = mustLoad("src/hal/radio_rp2040.cpp");
+  const std::string gs = bodyOf(r, "void guardStage(uint8_t stage)");
+  TEST_ASSERT_TRUE_MESSAGE(!gs.empty(), "guardStage not found");
+  TEST_ASSERT_TRUE_MESSAGE(has(gs, "g_ready") && gs.find("g_ready") < gs.find("guardSet("), "after [boot] ready guardStage never sets the magic");
+  const std::string gr = bodyOf(r, "void guardReady()");
+  TEST_ASSERT_TRUE(has(gr, "g_ready = true") && has(gr, "guardReadyRec("));
+}
+
+void test_boot_decision_uses_the_loop_cap_and_the_radio_skip_is_for_bootsel_only() {
+  const std::string r = mustLoad("src/hal/radio_rp2040.cpp");
+  TEST_ASSERT_TRUE(has(bodyOf(r, "void guardSnapshot()"), "guardBootDecision("));
+  const std::string w = bodyOf(r, "extern \"C\" void __wrap_init_cyw43_wifi(void)");
+  TEST_ASSERT_TRUE_MESSAGE(has(w, "g_tripped"), "only the BOOTSEL boot skips the radio");
+  const std::string gb = bodyOf(r, "void guardBoot()");
+  TEST_ASSERT_TRUE_MESSAGE(has(gb, "boot ") && has(gb, "kGuardBootLoopCap"), "a below-cap stage death is logged as 'boot k of 3' and the boot continues");
+}
+
+void test_software_bootsel_from_the_healthy_app_keeps_working() {
+  // 1200-baud touch (core SerialUSB.cpp checkSerialReset) -> reset_usb_boot -> rom_reset_usb_boot -> D4's wrap: dog off, counter cleared, then the ROM.
+  const std::string ini = mustLoad("platformio.boards.ini");
+  TEST_ASSERT_TRUE(has(ini, "-Wl,--wrap=rom_reset_usb_boot") && has(ini, "-Wl,--wrap=rom_reset_usb_boot_extra"));
+  const std::string k = mustLoad("src/hal/rp2040_recovery.h");
+  const std::string w = bodyOf(k, "__wrap_rom_reset_usb_boot(uint32_t");
+  TEST_ASSERT_TRUE(has(w, "wdtDisable()") && w.find("wdtDisable()") < w.find("__real_rom_reset_usb_boot("));
+  const std::string r = mustLoad("src/hal/radio_rp2040.cpp");
+  TEST_ASSERT_FALSE_MESSAGE(has(r, "__wrap_rom_reset_usb_boot"), "the guard adds no second wrap of the ROM entry");
+  const std::string m = mustLoad("src/boards/main_boards.cpp");
+  TEST_ASSERT_TRUE_MESSAGE(has(m, "bootselWindow()"), "FRY-BOOTSEL serial line stays");
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_wrap_flag_is_in_the_pico_w_envs_only);
@@ -273,5 +307,8 @@ int main(int, char**) {
   RUN_TEST(test_hal_stage_marks_come_from_crumbs_and_steps);
   RUN_TEST(test_guard_implementation_survives_the_reset_it_must_survive);
   RUN_TEST(test_commit_stamp_is_wired_for_the_boards_envs);
+  RUN_TEST(test_runtime_stages_do_not_arm_the_magic);
+  RUN_TEST(test_boot_decision_uses_the_loop_cap_and_the_radio_skip_is_for_bootsel_only);
+  RUN_TEST(test_software_bootsel_from_the_healthy_app_keeps_working);
   return UNITY_END();
 }
