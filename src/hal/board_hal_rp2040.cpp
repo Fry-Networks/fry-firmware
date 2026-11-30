@@ -154,9 +154,15 @@ void crashReset(fry::CrashStep step) {
   fry::recovery::wdtForceReset();
 }
 
-#if defined(FRY_BOARD_RPIPICOW)
-// The scratch registers are written from the assembly below with literal addresses.
+#if defined(FRY_BOARD_RPIPICOW) || defined(FRY_BOARD_RPIPICO2W)
+// The scratch registers are written from the assembly below with literal addresses (watchdog scratch[0] = WATCHDOG_BASE + 0xc).
+#if defined(FRY_BOARD_RPIPICO2W)
+static_assert(WATCHDOG_BASE == 0x400d8000u, "RP2350 watchdog block moved: update the HardFault handler");
+#define FRY_WDT_SCRATCH0_ADDR "0x400d800c"
+#else
 static_assert(WATCHDOG_BASE == 0x40058000u, "RP2040 watchdog block moved: update the HardFault handler");
+#define FRY_WDT_SCRATCH0_ADDR "0x4005800c"
+#endif
 #endif
 
 }  // namespace
@@ -166,14 +172,15 @@ static_assert(WATCHDOG_BASE == 0x40058000u, "RP2040 watchdog block moved: update
 extern "C" __attribute__((noreturn)) void __wrap_panic(const char*, ...) { crashReset(fry::CrashStep::Panic); }
 extern "C" __attribute__((noreturn)) void __wrap__exit(int) { crashReset(fry::CrashStep::Panic); }
 
-#if defined(FRY_BOARD_RPIPICOW)
+#if defined(FRY_BOARD_RPIPICOW) || defined(FRY_BOARD_RPIPICO2W)
 // Tail of the HardFault handler: the immediate watchdog reset through the trigger bit (no scratch[4] store, see rp2040_recovery.h).
 extern "C" __attribute__((used, noreturn)) void fry_hardfault_reset(void) { fry::recovery::wdtForceReset(); }
 
 // HardFault: the SDK default spins in a bkpt loop at fault priority, which masks every interrupt - including the USB task, so the
 // board looks like it "stopped answering USB" with no clue. Instead record the faulting pc and lr in the watchdog scratch registers
 // (marker step 0xFE "hardfault") and reset through the watchdog trigger bit; the next boot prints "[boot] hardfault pc=0x.. lr=0x..".
-// Pure assembly until the registers are written, so a corrupt stack cannot stop the record. RP2040 only (Cortex-M0+ Thumb-1).
+// Pure assembly until the registers are written, so a corrupt stack cannot stop the record. RP2040 (Cortex-M0+ Thumb-1) and RP2350
+// (Cortex-M33) share this one body: the sequence is valid Thumb on both, only the scratch[0] address differs.
 extern "C" __attribute__((naked, used)) void isr_hardfault(void) {
   __asm volatile(
       "mov r0, lr\n"
@@ -185,7 +192,7 @@ extern "C" __attribute__((naked, used)) void isr_hardfault(void) {
       "1: mrs r0, psp\n"
       "2: ldr r1, [r0, #24]\n"   // stacked pc
       "ldr r2, [r0, #20]\n"      // stacked lr
-      "ldr r3, =0x4005800c\n"    // watchdog scratch[0]
+      "ldr r3, =" FRY_WDT_SCRATCH0_ADDR "\n"    // watchdog scratch[0]
       "ldr r0, =0xFA1100FE\n"    // fry::kHardfaultWord
       "str r0, [r3, #0]\n"
       "str r1, [r3, #4]\n"       // scratch[1] = pc
