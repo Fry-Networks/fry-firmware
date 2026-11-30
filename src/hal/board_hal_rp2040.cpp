@@ -252,6 +252,16 @@ void resolveMac() {
   noteProgress();
   s_feedHold = false;
   if (fry::macIsZero(mac)) {
+    pico_unique_board_id_t id;
+    pico_get_unique_board_id(&id);
+    if (fry::macForKeyMint(fry::MacRead::ZeroFromRadio, fry::kBuildKeyModel, mac, id.id, s_mac)) {
+      // DEVICE_KEEPS must mint: the board-id LAA MAC (the CYW43 driver's own fallback) is deterministic, so it is stable for the key.
+      s_macReal = true;
+      Serial.printf("[mac] the CYW43 returned an all-zero MAC; using the board-id LAA mac=%02X:%02X:%02X:%02X:%02X:%02X\n", s_mac[0], s_mac[1],
+                    s_mac[2], s_mac[3], s_mac[4], s_mac[5]);
+      Serial.flush();
+      return;
+    }
     provisionalMac("(the CYW43 returned an all-zero MAC)");
     return;
   }

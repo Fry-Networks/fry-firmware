@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "key_policy.h"
+
 namespace fry {
 
 constexpr uint32_t kMacProbeTimeoutMs = 3000;
@@ -37,6 +39,27 @@ inline bool macIsZero(const uint8_t m[6]) {
   for (int i = 0; i < 6; i++)
     if (m[i]) return false;
   return true;
+}
+
+// How the station MAC was obtained on a Pico W board.
+enum class MacRead : uint8_t {
+  RealFromRadio,  // the CYW43 reported a non-zero MAC
+  ZeroFromRadio,  // the CYW43 ran and reported 00:00:00:00:00:00
+  Skipped,        // the radio was not touched this boot (macProbeShouldSkip)
+  NoRadio,        // the radio is not up
+};
+
+// Writes the MAC to use into out[6] and returns true when it is STABLE, i.e. safe to mint or recover a miner key from.
+// A zero read-back is replaced by the board-id LAA MAC (the CYW43 driver's own fallback) and counts as stable ONLY under DEVICE_KEEPS,
+// which must mint on first boot; under USER_SUPPLIED (every shipped env) it stays provisional exactly as before. Skipped and NoRadio are
+// provisional in every model.
+inline bool macForKeyMint(MacRead how, KeyModel model, const uint8_t radio[6], const uint8_t boardId[8], uint8_t out[6]) {
+  if (how == MacRead::RealFromRadio) {
+    memcpy(out, radio, 6);
+    return true;
+  }
+  provisionalMacFromBoardId(boardId, out);
+  return how == MacRead::ZeroFromRadio && model == KeyModel::DeviceKeeps;
 }
 
 }  // namespace fry
