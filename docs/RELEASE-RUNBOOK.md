@@ -156,17 +156,18 @@ Consequences to plan for:
 
 ## 5. Flasher move (after the canary): local gate before pushing the commit
 
-The Pages flasher (`docs/flash/`) stays at 0.3.3 until the canary passed; then ESP32 and ESP32-C3
-move to 0.4.x while ESP32-S3 and ESP8266 keep their 0.3.3 parts under `docs/flash/fw/hold/`
-(`manifest-hold.json`, second button). No workflow gates that commit (`release-fw.yml`'s
+The Pages flasher (`docs/flash/`) stays at 0.3.3 until the canary passed; then ESP32, ESP32-C3 and
+ESP32-S3 are served from `docs/flash/fw/` at 0.4.x while only ESP8266 keeps its 0.3.3 part under
+`docs/flash/fw/hold/` (`manifest-hold.json`, second button). No workflow gates that commit (`release-fw.yml`'s
 `flasher-assets` job only runs on the *next* `fw-v*` tag), so gate it locally and paste the output
 into the commit message.
 
 1. Take the **published** `firmware-<env>.bin` assets (`gh release download fw-vX.Y.Z --repo $REPO -p 'firmware-*.bin'`)
    and confirm each sha256 equals the `builds.<env>.sha256` in the release's `manifest.json` — the asset
    plus the manifest is what boards install, so that is the comparison. Build the tagged commit locally
-   (`pio run -e esp32 -e esp32c3`, token unset) only for the `bootloader.bin` / `partitions.bin` parts the
-   flasher needs. Same-machine rebuilds were byte-identical in the release evidence, but a CI build may
+   (`pio run -e esp32 -e esp32c3 -e esp32s3`, token unset) only if the `bootloader.bin` / `partitions.bin` parts
+   changed; otherwise reuse the committed `docs/flash/fw/bootloader-<env>.bin` / `partitions-<env>.bin` (the tool
+   verifies them against the published factory image). Same-machine rebuilds were byte-identical in the release evidence, but a CI build may
    differ from a local one, so do not gate on a local `firmware.bin` matching the asset.
 2. Lay them out as the release job does (the published asset as `manifest_input/<env>/firmware.bin`, the local `bootloader.bin`,
    `partitions.bin`), copy the published `firmware-<env>-factory.bin` into `docs/flash/fw/` first (the tool
@@ -175,11 +176,14 @@ into the commit message.
    urls against `docs/flash`, so they must be relative, never the release URL — carrying the held chips
    over unchanged:
    ```sh
-   python3 tools/make_manifest.py --version X.Y.Z --channel prod --envs esp32,esp32c3 \
-     --release-base fw \
+   python3 tools/make_manifest.py --version X.Y.Z --channel prod --envs esp32,esp32c3,esp32s3 \
+     --include-env esp32s3 --release-base fw \
      --build-dir manifest_input --out docs/flash/fw/manifest.json --dist docs/flash/fw \
-     --ewt-out docs/flash/manifest.json --ewt-merge docs/flash/manifest-hold.json
+     --ewt-out docs/flash/manifest.json --ewt-merge docs/flash/manifest-hold.json \
+     --boot-app0 <copy of boot_app0.bin outside docs/flash/fw>
    ```
+   `--boot-app0` must NOT point at `docs/flash/fw/boot_app0-*.bin`: the tool copies boot_app0 onto
+   those paths and truncates them to 0 bytes when source and destination are the same file.
 3. **Gate** (all must pass; the second block is the same assertion `release-fw.yml` runs):
    ```sh
    python3 tools/check_flasher_assets.py --expect-version X.Y.Z
@@ -188,7 +192,7 @@ into the commit message.
    main = json.load(open("docs/flash/manifest.json"))
    hold = json.load(open("docs/flash/manifest-hold.json"))
    held = {b["chipFamily"]: b["parts"] for b in hold["builds"]}
-   assert sorted(held) == ["ESP32-S3", "ESP8266"], sorted(held)
+   assert sorted(held) == ["ESP8266"], sorted(held)
    for b in main["builds"]:
        if b["chipFamily"] in held:
            assert b["parts"] == held[b["chipFamily"]], b["chipFamily"]
@@ -198,11 +202,11 @@ into the commit message.
            data = open(os.path.join("docs/flash", p["path"]), "rb").read()
            assert hashlib.sha256(data).hexdigest() == p["sha256"], p["path"]
    fw = json.load(open("docs/flash/fw/manifest.json"))
-   assert sorted(fw["builds"]) == ["esp32", "esp32c3"], sorted(fw["builds"])
+   assert sorted(fw["builds"]) == ["esp32", "esp32c3", "esp32s3"], sorted(fw["builds"])
    print("held:", sorted(held), "at", hold["version"], "- served:", main["version"], "- fw/ builds:", sorted(fw["builds"]))
    EOF
    ```
    Expected: `check_flasher_assets: OK - flasher serves X.Y.Z, ...` and
-   `held: ['ESP32-S3', 'ESP8266'] at 0.3.3 - served: X.Y.Z - fw/ builds: ['esp32', 'esp32c3']`.
+   `held: ['ESP8266'] at 0.3.3 - served: X.Y.Z - fw/ builds: ['esp32', 'esp32c3', 'esp32s3']`.
 4. Known cosmetic residual: the ESP Web Tools manifest `version` becomes X.Y.Z for all chips, so an
-   S3 already on 0.3.3 is offered "Update" and re-flashes its 0.3.3 parts. Say so in the guide.
+   ESP8266 already on 0.3.3 is offered "Update" and re-flashes its 0.3.3 parts. Say so in the guide.
