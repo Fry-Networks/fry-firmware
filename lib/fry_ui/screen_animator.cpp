@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "../../include/fry_touch_ui.h"
+#include "display_model.h"
+#include "display_renderer_v2.h"
 #include "ui_widgets.h"
 
 namespace fry {
@@ -161,7 +163,29 @@ void ScreenAnimator::begin(disp::Canvas& c, uint16_t fpsCap) {
   frames_ = 0;
   frameNo_ = 0;
   lastState_ = MinerState::Boot;
+  lastBle0AMode_ = 0xFF;
   drawnOnce_ = false;
+}
+
+void ScreenAnimator::drawBle0A(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y, int16_t w,
+                               int16_t h, bool full) {
+  DisplayRendererV2::draw(c, st, frame, x, y, w, h, full);
+}
+
+bool ScreenAnimator::tickBle0A(uint32_t nowMs, const Ble0AStatus& st) {
+  if (!c_) return false;
+  const DerivedMode dm = deriveMode(st);
+  const uint8_t modeKey = (uint8_t)dm.mode;
+  const bool changed = !drawnOnce_ || modeKey != lastBle0AMode_;
+  if (!changed && (uint32_t)(nowMs - lastDrawMs_) < intervalMs_) return false;
+  frameNo_ = changed ? 0 : frameNo_ + 1;
+  DisplayRendererV2::draw(*c_, st, frameNo_, 0, 0, (int16_t)c_->width(), (int16_t)c_->height(), true);
+  c_->flush();
+  lastDrawMs_ = nowMs;
+  lastBle0AMode_ = modeKey;
+  drawnOnce_ = true;
+  frames_++;
+  return true;
 }
 
 bool ScreenAnimator::tick(uint32_t nowMs, const MinerStatus& s) {
