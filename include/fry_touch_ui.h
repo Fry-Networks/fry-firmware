@@ -17,6 +17,9 @@ extern "C" bool fry_ui_serial_tap(bool improvTransportRunning);
 namespace fry {
 namespace ui {
 
+struct Ble0AStatus;
+class TouchUIv2;
+
 enum class MinerState : uint8_t { Boot, SetupAP, WifiConnecting, Mining, HeartbeatOk, OtaUpdating, Error };
 
 struct MinerStatus {
@@ -72,6 +75,10 @@ class ScreenAnimator {  // non-touch screens; non-blocking
   // Draw one frame of `state` at animation step `frame` inside the given box (widget used by TouchUI too).
   static void drawInto(disp::Canvas& c, const MinerStatus& s, uint32_t frame, int16_t x, int16_t y, int16_t w,
                        int16_t h, bool full);
+  // Additive HTML-ported BLE 0A PROTOCOL.md v1.1 display renderer (zero heap, bounded Canvas ops).
+  static void drawBle0A(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y, int16_t w,
+                        int16_t h, bool full = true);
+  bool tickBle0A(uint32_t nowMs, const Ble0AStatus& st);
   uint32_t frameNo() const;
 
  private:  // state added by the implementation track (no heap after begin())
@@ -81,6 +88,7 @@ class ScreenAnimator {  // non-touch screens; non-blocking
   uint32_t frames_ = 0;
   uint32_t frameNo_ = 0;
   MinerState lastState_ = MinerState::Boot;
+  uint8_t lastBle0AMode_ = 0xFF;
   bool drawnOnce_ = false;
 };
 
@@ -91,7 +99,12 @@ enum Screen : uint8_t {
 
 class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
  public:
+  ~TouchUI();
   void begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& src, Actions& a);
+  // Additive HTML-ported touchscreen v2 mode (zero heap: constructed in fixed aligned member storage).
+  void beginV2(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& src, Actions& a);
+  TouchUIv2* v2() { return v2_; }
+  const TouchUIv2* v2() const { return v2_; }
   bool tick(uint32_t nowMs);  // non-blocking; returns true if redrawn
 #if defined(FRY_UI_TEST_CMD)  // bench image only (esp32-cyd-touch_hwtest): read-only views + a state reset for src/ui/ui_test_cmd.cpp
   uint32_t redrawCount() const { return redraws_; }
@@ -165,6 +178,8 @@ class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
   bool connectFailed_ = false;
   bool saveFailed_ = false;
   uint8_t bright_ = 100, rot_ = 0;
+  TouchUIv2* v2_ = nullptr;
+  alignas(8) uint8_t v2Buf_[2048];
 };
 
 }  // namespace ui

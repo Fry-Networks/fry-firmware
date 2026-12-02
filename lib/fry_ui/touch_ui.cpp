@@ -1,12 +1,14 @@
 // TouchUI: the on-device setup + dashboard UI for touch screens. Pure C++ over the Canvas / TouchHal /
 // Store / StatusSource / Actions interfaces, so the whole flow runs unchanged in the native simulator.
 // Fixed storage only: nothing is allocated after begin().
+#include <new>
 #include <stdio.h>
 #include <string.h>
 
 #include "../../include/fry_touch_ui.h"
 #include "qr_draw.h"
 #include "touch_layout.h"
+#include "touch_ui_v2.h"
 #include "ui_widgets.h"
 
 namespace fry {
@@ -42,7 +44,33 @@ const char* stateName(MinerState s) {
 
 }  // namespace
 
+TouchUI::~TouchUI() {
+  if (v2_) {
+    v2_->~TouchUIv2();
+    v2_ = nullptr;
+  }
+}
+
+void TouchUI::beginV2(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& src, Actions& a) {
+  static_assert(sizeof(TouchUIv2) <= sizeof(v2Buf_), "TouchUI::v2Buf_ too small for TouchUIv2");
+  if (v2_) {
+    v2_->~TouchUIv2();
+    v2_ = nullptr;
+  }
+  c_ = &c;
+  t_ = &t;
+  st_ = &st;
+  src_ = &src;
+  a_ = &a;
+  v2_ = new (v2Buf_) TouchUIv2();
+  v2_->begin(c, t, st, src, a);
+}
+
 void TouchUI::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& src, Actions& a) {
+  if (v2_) {
+    v2_->~TouchUIv2();
+    v2_ = nullptr;
+  }
   c_ = &c;
   t_ = &t;
   st_ = &st;
@@ -74,7 +102,7 @@ void TouchUI::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& 
   dirty_ = true;
 }
 
-uint8_t TouchUI::screenId() const { return screen_; }
+uint8_t TouchUI::screenId() const { return v2_ ? v2_->legacyCompatibleScreenId() : screen_; }
 
 #if defined(FRY_UI_TEST_CMD)
 bool TouchUI::gotoForTest(uint8_t s, uint32_t nowMs) {
@@ -564,6 +592,7 @@ void TouchUI::render() {
 }
 
 bool TouchUI::tick(uint32_t now) {
+  if (v2_) return v2_->tick(now);
   if (!c_) return false;
   nowMs_ = now;
   if (!started_) {
