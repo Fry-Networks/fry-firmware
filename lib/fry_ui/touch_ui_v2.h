@@ -188,18 +188,44 @@ class TouchUIv2 {
   const HoldResetState& holdResetState() const { return holdReset_; }
   void clearNetworkPreserveKey(uint32_t nowMs);
 
+#if defined(FRY_UI_TEST_CMD)
+  uint32_t redrawCount() const { return redraws_; }
+  uint8_t inputLen() const { return textLen_; }
+  const char* inputBytesForCrcOnly() const { return text_; }
+  uint8_t keyboardLayer() const { return layer_; }
+  bool keyboardShowing() const { return show_; }
+  int scanCount() const { return nSsid_; }
+  bool scanInProgress() const { return scanning_; }
+  bool hasMinerKeyStored() const { return snap_.hasMinerKey; }
+  bool hasWifiStored() const { return snap_.hasWifi; }
+  uint8_t calibrateStep() const { return calStep_; }
+  bool keyEditMode() const { return keyEditMode_; }
+  bool gotoV2ForTest(V2Screen s, HomeTab tab, bool editKey, uint32_t nowMs);
+  void resetForTest(uint32_t nowMs);
+#endif
+
  private:
+  static constexpr uint8_t kDirtyNone = 0;
+  static constexpr uint8_t kDirtyCore = 1u << 0;
+  static constexpr uint8_t kDirtyInput = 1u << 1;
+  static constexpr uint8_t kDirtyHoldBar = 1u << 2;
+  static constexpr uint8_t kDirtyAll = 0xFFu;
+
+  void markDirty(uint8_t mask) { dirtyMask_ |= mask; }
   void go(V2Screen s, uint32_t now);
   void onTap(int16_t x, int16_t y, uint32_t now);
   void tapKeyboard(int16_t x, int16_t y, uint32_t now);
   void typeChar(char ch);
   void poll(uint32_t now);
   void render();
+  void renderPartial(uint8_t mask);
   void renderKeyboard(const char* title, bool mask);
+  void renderKeyboardField(const char* title, bool mask);
   void renderHome();
   void renderConnect();
   void renderConsent();
   void renderHoldReset();
+  void renderHoldBarOnly();
   void syncBle0AFromStatus();
   bool isEntryValid() const;
 
@@ -212,11 +238,15 @@ class TouchUIv2 {
   V2Screen screen_ = V2Screen::Welcome;
   V2Screen prevScreen_ = V2Screen::Home;
   HomeTab tab_ = HomeTab::Status;
-  bool dirty_ = true;
+  uint8_t dirtyMask_ = kDirtyAll;
+  bool renderedOnce_ = false;
   bool started_ = false;
   bool prevPressed_ = false;
   uint8_t relCount_ = 0;
   TouchPoint last_ = {0, 0, false};
+#if defined(FRY_UI_TEST_CMD)
+  uint32_t redraws_ = 0;
+#endif
 
   uint32_t lastPollMs_ = 0;
   uint32_t lastFrameMs_ = 0;
@@ -272,6 +302,8 @@ class TouchUIv2 {
   uint8_t calStep_ = 0;
   int16_t cal_[8];
 };
+
+static_assert(sizeof(TouchUIv2) <= 2048, "TouchUIv2 must stay <= 2048 bytes");
 
 }  // namespace ui
 }  // namespace fry

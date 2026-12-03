@@ -105,7 +105,28 @@ void TouchUI::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& 
 uint8_t TouchUI::screenId() const { return v2_ ? v2_->legacyCompatibleScreenId() : screen_; }
 
 #if defined(FRY_UI_TEST_CMD)
+uint32_t TouchUI::redrawCount() const { return v2_ ? v2_->redrawCount() : redraws_; }
+bool TouchUI::resetArmed() const { return v2_ ? v2_->holdResetState().holding : armed_; }
+uint8_t TouchUI::inputLen() const { return v2_ ? v2_->inputLen() : textLen_; }
+const char* TouchUI::inputBytesForCrcOnly() const { return v2_ ? v2_->inputBytesForCrcOnly() : text_; }
+uint8_t TouchUI::keyboardLayer() const { return v2_ ? v2_->keyboardLayer() : layer_; }
+bool TouchUI::keyboardShowing() const { return v2_ ? v2_->keyboardShowing() : show_; }
+int TouchUI::scanCount() const { return v2_ ? v2_->scanCount() : nSsid_; }
+bool TouchUI::scanInProgress() const { return v2_ ? v2_->scanInProgress() : scanning_; }
+bool TouchUI::hasMinerKeyStored() const { return v2_ ? v2_->hasMinerKeyStored() : snap_.hasMinerKey; }
+bool TouchUI::hasWifiStored() const { return v2_ ? v2_->hasWifiStored() : snap_.hasWifi; }
+uint8_t TouchUI::calibrateStep() const { return v2_ ? v2_->calibrateStep() : calStep_; }
+uint8_t TouchUI::rotationState() const { return v2_ ? v2_->rotationState() : rot_; }
+uint8_t TouchUI::brightnessState() const { return v2_ ? v2_->brightnessPct() : bright_; }
+
 bool TouchUI::gotoForTest(uint8_t s, uint32_t nowMs) {
+  if (v2_) {
+    if (s == S_Dashboard) return v2_->gotoV2ForTest(V2Screen::Home, HomeTab::Status, false, nowMs);
+    if (s == S_Settings) return v2_->gotoV2ForTest(V2Screen::Home, HomeTab::Settings, false, nowMs);
+    if (s == S_Calibrate) return v2_->gotoV2ForTest(V2Screen::Calibrate, HomeTab::Status, false, nowMs);
+    if (s == S_ConfirmReset) return v2_->gotoV2ForTest(V2Screen::ResetHold, HomeTab::Settings, false, nowMs);
+    return false;
+  }
   prevPressed_ = false;
   relCount_ = 0;
   if (s == S_Calibrate) {  // go(S_Calibrate) would saveTouchCal(zeros) to NVS: set the state by hand instead
@@ -124,6 +145,10 @@ bool TouchUI::gotoForTest(uint8_t s, uint32_t nowMs) {
 }
 
 void TouchUI::resetForTest(uint32_t nowMs) {
+  if (v2_) {
+    v2_->resetForTest(nowMs);
+    return;
+  }
   prevPressed_ = false;
   relCount_ = 0;
   st_->load(snap_);

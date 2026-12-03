@@ -691,7 +691,7 @@ int putPoc() {
 #endif
   char minerKey[40];
   fry_identity::ensureMinerKey(minerKey, sizeof(minerKey));
-  if (minerKey[0] == 0) return -1;  // nothing to report as - checked before the NTP wait
+  if (minerKey[0] == 0) return -2;  // nothing to report as - checked before the NTP wait (-2 = missing miner key)
 
   if (!ensureNtpSynced()) return -1;  // NTP before the first PoC, per PROTOCOL.md section 5
 
@@ -786,10 +786,14 @@ void tick() {
     if (fry_http::tlsStartDelayMs() != 0) return;
 #endif
     s_lastPocMs = now;
-    int slot = computeSlot();
     int putCode = putPoc();
-    bool leaseOk = renewLease();
-    FRY_PRINTF("poc: slot=%d put=%d lease=%s\n", slot, putCode, leaseOk ? "true" : "false");
+    if (putCode == -2) {
+      FRY_PRINTLN("poc: skipped (no miner key)");
+    } else {
+      int slot = computeSlot();
+      bool leaseOk = renewLease();
+      FRY_PRINTF("poc: slot=%d put=%d lease=%s\n", slot, putCode, leaseOk ? "true" : "false");
+    }
   }
 #if defined(ARDUINO_ARCH_ESP8266)
   // Every session of this tick (OTA, registration, telemetry, PoC, lease) has returned and its clients are destroyed:
