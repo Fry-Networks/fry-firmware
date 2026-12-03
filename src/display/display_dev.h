@@ -74,6 +74,7 @@ void lgfxTestInjectAbort();  // drop a pending injection (press/release not yet 
 uint32_t lgfxTestEdges();
 bool lgfxTestMapCal(int16_t* x, int16_t* y);
 bool lgfxTestPixel(int16_t x, int16_t y, uint8_t* r, uint8_t* g, uint8_t* b);
+bool lgfxTestReadRow565(int16_t y, uint16_t* out, int16_t w);
 bool lgfxTestTouchHw(TestTouchHw& o);
 #endif
 

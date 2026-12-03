@@ -52,6 +52,9 @@
 #if !defined(FRY_UI_BARE)
 #include "../core/improv_serial_glue.h"
 #endif
+#if defined(FRY_UI_TEST_CMD)
+#include "ui_fb_dump.h"
+#endif
 
 // The chip class the stored board preset and the `FRY+DISPLAY=` command are validated against (Other = no per-chip table).
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -512,6 +515,9 @@ extern "C" void fry_ui_loop(void) {
   if ((uint32_t)(now - s_lastTickMs) < disp::loopIntervalMs(s_mode)) return;
   s_lastTickMs = now;
   if (s_touchUi) {
+#if defined(FRY_UI_TEST_CMD)
+    if (fry_ui_fb::isFrozen()) return;  // bench V2_* frame pinned for FB_DUMP
+#endif
     if (s_touchUi->v2() && (s_lastStatusMs == 0 || (uint32_t)(now - s_lastStatusMs) >= 500)) {
       s_lastStatusMs = now ? now : 1;
       s_status.readBle0A(s_cachedBle0A);
@@ -568,10 +574,12 @@ extern "C" bool fry_ui_serial_tap(bool improvTransportRunning) {
 }
 #endif
 
-#if defined(FRY_UI_TEST_CMD)  // bench image only: read access for src/ui/ui_test_cmd.cpp
+#if defined(FRY_UI_TEST_CMD)  // bench image only: read access for src/ui/ui_test_cmd.cpp & src/ui/ui_fb_dump.cpp
 namespace fry_uitest_hooks {
 fry::ui::TouchUI* touchUi() { return s_touchUi; }
 const fry::disp::Info& resolved() { return s_resolved; }
+fry::disp::Canvas* canvas() { return fry_dispdev::driverCanvas(); }
+fry::ui::TouchHal* touchHal() { return fry_dispdev::driverTouch(); }
 }  // namespace fry_uitest_hooks
 #endif
 
