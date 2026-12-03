@@ -15,6 +15,9 @@ namespace ui {
 struct Pal {
   uint16_t bg, fg, accent, ok, err, warn, dim, btn;
   uint16_t primary, onPrimary, pressed, pressedText, errText, surface, border;
+  // Additive HTML display/touch v2 tones (unused by legacy drawInto/TouchUI::begin):
+  // blue = #4A9EFF (0x4CFF), muted2 = #5C5955 (0x5ACD); mono stays 1.
+  uint16_t blue, muted2;
   // The finger that is currently down (set by TouchUI before drawing): a button under it is drawn pressed.
   bool down;
   int16_t downX, downY;

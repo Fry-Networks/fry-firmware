@@ -1,0 +1,242 @@
+// Opt-in Touchscreen V2 UI faithfully porting Fry Miner Touchscreen.html.
+// Pure C++ over Canvas / TouchHal / Store / StatusSource / Actions; zero heap after begin().
+#ifndef FRY_UI_TOUCH_UI_V2_H
+#define FRY_UI_TOUCH_UI_V2_H
+
+#include <stdint.h>
+
+#include "../../include/fry_config_store.h"
+#include "../../include/fry_display_hal.h"
+#include "../../include/fry_touch_ui.h"
+#include "display_model.h"
+#include "touch_layout.h"
+
+namespace fry {
+namespace ui {
+
+enum class V2Screen : uint8_t {
+  Boot = 0,
+  Welcome,
+  AppQr,
+  Key,
+  WifiList,
+  WifiSsid,
+  WifiPass,
+  Wallet,
+  Earn,
+  OlostepConsent,
+  Review,
+  Connect,
+  Done,
+  Home,
+  Update,
+  ResetHold,
+  Calibrate,
+};
+
+enum class HomeTab : uint8_t {
+  Status = 0,
+  Network = 1,
+  Miner = 2,
+  Settings = 3,
+};
+
+enum class ConnectStage : uint8_t {
+  Save = 0,
+  Wifi = 1,
+  Ip = 2,
+  Register = 3,
+  Relay = 4,
+};
+
+enum class StageState : uint8_t {
+  Wait = 0,
+  Active,
+  Done,
+  Fail,
+  Retrying,
+};
+
+struct HoldResetState {
+  bool holding;
+  uint32_t holdStartMs;
+  uint32_t elapsedMs;
+  uint8_t progressPct;
+};
+
+static const uint32_t kHoldResetMs = 3000;
+
+// Shared geometry helpers (renderer + hit-tester + tests cannot drift).
+inline Rect v2TabRect(HomeTab tab, int W, int H) {
+  const int barH = 34;
+  const int tw = W / 4;
+  const int idx = (int)tab;
+  Rect r = {(int16_t)(idx * tw), (int16_t)(H - barH), (int16_t)(idx == 3 ? (W - 3 * tw) : tw), (int16_t)barH};
+  return r;
+}
+
+inline Rect v2HoldResetBtnRect(int W, int H) {
+  Rect r = {(int16_t)(W / 2 + 4), (int16_t)(H - 46), (int16_t)(W / 2 - 12), 38};
+  return r;
+}
+
+inline Rect v2HoldCancelBtnRect(int W, int H) {
+  Rect r = {8, (int16_t)(H - 46), (int16_t)(W / 2 - 12), 38};
+  return r;
+}
+
+inline Rect v2ConsentAcceptRect(int W, int H) {
+  Rect r = {(int16_t)(W / 2 + 4), (int16_t)(H - 42), (int16_t)(W / 2 - 12), 34};
+  return r;
+}
+
+inline Rect v2ConsentDeclineRect(int W, int H) {
+  Rect r = {8, (int16_t)(H - 42), (int16_t)(W / 2 - 12), 34};
+  return r;
+}
+
+inline Rect v2ConnectActionRect(int W, int H) {
+  Rect r = {8, (int16_t)(H - 40), (int16_t)(W - 16), 32};
+  return r;
+}
+
+class TouchUIv2 {
+ public:
+  void begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& src, Actions& a);
+  bool tick(uint32_t nowMs);
+
+  // Feed live BLE 0A telemetry (e.g. from src/ui/ui_glue.cpp); if not called, derived from StatusSource.
+  void setBle0AStatus(const Ble0AStatus& st);
+
+  // State accessors
+  V2Screen v2Screen() const { return screen_; }
+  HomeTab homeTab() const { return tab_; }
+  uint8_t legacyCompatibleScreenId() const;
+
+  // Onboarding / validators
+  bool submitMinerKey(const char* raw, uint32_t nowMs);
+  bool lastKeyWasLegacy() const { return lastKeyLegacy_; }
+  bool submitWifi(const char* ssid, const char* pass, bool openNetwork, uint32_t nowMs);
+  bool submitWallet(const char* addr, uint32_t nowMs);
+  bool commitSetup(uint32_t nowMs);
+
+  // Olostep opt-in consent gate (default false; explicit accept required; reversible off)
+  bool dvpnEnabled() const { return dvpn_; }
+  bool olostepEnabled() const { return olostep_; }
+  bool consentModalOpen() const { return screen_ == V2Screen::OlostepConsent; }
+  void requestToggleDvpn(uint32_t nowMs);
+  void requestToggleOlostep(uint32_t nowMs);
+  void acceptOlostepConsent(uint32_t nowMs);
+  void declineOlostepConsent(uint32_t nowMs);
+
+  // 5-stage connect progression + error recovery
+  void setConnectStage(ConnectStage stage, StageState state);
+  StageState connectStageState(ConnectStage stage) const { return stages_[(int)stage]; }
+  void setConnectError(ConnectStage stage, uint8_t errCode, bool retrying);
+  FixTarget connectFixTarget() const { return connectFix_; }
+  void jumpToFixTarget(uint32_t nowMs);
+
+  // Home tabs & Settings
+  void selectTab(HomeTab tab);
+  void setBrightnessPct(uint8_t pct);
+  uint8_t brightnessPct() const { return bright_; }
+  uint8_t rotationState() const { return rot_; }
+
+  // Screensaver
+  void setSaverTimeoutS(uint16_t sec);
+  uint16_t saverTimeoutS() const { return saverTimeoutS_; }
+  bool saverActive() const { return saverActive_; }
+  void triggerSaverNow();
+
+  // 3s Hold-to-Reset preserving miner key
+  void openHoldResetSheet(uint32_t nowMs);
+  const HoldResetState& holdResetState() const { return holdReset_; }
+  void clearNetworkPreserveKey(uint32_t nowMs);
+
+ private:
+  void go(V2Screen s, uint32_t now);
+  void onTap(int16_t x, int16_t y, uint32_t now);
+  void tapKeyboard(int16_t x, int16_t y, uint32_t now);
+  void typeChar(char ch);
+  void poll(uint32_t now);
+  void render();
+  void renderKeyboard(const char* title, bool mask);
+  void renderHome();
+  void renderConnect();
+  void renderConsent();
+  void renderHoldReset();
+  void syncBle0AFromStatus();
+
+  disp::Canvas* c_ = nullptr;
+  TouchHal* t_ = nullptr;
+  cfg::Store* st_ = nullptr;
+  StatusSource* src_ = nullptr;
+  Actions* a_ = nullptr;
+
+  V2Screen screen_ = V2Screen::Welcome;
+  V2Screen prevScreen_ = V2Screen::Home;
+  HomeTab tab_ = HomeTab::Status;
+  bool dirty_ = true;
+  bool started_ = false;
+  bool prevPressed_ = false;
+  uint8_t relCount_ = 0;
+  TouchPoint last_ = {0, 0, false};
+
+  uint32_t lastPollMs_ = 0;
+  uint32_t lastFrameMs_ = 0;
+  uint32_t screenSinceMs_ = 0;
+  uint32_t lastScanMs_ = 0;
+  uint32_t lastInputMs_ = 0;
+  uint32_t lastGen_ = 0;
+  uint32_t animFrame_ = 0;
+
+  cfg::Snapshot snap_;
+  MinerStatus status_;
+  Ble0AStatus ble0a_;
+  bool externalBle0A_ = false;
+
+  // Wi-Fi scan list
+  char ssids_[6][33];
+  int8_t rssis_[6];
+  bool secs_[6];
+  int nSsid_ = 0;
+  bool scanning_ = false;
+
+  // Onboarding draft (fixed buffers, zero heap)
+  char draftKey_[37];
+  char draftSsid_[33];
+  char draftPass_[65];
+  char draftWallet_[59];
+  bool draftOpenWifi_ = false;
+  bool dvpn_ = true;
+  bool olostep_ = false;
+  bool lastKeyLegacy_ = false;
+  bool validationErr_ = false;
+  char errMsg_[48];
+
+  // On-screen keyboard buffer
+  char text_[66];
+  uint8_t textLen_ = 0;
+  uint8_t layer_ = 0;
+  bool show_ = false;
+
+  // 5-stage connect
+  StageState stages_[5];
+  uint8_t connectErrCode_ = 0;
+  bool connectRetrying_ = false;
+  FixTarget connectFix_ = FixTarget::None;
+
+  // Settings / saver / hold-reset / calibration
+  uint8_t bright_ = 90;
+  uint8_t rot_ = 0;
+  uint16_t saverTimeoutS_ = 60;
+  bool saverActive_ = false;
+  HoldResetState holdReset_;
+  uint8_t calStep_ = 0;
+  int16_t cal_[8];
+};
+
+}  // namespace ui
+}  // namespace fry
+
+#endif  // FRY_UI_TOUCH_UI_V2_H
