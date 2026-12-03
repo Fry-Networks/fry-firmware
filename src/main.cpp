@@ -29,6 +29,7 @@
 #include "key_policy.h"
 #include "reset_button.h"
 #if defined(FRY_UI_TEST_CMD)
+#include "ui/ui_fb_dump.h"
 #include "ui/ui_test_cmd.h"
 #endif
 
@@ -275,7 +276,11 @@ void loop() {
   // settings only while the provisioning transport is up — the same predicate the boot policy
   // uses to decide the board is reachable for provisioning at all.
 #if defined(FRY_UI_TEST_CMD)
-  const bool frytestOwnsSerial = fry_ui_test::tap(s_bootPolicy.transportStarted());  // bench image only (esp32-cyd-touch_hwtest): consumes `FRY_TEST ...` lines, leaves every other byte to Improv
+  bool frytestOwnsSerial = fry_ui_fb::tap(s_bootPolicy.transportStarted());  // bench image only: consumes `BENCH_FB ...` lines, leaves non-'B' bytes untouched
+  if (!frytestOwnsSerial) {
+    if (Serial.available() > 0 && Serial.peek() == 'F') fry_ui_fb::unfreeze();  // FRY_TEST resumes normal TouchUI loop (e.g. SOAK)
+    frytestOwnsSerial = fry_ui_test::tap(s_bootPolicy.transportStarted());  // bench image only (esp32-cyd-touch_hwtest): consumes `FRY_TEST ...` lines, leaves every other byte to Improv
+  }
 #else
   // `FRY+DISPLAY=<name>` (web flasher screen chooser; esp32 / esp32s3 only, weak no-op elsewhere). Never reads a byte that does not
   // start such a line, so Improv keeps its own frames.

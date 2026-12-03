@@ -363,6 +363,15 @@ bool lgfxTestPixel(int16_t x, int16_t y, uint8_t* r, uint8_t* g, uint8_t* b) {
   return true;
 }
 
+bool lgfxTestReadRow565(int16_t y, uint16_t* out, int16_t w) {
+  if (!s_dev || !out || y < 0 || y >= s_dev->height() || w <= 0 || w > s_dev->width()) return false;
+  for (int16_t x = 0; x < w; x++) {
+    const lgfx::bgr888_t c = s_dev->readPixelRGB(x, y);
+    out[x] = (uint16_t)(((uint16_t)(c.r & 0xF8u) << 8) | ((uint16_t)(c.g & 0xFCu) << 3) | ((uint16_t)c.b >> 3));
+  }
+  return true;
+}
+
 // One XPT2046 read cycle over the SAME SPI3 host / pins LovyanGFX uses (lgfx::spi, CS toggled here): no pin is re-muxed. Two bytes per
 // command (the result of command i shifts out during bytes 2i+1 / 2i+2, exactly like Touch_XPT2046::getTouchRaw), last command 0x80.
 bool lgfxTestTouchHw(TestTouchHw& o) {
