@@ -13,6 +13,7 @@ Pal palette(bool mono) {
     p.btn = 0;
     p.primary = p.pressed = p.errText = p.border = 1;
     p.onPrimary = p.pressedText = p.surface = 0;
+    p.blue = p.muted2 = 1;
   } else {
     p.bg = 0x0841;          // #09090B
     p.fg = 0xEF7D;          // #EFECEA
@@ -29,6 +30,8 @@ Pal palette(bool mono) {
     p.errText = 0xF984;     // 5.45:1 on bg
     p.surface = 0x10A3;     // #141418
     p.border = 0x39E8;      // #3C3C45
+    p.blue = 0x4CFF;        // #4A9EFF
+    p.muted2 = 0x5ACD;      // #5C5955
   }
   p.down = false;
   p.downX = p.downY = 0;

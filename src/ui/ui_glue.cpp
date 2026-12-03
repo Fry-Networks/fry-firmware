@@ -9,6 +9,7 @@
 
 #include <Arduino.h>
 #include <string.h>
+#include <time.h>
 
 #if !defined(FRY_UI_BARE)
 #if defined(ARDUINO_ARCH_ESP8266)
@@ -31,9 +32,12 @@
 #include "../core/fry_config.h"
 #include "../core/kv_store.h"
 #include "../core/miner_key.h"
+#include "../core/olostep_consent.h"
 #include "../core/ota_client.h"
 #include "../core/provisioning_transport.h"
+#include "../core/status_snapshot.h"
 #include "../core/trigger_hooks.h"
+#include "../core/vpn_relay.h"
 #include "../core/wifi_station.h"
 #else
 // FRY_UI_BARE: display bring-up image for boards whose firmware core is not ported (rpipicow-oled until
@@ -43,8 +47,13 @@
 #endif
 #include "../display/display_dev.h"
 #include FRY_INC_LIB(display_cmd.h)
+#include FRY_INC_LIB(display_model.h)
+#include FRY_INC_LIB(touch_ui_v2.h)
 #if !defined(FRY_UI_BARE)
 #include "../core/improv_serial_glue.h"
+#endif
+#if defined(FRY_UI_TEST_CMD)
+#include "ui_fb_dump.h"
 #endif
 
 // The chip class the stored board preset and the `FRY+DISPLAY=` command are validated against (Other = no per-chip table).
@@ -111,6 +120,11 @@ class DevStatus : public ui::StatusSource {
     o.otaPct = (uint8_t)((s * 7) % 100);
     o.rssi = -58;
     o.errCode = 3;
+  }
+  void readBle0A(ui::Ble0AStatus& out) {
+    ui::MinerStatus ms;
+    read(ms);
+    out = ui::ble0AFromMinerStatus(ms);
   }
 };
 DevStatus s_status;
@@ -246,6 +260,44 @@ class DevStatus : public ui::StatusSource {
       o.state = ui::MinerState::SetupAP;
     }
   }
+
+  void readBle0A(ui::Ble0AStatus& out) {
+    ui::MinerStatus ms;
+    read(ms);
+    out = ui::ble0AFromMinerStatus(ms);
+    fry::DeviceStatus ds;
+    fry_status::snapshot(ds);
+    out.s = (uint8_t)ds.state;
+    out.e = fry::statusLegacyErr(ds);
+    out.d = fry::statusDetailErr(ds);
+    out.k = ds.keySet;
+    out.kc = ds.keyConfirmed;
+    out.reg = (int16_t)ds.regHttp;
+    out.hb = ds.hbAgeS;
+    if (ds.fw && ds.fw[0]) strncpy(out.fw, ds.fw, sizeof(out.fw) - 1);
+    if (ds.ota && ds.ota[0]) strncpy(out.ota, ds.ota, sizeof(out.ota) - 1);
+#if defined(FRY_CHIP)
+    strncpy(out.chip, FRY_CHIP, sizeof(out.chip) - 1);
+#endif
+    const bool wifiUp = fry_wifi::isConnected();
+    if (wifiUp && out.s == 0 && fry_config::hasWifi()) out.s = 3;
+    out.boot = (out.up < 3 && !wifiUp && out.s == 0);
+    out.upd = Update.isRunning() ? (int8_t)ms.otaPct : -1;
+    out.vpn = fry_vpn::isUp() ? 1 : 0;
+    out.relayed = fry_vpn::relayedBytes();
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_BOARDS_PORT)
+    const fry_vpn::RelayLatency lat = fry_vpn::relayLatency();
+    out.p50 = (uint16_t)(lat.p50Ms > 65535u ? 65535u : lat.p50Ms);
+    out.p95 = (uint16_t)(lat.p95Ms > 65535u ? 65535u : lat.p95Ms);
+#endif
+#if FRY_HAS_OLOSTEP
+    out.olo = getOlostepOptIn() ? 1 : 0;
+#else
+    out.olo = 0;
+#endif
+    const time_t nowEpoch = time(nullptr);
+    out.epochS = nowEpoch > 100000 ? (uint64_t)nowEpoch : (uint64_t)out.up;
+  }
 };
 
 uint8_t s_bootRot = 0;  // rotation canvas_lgfx.cpp put the panel in at boot (set once the display is resolved)
@@ -322,6 +374,7 @@ disp::Mode s_mode = disp::FRY_DISP_NONE;
 uint32_t s_lastTickMs = 0;
 uint32_t s_lastStatusMs = 0;
 ui::MinerStatus s_cached;
+ui::Ble0AStatus s_cachedBle0A;
 #if defined(FRY_UI_TEST_CMD)
 disp::Info s_resolved;
 #endif
@@ -437,7 +490,11 @@ extern "C" void fry_ui_setup(void) {
     int16_t cal[8];
     if (cfg::deviceStore().loadTouchCal(cal)) fry_dispdev::driverApplyCal(cal);
     s_touchUi = new ui::TouchUI();
+#if defined(FRY_UI_TEST_CMD)
     s_touchUi->begin(*canvas, *fry_dispdev::driverTouch(), cfg::deviceStore(), s_status, s_actions);
+#else
+    s_touchUi->beginV2(*canvas, *fry_dispdev::driverTouch(), cfg::deviceStore(), s_status, s_actions);
+#endif
     s_mode = disp::FRY_DISP_TOUCHSCREEN;
     FRY_PRINTF("[ui] TouchUI init screen=%u controller=%s\n", (unsigned)s_touchUi->screenId(), disp::touchName(res.touch));
 #endif
@@ -458,13 +515,21 @@ extern "C" void fry_ui_loop(void) {
   if ((uint32_t)(now - s_lastTickMs) < disp::loopIntervalMs(s_mode)) return;
   s_lastTickMs = now;
   if (s_touchUi) {
+#if defined(FRY_UI_TEST_CMD)
+    if (fry_ui_fb::isFrozen()) return;  // bench V2_* frame pinned for FB_DUMP
+#endif
+    if (s_touchUi->v2() && (s_lastStatusMs == 0 || (uint32_t)(now - s_lastStatusMs) >= 500)) {
+      s_lastStatusMs = now ? now : 1;
+      s_status.readBle0A(s_cachedBle0A);
+      s_touchUi->v2()->setBle0AStatus(s_cachedBle0A);
+    }
     s_touchUi->tick(now);
   } else if (s_anim) {
     if (s_lastStatusMs == 0 || (uint32_t)(now - s_lastStatusMs) >= 500) {
       s_lastStatusMs = now ? now : 1;
-      s_status.read(s_cached);
+      s_status.readBle0A(s_cachedBle0A);
     }
-    s_anim->tick(now, s_cached);
+    s_anim->tickBle0A(now, s_cachedBle0A);
   }
 }
 
@@ -509,10 +574,12 @@ extern "C" bool fry_ui_serial_tap(bool improvTransportRunning) {
 }
 #endif
 
-#if defined(FRY_UI_TEST_CMD)  // bench image only: read access for src/ui/ui_test_cmd.cpp
+#if defined(FRY_UI_TEST_CMD)  // bench image only: read access for src/ui/ui_test_cmd.cpp & src/ui/ui_fb_dump.cpp
 namespace fry_uitest_hooks {
 fry::ui::TouchUI* touchUi() { return s_touchUi; }
 const fry::disp::Info& resolved() { return s_resolved; }
+fry::disp::Canvas* canvas() { return fry_dispdev::driverCanvas(); }
+fry::ui::TouchHal* touchHal() { return fry_dispdev::driverTouch(); }
 }  // namespace fry_uitest_hooks
 #endif
 
