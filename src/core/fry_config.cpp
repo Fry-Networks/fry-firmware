@@ -72,7 +72,7 @@ bool getMinerKey(char* out, size_t outLen) {
   KvStore p;
   p.begin("fry", true);
   bool has = p.isKey("minerKey");
-  p.getString("minerKey", out, outLen);
+  if (has) p.getString("minerKey", out, outLen); else if (out && outLen) out[0] = '\0';
   p.end();
   return has;
 }

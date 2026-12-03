@@ -67,11 +67,15 @@ class NvsStore {
   }
   size_t putString(const char* key, const char* value) {
     noteWritten();
-    return prefs_.putString(key, value);
+    size_t n = prefs_.putString(key, value);
+    if (value && value[0] != '\0' && (n == 0 || !prefs_.isKey(key))) n = prefs_.putString(key, value);
+    return n;
   }
   size_t putString(const char* key, String value) {
     noteWritten();
-    return prefs_.putString(key, value);
+    size_t n = prefs_.putString(key, value);
+    if (value.length() > 0 && (n == 0 || !prefs_.isKey(key))) n = prefs_.putString(key, value);
+    return n;
   }
   size_t putBytes(const char* key, const void* value, size_t len) {
     noteWritten();
@@ -89,14 +93,21 @@ class NvsStore {
     return started_ ? prefs_.getBool(key, defaultValue) : defaultValue;
   }
   size_t getString(const char* key, char* value, size_t maxLen) {
-    return started_ ? prefs_.getString(key, value, maxLen) : 0;
+    if (!started_ || !prefs_.isKey(key)) {
+      if (value && maxLen > 0) value[0] = '\0';
+      return 0;
+    }
+    return prefs_.getString(key, value, maxLen);
   }
   String getString(const char* key, String defaultValue = String()) {
-    return started_ ? prefs_.getString(key, defaultValue) : defaultValue;
+    if (!started_ || !prefs_.isKey(key)) return defaultValue;
+    return prefs_.getString(key, defaultValue);
   }
-  size_t getBytesLength(const char* key) { return started_ ? prefs_.getBytesLength(key) : 0; }
+  size_t getBytesLength(const char* key) {
+    return (started_ && prefs_.isKey(key)) ? prefs_.getBytesLength(key) : 0;
+  }
   size_t getBytes(const char* key, void* buf, size_t maxLen) {
-    return started_ ? prefs_.getBytes(key, buf, maxLen) : 0;
+    return (started_ && prefs_.isKey(key)) ? prefs_.getBytes(key, buf, maxLen) : 0;
   }
 
   // The absence memory is process-wide: every store instance writes the same NVS.
