@@ -87,10 +87,13 @@ struct RecordingActions : FakeActions {
   int integrationCalls = 0;
   bool lastDvpn = true;
   bool lastOlostep = false;
+  bool persistedOlostep = false;
+  bool getOlostepOptIn() override { return persistedOlostep; }
   void setIntegrations(bool dvpn, bool olostep) override {
     integrationCalls++;
     lastDvpn = dvpn;
     lastOlostep = olostep;
+    persistedOlostep = olostep;
   }
 };
 
@@ -550,6 +553,125 @@ void test_bench_fb_all_10_disp_and_15_touch_states_distinct() {
     for (int j = i + 1; j < 15; j++) TEST_ASSERT_NOT_EQUAL_UINT32(touchHashes[i], touchHashes[j]);
 }
 
+void test_fix1_cyd_home_status_320x204_renders_cards_chips_and_id() {
+  const Pal pal = palette(false);
+  ParityRig r(320, 240);
+  r.store.externalWrite("HomeNet", "correct-horse", kValidKey);
+  r.store.saveWallet(kValidWallet);
+  r.status.s.state = MinerState::Mining;
+  strcpy(r.status.s.boardName, "FRY-CYD-DEMO");
+  strcpy(r.status.s.ssid, "HomeNet");
+  strcpy(r.status.s.ip, "192.168.1.47");
+  r.status.s.rssi = -52;
+  r.beginV2();
+  TouchUIv2* v2 = r.ui.v2();
+  Ble0AStatus st = makeMiningStatus();
+  strcpy(st.name, "FRY-CYD-DEMO");
+  v2->setBle0AStatus(st);
+  r.canvas.resetRec();
+  r.step();
+
+  TEST_ASSERT_EQUAL_UINT8((uint8_t)V2Screen::Home, (uint8_t)v2->v2Screen());
+  TEST_ASSERT_EQUAL_UINT8((uint8_t)HomeTab::Status, (uint8_t)v2->homeTab());
+  TEST_ASSERT_TRUE_MESSAGE(r.canvas.hasText("FRY-CYD-DEMO"), "Header board ID missing on 320x204 Home/Status");
+  TEST_ASSERT_TRUE_MESSAGE(r.canvas.hasText("Next PoC"), "Next PoC card missing on 320x204 Home/Status");
+  TEST_ASSERT_TRUE_MESSAGE(r.canvas.hasText("Check-in"), "Check-in card missing on 320x204 Home/Status");
+  TEST_ASSERT_TRUE_MESSAGE(r.canvas.hasText("Signal"), "Signal card missing on 320x204 Home/Status");
+  TEST_ASSERT_TRUE_MESSAGE(r.canvas.hasText("Relay"), "Relay card missing on 320x204 Home/Status");
+  TEST_ASSERT_TRUE_MESSAGE(r.canvas.hasText("Fry dVPN"), "Fry dVPN chip missing on 320x204 Home/Status");
+  TEST_ASSERT_TRUE_MESSAGE(r.canvas.hasText("Olostep"), "Olostep chip missing on 320x204 Home/Status");
+
+  bool sawSurface = false, sawBorder = false;
+  for (int i = 0; i < r.canvas.nFills; i++) {
+    if (r.canvas.fills[i] == pal.surface) sawSurface = true;
+    if (r.canvas.fills[i] == pal.border) sawBorder = true;
+  }
+  TEST_ASSERT_TRUE_MESSAGE(sawSurface, "Stat cards surface missing on 320x204 Home/Status");
+  TEST_ASSERT_TRUE_MESSAGE(sawBorder, "Stat cards border missing on 320x204 Home/Status");
+}
+
+void test_fix2_no_flicker_on_static_interactive_screens_during_telemetry_ticks() {
+  ParityRig r(320, 240);
+  r.store.externalWrite("HomeNet", "correct-horse", kValidKey);
+  r.store.saveWallet(kValidWallet);
+  r.status.s.state = MinerState::Mining;
+  r.status.s.uptimeS = 100;
+  r.beginV2();
+  TouchUIv2* v2 = r.ui.v2();
+  Ble0AStatus ble = makeMiningStatus();
+  v2->setBle0AStatus(ble);
+  r.step();
+
+  // 1. On Home/Settings: 500ms setBle0AStatus and 1000ms uptimeS ticks MUST NOT trigger redraws!
+  v2->selectTab(HomeTab::Settings);
+  r.now += 50;
+  TEST_ASSERT_TRUE(r.ui.tick(r.now));  // initial Settings render
+  for (int i = 0; i < 4; i++) {
+    ble.up++;
+    ble.epochS++;
+    r.status.s.uptimeS++;
+    v2->setBle0AStatus(ble);
+    r.now += 1000;
+    TEST_ASSERT_FALSE_MESSAGE(r.ui.tick(r.now), "Home/Settings flickered on telemetry tick");
+  }
+
+  // OTA transition from Home/Settings MUST still fire unconditionally
+  r.status.s.state = MinerState::OtaUpdating;
+  r.now += 1000;
+  TEST_ASSERT_TRUE(r.ui.tick(r.now));
+  TEST_ASSERT_EQUAL_UINT8((uint8_t)V2Screen::Update, (uint8_t)v2->v2Screen());
+  r.status.s.state = MinerState::Mining;
+  r.now += 1000;
+  TEST_ASSERT_TRUE(r.ui.tick(r.now));
+  TEST_ASSERT_EQUAL_UINT8((uint8_t)V2Screen::Home, (uint8_t)v2->v2Screen());
+
+  // 2. On Wallet keyboard: 500ms setBle0AStatus and 1000ms uptimeS ticks MUST NOT trigger redraws!
+  v2->setConnectError(ConnectStage::Save, 5, false);
+  v2->jumpToFixTarget(r.now);
+  r.now += 50;
+  TEST_ASSERT_TRUE(r.ui.tick(r.now));  // initial Wallet keyboard render
+  for (int i = 0; i < 4; i++) {
+    ble.up++;
+    ble.epochS++;
+    r.status.s.uptimeS++;
+    v2->setBle0AStatus(ble);
+    r.now += 1000;
+    TEST_ASSERT_FALSE_MESSAGE(r.ui.tick(r.now), "Wallet keyboard flickered on telemetry tick");
+  }
+
+  // 3. On Home/Status: changed setBle0AStatus DOES redraw!
+  v2->selectTab(HomeTab::Status);
+  v2->setConnectError(ConnectStage::Save, 8, false);
+  v2->jumpToFixTarget(r.now);  // FixTarget::None -> Home
+  r.now += 50;
+  TEST_ASSERT_TRUE(r.ui.tick(r.now));
+  ble.up++;
+  v2->setBle0AStatus(ble);
+  r.now += 50;
+  TEST_ASSERT_TRUE_MESSAGE(r.ui.tick(r.now), "Home/Status must redraw when telemetry changes");
+}
+
+void test_fix3_olostep_nvs_hydrates_on_begin_and_dvpn_toggle_preserves_it() {
+  ParityRig r(320, 240);
+  r.store.externalWrite("HomeNet", "correct-horse", kValidKey);
+  r.store.saveWallet(kValidWallet);
+  r.status.s.state = MinerState::Mining;
+  // Simulate persisted NVS Olostep optIn == true across reboot
+  r.act.persistedOlostep = true;
+  r.beginV2();
+  r.step();
+
+  TouchUIv2* v2 = r.ui.v2();
+  TEST_ASSERT_TRUE_MESSAGE(v2->olostepEnabled(), "TouchUIv2::begin() must hydrate olostep_ from Actions::getOlostepOptIn()");
+
+  // Toggling dVPN must NOT clobber persisted Olostep opt-in!
+  v2->requestToggleDvpn(r.now);
+  TEST_ASSERT_FALSE(v2->dvpnEnabled());
+  TEST_ASSERT_TRUE_MESSAGE(v2->olostepEnabled(), "Toggling dVPN must preserve olostep_");
+  TEST_ASSERT_TRUE_MESSAGE(r.act.lastOlostep, "Toggling dVPN must not overwrite persisted Olostep opt-in to false");
+  TEST_ASSERT_TRUE(r.act.persistedOlostep);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_qr_bitmap_two_ops_and_xl_stack_cap);
@@ -559,5 +681,8 @@ int main(int, char**) {
   RUN_TEST(test_touch_v2_t4_done_t5_home_tabs_and_t6_olostep_persistence);
   RUN_TEST(test_unified_3state_autodetect_cmd_and_resolve_split);
   RUN_TEST(test_bench_fb_all_10_disp_and_15_touch_states_distinct);
+  RUN_TEST(test_fix1_cyd_home_status_320x204_renders_cards_chips_and_id);
+  RUN_TEST(test_fix2_no_flicker_on_static_interactive_screens_during_telemetry_ticks);
+  RUN_TEST(test_fix3_olostep_nvs_hydrates_on_begin_and_dvpn_toggle_preserves_it);
   return UNITY_END();
 }

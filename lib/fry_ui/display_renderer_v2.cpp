@@ -246,7 +246,7 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
   char buf[56];
   const bool showHead = (tier != DisplayTier::Micro);
   const bool showFoot = (tier >= DisplayTier::M);
-  const bool showId = (tier >= DisplayTier::M);
+  const bool showId = (tier >= DisplayTier::M || w >= 240);
   const int16_t pad = (tier == DisplayTier::Micro) ? 2 : (tier >= DisplayTier::L ? 10 : 6);
   const int16_t headH = showHead ? (tier >= DisplayTier::L ? 22 : 16) : 0;
   const int16_t footH = showFoot ? (tier >= DisplayTier::L ? 20 : 14) : 0;
@@ -385,8 +385,8 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
       char* agoPos = strstr(hbStr, " ago");
       if (agoPos) *agoPos = 0;
 
-      // D2: 2x2 bordered stat cards (Next PoC, Check-in, Signal, Relay) + teal chips on M+ panels
-      if (tier >= DisplayTier::M && mainW >= 120 && mainY + mainH - ty >= 74) {
+      // D2: 2x2 bordered stat cards (Next PoC, Check-in, Signal, Relay) + teal chips on S+ panels when layout fits
+      if (tier >= DisplayTier::S && mainW >= 120 && mainY + mainH - ty >= 74) {
         const int16_t gap = 4;
         const int16_t cw = (int16_t)((mainW - gap) / 2);
         const int16_t ch = 26;

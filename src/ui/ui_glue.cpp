@@ -344,6 +344,13 @@ class DevActions : public ui::Actions {
   // canvas_lgfx.cpp boots a portrait-native panel (height > width) in rotation 1 (landscape); the cycle must start from there
   uint8_t bootRotation() override { return s_bootRot; }
   void applyTouchCal(const int16_t cal[8]) override { fry_dispdev::driverApplyCal(cal); }
+  bool getOlostepOptIn() override {
+#if FRY_HAS_OLOSTEP
+    return ::getOlostepOptIn();
+#else
+    return false;
+#endif
+  }
   void setIntegrations(bool dvpn, bool olostep) override {
     (void)dvpn;
 #if FRY_HAS_OLOSTEP

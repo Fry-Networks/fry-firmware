@@ -47,6 +47,36 @@ bool isAnimatedV2(V2Screen s, HomeTab tab, bool saver) {
   return false;
 }
 
+bool ble0AChangeAffectsScreen(V2Screen s, HomeTab tab, bool saver, const Ble0AStatus& a, const Ble0AStatus& b) {
+  if (saver || s == V2Screen::Connect || s == V2Screen::Done || s == V2Screen::Update ||
+      (s == V2Screen::Home && tab == HomeTab::Status)) {
+    return memcmp(&a, &b, sizeof(Ble0AStatus)) != 0;
+  }
+  if (s == V2Screen::AppQr) {
+    return (a.s == 1) != (b.s == 1);
+  }
+  if (s == V2Screen::Home && tab == HomeTab::Network) {
+    return a.vpn != b.vpn || a.relayed != b.relayed || a.p50 != b.p50;
+  }
+  if (s == V2Screen::Home && tab == HomeTab::Miner) {
+    return a.kc != b.kc || strcmp(a.chip, b.chip) != 0;
+  }
+  return false;
+}
+
+bool statusChangeAffectsScreen(V2Screen s, HomeTab tab, bool saver, const MinerStatus& a, const MinerStatus& b) {
+  if (saver || s == V2Screen::Connect || s == V2Screen::Done || s == V2Screen::Update ||
+      (s == V2Screen::Home && tab == HomeTab::Status)) {
+    return memcmp(&a, &b, sizeof(MinerStatus)) != 0;
+  }
+  if (s == V2Screen::Home && (tab == HomeTab::Network || tab == HomeTab::Miner)) {
+    MinerStatus ca = a;
+    ca.uptimeS = b.uptimeS;
+    return memcmp(&ca, &b, sizeof(MinerStatus)) != 0;
+  }
+  return false;
+}
+
 void drawWrapped(disp::Canvas& c, int16_t x, int16_t y, int16_t maxW, int16_t maxLines, const char* text, uint16_t fg,
                  uint16_t bg) {
   if (!text || maxW < 6 || maxLines <= 0) return;
@@ -101,7 +131,7 @@ void TouchUIv2::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource
   draftOpenWifi_ = false;
   keyEditMode_ = false;
   dvpn_ = true;
-  olostep_ = false;
+  olostep_ = a_ ? a_->getOlostepOptIn() : false;
   lastKeyLegacy_ = false;
   validationErr_ = false;
   textLen_ = 0;
@@ -130,9 +160,16 @@ void TouchUIv2::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource
 }
 
 void TouchUIv2::setBle0AStatus(const Ble0AStatus& st) {
+  const bool wasExternal = externalBle0A_;
+  const Ble0AStatus prev = ble0a_;
   ble0a_ = st;
   externalBle0A_ = true;
-  dirty_ = true;
+  const bool screenUsesBle0A =
+      saverActive_ || screen_ == V2Screen::AppQr || screen_ == V2Screen::Connect || screen_ == V2Screen::Done ||
+      screen_ == V2Screen::Update || (screen_ == V2Screen::Home && tab_ != HomeTab::Settings);
+  if (screenUsesBle0A && (!wasExternal || ble0AChangeAffectsScreen(screen_, tab_, saverActive_, prev, st))) {
+    dirty_ = true;
+  }
 }
 
 void TouchUIv2::syncBle0AFromStatus() {
@@ -683,7 +720,7 @@ void TouchUIv2::poll(uint32_t now) {
   src_->read(status_);
   syncBle0AFromStatus();
   animFrame_++;
-  if (memcmp(&old, &status_, sizeof(MinerStatus)) != 0) dirty_ = true;
+  if (statusChangeAffectsScreen(screen_, tab_, saverActive_, old, status_)) dirty_ = true;
 
   if ((screen_ == V2Screen::Welcome || screen_ == V2Screen::AppQr) && snap_.hasWifi && snap_.hasMinerKey &&
       snap_.provDone) {
