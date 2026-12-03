@@ -85,5 +85,65 @@ void drawQr(disp::Canvas& c, const uint8_t* m, int n, int16_t x, int16_t y, int1
         c.fillRect((int16_t)(ox + (mx + 4) * scale), (int16_t)(oy + (my + 4) * scale), (int16_t)scale, (int16_t)scale, black);
 }
 
+void drawQrBitmap(disp::Canvas& c, const uint8_t* m, int n, int16_t x, int16_t y, int16_t w, int16_t h) {
+  static constexpr int kMaxQrPx = 128;
+  static constexpr int kQuiet = 3;
+  if (!m || n <= 0 || n > kMaxQrPx || w <= 0 || h <= 0) return;
+
+  const int total = n + 2 * kQuiet;
+  const int minDim = (w < h) ? (int)w : (int)h;
+  int scale = minDim / total;
+  if (scale < 1) scale = 1;
+  const int maxScale = kMaxQrPx / n;
+  if (scale > maxScale) scale = maxScale;
+  if (scale < 1) return;
+
+  const int qrPx = n * scale;
+  const int quietPx = kQuiet * scale;
+  const int boxPx = qrPx + 2 * quietPx;
+  const int16_t ox = (int16_t)(x + (w - boxPx) / 2);
+  const int16_t oy = (int16_t)(y + (h - boxPx) / 2);
+  const uint16_t white = c.mono() ? 1 : 0xFFFF;
+  const uint16_t black = c.mono() ? 0 : 0x0841;
+
+  const int stride = (qrPx + 7) / 8;
+  uint8_t bmp[kMaxQrPx * (kMaxQrPx / 8)];  // 2048 B hard stack cap
+  memset(bmp, 0, (size_t)stride * (size_t)qrPx);
+
+  for (int my = 0; my < n; my++) {
+    for (int mx = 0; mx < n; mx++) {
+      if (!qrGet(m, n, mx, my)) continue;
+      for (int sy = 0; sy < scale; sy++) {
+        uint8_t* row = bmp + (size_t)(my * scale + sy) * (size_t)stride;
+        for (int sx = 0; sx < scale; sx++) {
+          const int px = mx * scale + sx;
+          row[px >> 3] |= (uint8_t)(0x80u >> (px & 7));
+        }
+      }
+    }
+  }
+
+  c.fillRect(ox, oy, (int16_t)boxPx, (int16_t)boxPx, white);
+  c.drawBitmap1((int16_t)(ox + quietPx), (int16_t)(oy + quietPx), bmp, (int16_t)qrPx, (int16_t)qrPx, black);
+}
+
+void drawQrGuideCached(disp::Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h) {
+  static uint8_t s_m[256];
+  static int s_n = -1;
+  if (s_n < 0) {
+    s_n = qrEncode("https://docs.frynetworks.com/docs/esp-miners.html", s_m, sizeof(s_m));
+  }
+  if (s_n > 0) drawQrBitmap(c, s_m, s_n, x, y, w, h);
+}
+
+void drawQrDashboardCached(disp::Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h) {
+  static uint8_t s_m[256];
+  static int s_n = -1;
+  if (s_n < 0) {
+    s_n = qrEncode("https://dashboard.frynetworks.com", s_m, sizeof(s_m));
+  }
+  if (s_n > 0) drawQrBitmap(c, s_m, s_n, x, y, w, h);
+}
+
 }  // namespace ui
 }  // namespace fry

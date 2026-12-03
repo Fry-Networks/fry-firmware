@@ -215,6 +215,61 @@ inline bool buildSyntheticBle0A(const char* stateName, fry::ui::Ble0AStatus& out
     strncpy(out.updTo, "v0.4.34", sizeof(out.updTo) - 1);
     return true;
   }
+  if (strcmp(stateName, "boot") == 0) {
+    out.boot = true;
+    out.s = 0;
+    out.up = 1;
+    return true;
+  }
+  if (strcmp(stateName, "pairing") == 0) {
+    out.s = 1;
+    out.k = false;
+    out.up = 25;
+    return true;
+  }
+  if (strcmp(stateName, "idle") == 0) {
+    out.s = 3;
+    out.k = true;
+    out.kc = true;
+    out.reg = 200;
+    out.hb = 45;
+    out.vpn = 0;
+    out.olo = 0;
+    out.rssi = -56;
+    out.hasRssi = true;
+    out.up = 1234;
+    strncpy(out.ssid, "FRY-Lab-WiFi", sizeof(out.ssid) - 1);
+    strncpy(out.ip, "192.168.1.42", sizeof(out.ip) - 1);
+    return true;
+  }
+  if (strcmp(stateName, "retry") == 0) {
+    out.s = 4;
+    out.e = 4;
+    out.d = 13;
+    out.k = true;
+    out.kc = false;
+    out.retry = 42;
+    out.retryOf = 60;
+    out.rssi = -60;
+    out.hasRssi = true;
+    out.up = 300;
+    strncpy(out.ssid, "FRY-Lab-WiFi", sizeof(out.ssid) - 1);
+    strncpy(out.ip, "192.168.1.42", sizeof(out.ip) - 1);
+    return true;
+  }
+  if (strcmp(stateName, "err_key") == 0) {
+    out.s = 4;
+    out.e = 4;
+    out.d = 11;  // KEY_IN_USE ("Miner key active elsewhere")
+    out.k = true;
+    out.kc = false;
+    out.rssi = -55;
+    out.hasRssi = true;
+    out.up = 240;
+    strncpy(out.ssid, "FRY-Lab-WiFi", sizeof(out.ssid) - 1);
+    strncpy(out.ip, "192.168.1.42", sizeof(out.ip) - 1);
+    return true;
+  }
   return false;
 }
 
@@ -268,8 +323,20 @@ class BenchNoopTouch : public fry::ui::TouchHal {
 
 class BenchNoopActions : public fry::ui::Actions {
  public:
-  bool startWifiScan() override { return false; }
-  int scanResults(char[][33], int8_t*, bool*, int) override { return 0; }
+  bool provideDemoAps = false;
+  bool startWifiScan() override { return provideDemoAps; }
+  int scanResults(char ssids[][33], int8_t* rssi, bool* secured, int max) override {
+    if (!provideDemoAps || max < 2) return 0;
+    strncpy(ssids[0], "FRY-Lab-WiFi", 32);
+    ssids[0][32] = 0;
+    rssi[0] = -48;
+    secured[0] = true;
+    strncpy(ssids[1], "HomeNet-2.4G", 32);
+    ssids[1][32] = 0;
+    rssi[1] = -62;
+    secured[1] = true;
+    return 2;
+  }
   void requestConnect() override {}
   void requestOtaCheck() override {}
   void reboot() override {}
@@ -282,7 +349,9 @@ class BenchNoopActions : public fry::ui::Actions {
 }  // namespace detail
 
 // Render bench-local TouchUIv2 onto `canvas` with zero NVS/radio/Wi-Fi side effects.
-// Supported screens: welcome | home_status | home_network | home_miner | home_settings | key | wallet | olostep | reset_hold
+// Supported screens (15):
+//   welcome | home_status | home_network | home_miner | home_settings | key | wallet | olostep | reset_hold |
+//   app_qr | wifi_list | earn | review | connect | done
 inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
   if (!screenName) return false;
 
@@ -297,6 +366,12 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
     T_WALLET,
     T_OLOSTEP,
     T_RESET_HOLD,
+    T_APP_QR,
+    T_WIFI_LIST,
+    T_EARN,
+    T_REVIEW,
+    T_CONNECT,
+    T_DONE,
   };
   Target target = T_INVALID;
   if (strcmp(screenName, "welcome") == 0) target = T_WELCOME;
@@ -308,14 +383,22 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
   else if (strcmp(screenName, "wallet") == 0) target = T_WALLET;
   else if (strcmp(screenName, "olostep") == 0) target = T_OLOSTEP;
   else if (strcmp(screenName, "reset_hold") == 0) target = T_RESET_HOLD;
+  else if (strcmp(screenName, "app_qr") == 0) target = T_APP_QR;
+  else if (strcmp(screenName, "wifi_list") == 0) target = T_WIFI_LIST;
+  else if (strcmp(screenName, "earn") == 0) target = T_EARN;
+  else if (strcmp(screenName, "review") == 0) target = T_REVIEW;
+  else if (strcmp(screenName, "connect") == 0) target = T_CONNECT;
+  else if (strcmp(screenName, "done") == 0) target = T_DONE;
   if (target == T_INVALID) return false;
 
   detail::BenchNoopStore store;
   detail::BenchNoopStatus status;
   detail::BenchNoopTouch touch;
   detail::BenchNoopActions actions;
+  actions.provideDemoAps = (target == T_WIFI_LIST);
 
-  const bool provisioned = (target != T_WELCOME && target != T_KEY && target != T_WALLET);
+  const bool provisioned = (target == T_HOME_STATUS || target == T_HOME_NETWORK || target == T_HOME_MINER ||
+                            target == T_HOME_SETTINGS || target == T_OLOSTEP || target == T_RESET_HOLD);
   if (provisioned) {
     store.snap.hasWifi = true;
     store.snap.hasPass = true;
@@ -342,10 +425,16 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
   v2.begin(canvas, touch, store, status, actions);
 
   fry::ui::Ble0AStatus ble0a;
-  buildSyntheticBle0A(provisioned ? "live" : "setup", ble0a);
+  buildSyntheticBle0A((provisioned || target == T_DONE) ? "live" : (target == T_CONNECT ? "connecting" : "setup"), ble0a);
   v2.setBle0AStatus(ble0a);
 
-  const uint32_t now = 1000u;
+  char kSynthKey[37];
+  memcpy(kSynthKey, "FEM-", 4);
+  for (int i = 0; i < 32; i++) kSynthKey[4 + i] = (char)((i & 1) ? ('A' + (i % 6)) : ('0' + (i % 10)));
+  kSynthKey[36] = 0;
+  static const char* kSynthWallet = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY5HFKQ";
+
+  uint32_t now = 1000u;
   switch (target) {
     case T_WELCOME:
       break;
@@ -374,6 +463,78 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
       break;
     case T_RESET_HOLD:
       v2.openHoldResetSheet(now);
+      break;
+    case T_APP_QR: {
+      // Tap "With Fry app" on Welcome screen via synthetic touch
+      struct ScriptTouch : fry::ui::TouchHal {
+        fry::ui::TouchPoint pts[3];
+        int idx = 0;
+        bool read(fry::ui::TouchPoint& o) override {
+          o = pts[idx < 3 ? idx++ : 2];
+          return true;
+        }
+      } st;
+      const fry::ui::Rect btn = fry::ui::gridBtn(fry::ui::kChoiceApp, 1, 3, canvas.width(), canvas.height());
+      st.pts[0] = {btn.cx(), btn.cy(), true};
+      st.pts[1] = {0, 0, false};
+      st.pts[2] = {0, 0, false};
+      v2.begin(canvas, st, store, status, actions);
+      v2.setBle0AStatus(ble0a);
+      v2.tick(now);
+      v2.tick(now + 20);
+      v2.tick(now + 40);
+      return v2.v2Screen() == fry::ui::V2Screen::AppQr;
+    }
+    case T_WIFI_LIST:
+      v2.submitMinerKey(kSynthKey, now);
+      v2.tick(now);
+      now += 300;
+      break;
+    case T_EARN:
+      v2.submitMinerKey(kSynthKey, now);
+      v2.submitWifi("FRY-Lab-WiFi", "correct-horse", false, now);
+      v2.submitWallet(kSynthWallet, now);
+      break;
+    case T_REVIEW: {
+      struct ScriptTouch : fry::ui::TouchHal {
+        fry::ui::TouchPoint pts[3];
+        int idx = 0;
+        bool read(fry::ui::TouchPoint& o) override {
+          o = pts[idx < 3 ? idx++ : 2];
+          return true;
+        }
+      } st;
+      const fry::ui::Rect nextBtn = fry::ui::gridBtn(2, 1, 3, canvas.width(), canvas.height());
+      st.pts[0] = {nextBtn.cx(), nextBtn.cy(), true};
+      st.pts[1] = {0, 0, false};
+      st.pts[2] = {0, 0, false};
+      v2.begin(canvas, st, store, status, actions);
+      v2.setBle0AStatus(ble0a);
+      v2.submitMinerKey(kSynthKey, now);
+      v2.submitWifi("FRY-Lab-WiFi", "correct-horse", false, now);
+      v2.submitWallet(kSynthWallet, now);
+      v2.tick(now);
+      v2.tick(now + 20);
+      v2.tick(now + 40);
+      return v2.v2Screen() == fry::ui::V2Screen::Review;
+    }
+    case T_CONNECT:
+      v2.submitMinerKey(kSynthKey, now);
+      v2.submitWifi("FRY-Lab-WiFi", "correct-horse", false, now);
+      v2.submitWallet(kSynthWallet, now);
+      v2.commitSetup(now);
+      v2.setConnectStage(fry::ui::ConnectStage::Wifi, fry::ui::StageState::Done);
+      v2.setConnectStage(fry::ui::ConnectStage::Ip, fry::ui::StageState::Done);
+      v2.setConnectStage(fry::ui::ConnectStage::Register, fry::ui::StageState::Active);
+      break;
+    case T_DONE:
+      v2.submitMinerKey(kSynthKey, now);
+      v2.submitWifi("FRY-Lab-WiFi", "correct-horse", false, now);
+      v2.submitWallet(kSynthWallet, now);
+      v2.commitSetup(now);
+      v2.tick(now);
+      status.status.state = fry::ui::MinerState::Mining;
+      now += 1100;
       break;
     case T_INVALID:
       return false;
