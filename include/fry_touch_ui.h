@@ -64,6 +64,7 @@ struct Actions {  // side effects the UI requests; device impl calls existing co
   virtual void setRotation(uint8_t r) = 0;
   virtual uint8_t bootRotation() { return 0; }  // the rotation the panel is in when the UI starts (Settings>Rotate cycles from it)
   virtual void applyTouchCal(const int16_t cal[8]) { (void)cal; }  // push a reset (all zero) or fitted calibration to the live touch driver now
+  virtual void setIntegrations(bool dvpn, bool olostep) { (void)dvpn; (void)olostep; }
   virtual ~Actions() {}
 };
 

@@ -99,6 +99,7 @@ void TouchUIv2::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource
   nSsid_ = 0;
   scanning_ = false;
   draftOpenWifi_ = false;
+  keyEditMode_ = false;
   dvpn_ = true;
   olostep_ = false;
   lastKeyLegacy_ = false;
@@ -308,6 +309,7 @@ bool TouchUIv2::commitSetup(uint32_t nowMs) {
   connectRetrying_ = false;
   connectFix_ = FixTarget::None;
 
+  if (a_) a_->setIntegrations(dvpn_, olostep_);
   a_->requestConnect();
   go(V2Screen::Connect, nowMs);
   return true;
@@ -316,6 +318,7 @@ bool TouchUIv2::commitSetup(uint32_t nowMs) {
 void TouchUIv2::requestToggleDvpn(uint32_t nowMs) {
   (void)nowMs;
   dvpn_ = !dvpn_;
+  if (a_) a_->setIntegrations(dvpn_, olostep_);
   syncBle0AFromStatus();
   dirty_ = true;
 }
@@ -324,6 +327,7 @@ void TouchUIv2::requestToggleOlostep(uint32_t nowMs) {
   if (olostep_) {
     // Reversible OFF immediately without modal
     olostep_ = false;
+    if (a_) a_->setIntegrations(dvpn_, olostep_);
     syncBle0AFromStatus();
     dirty_ = true;
     return;
@@ -336,6 +340,7 @@ void TouchUIv2::requestToggleOlostep(uint32_t nowMs) {
 void TouchUIv2::acceptOlostepConsent(uint32_t nowMs) {
   if (screen_ != V2Screen::OlostepConsent) return;
   olostep_ = true;
+  if (a_) a_->setIntegrations(dvpn_, olostep_);
   syncBle0AFromStatus();
   go(prevScreen_, nowMs);
 }
@@ -368,7 +373,10 @@ void TouchUIv2::jumpToFixTarget(uint32_t nowMs) {
     case FixTarget::Wifi: go(V2Screen::WifiList, nowMs); break;
     case FixTarget::Pass: go(V2Screen::WifiPass, nowMs); break;
     case FixTarget::Wallet: go(V2Screen::Wallet, nowMs); break;
-    case FixTarget::Key: go(V2Screen::Key, nowMs); break;
+    case FixTarget::Key:
+      keyEditMode_ = true;
+      go(V2Screen::Key, nowMs);
+      break;
     case FixTarget::None:
     default: go(V2Screen::Home, nowMs); break;
   }
@@ -411,11 +419,29 @@ void TouchUIv2::clearNetworkPreserveKey(uint32_t nowMs) {
   dvpn_ = true;
   olostep_ = false;
   memset(&holdReset_, 0, sizeof(holdReset_));
-  if (a_) a_->reboot();
+  if (a_) {
+    a_->setIntegrations(dvpn_, olostep_);
+    a_->reboot();
+  }
   go(V2Screen::Welcome, nowMs);
 }
 
+bool TouchUIv2::isEntryValid() const {
+  switch (screen_) {
+    case V2Screen::Key: return parseMinerKey(text_).valid;
+    case V2Screen::Wallet: return textLen_ == 58 && isValidAlgorandAddress(text_);
+    case V2Screen::WifiPass: return validateWifiPassword(text_, draftOpenWifi_);
+    case V2Screen::WifiSsid: return validateWifiSsid(text_);
+    default: return false;
+  }
+}
+
 void TouchUIv2::typeChar(char ch) {
+  if (screen_ == V2Screen::Wallet) {
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+    const bool base32 = (ch >= 'A' && ch <= 'Z') || (ch >= '2' && ch <= '7');
+    if (!base32) return;
+  }
   uint8_t cap = 63;
   if (screen_ == V2Screen::Key) cap = 36;
   else if (screen_ == V2Screen::WifiSsid) cap = 32;
@@ -497,8 +523,8 @@ void TouchUIv2::onTap(int16_t x, int16_t y, uint32_t now) {
   switch (screen_) {
     case V2Screen::Welcome:
       if (gridBtn(kChoiceScreen, 1, 3, W, H).contains(x, y)) {
-        if (snap_.hasMinerKey) go(V2Screen::WifiList, now);
-        else go(V2Screen::Key, now);
+        keyEditMode_ = false;
+        go(V2Screen::Key, now);
       } else if (gridBtn(kChoiceApp, 1, 3, W, H).contains(x, y)) {
         go(V2Screen::AppQr, now);
       }
@@ -506,9 +532,26 @@ void TouchUIv2::onTap(int16_t x, int16_t y, uint32_t now) {
 
     case V2Screen::AppQr:
       if (backBtn(W, H).contains(x, y)) go(V2Screen::Welcome, now);
+      else if (v2AppQrUseScreenRect(W, H).contains(x, y)) {
+        keyEditMode_ = false;
+        go(V2Screen::Key, now);
+      }
       break;
 
     case V2Screen::Key:
+      if (snap_.hasMinerKey && !keyEditMode_) {
+        if (v2KeepKeyRect(W, H).contains(x, y)) {
+          draftKey_[0] = 0;
+          go(V2Screen::WifiList, now);
+        } else if (v2UseDiffKeyRect(W, H).contains(x, y)) {
+          keyEditMode_ = true;
+          go(V2Screen::Key, now);
+        }
+        break;
+      }
+      tapKeyboard(x, y, now);
+      break;
+
     case V2Screen::WifiSsid:
     case V2Screen::WifiPass:
     case V2Screen::Wallet:
@@ -586,26 +629,21 @@ void TouchUIv2::onTap(int16_t x, int16_t y, uint32_t now) {
         if (rDvpn.contains(x, y)) requestToggleDvpn(now);
         else if (rOlo.contains(x, y)) requestToggleOlostep(now);
       } else if (tab_ == HomeTab::Settings) {
-        const int16_t top = 34;
-        const int16_t bw = (int16_t)((W - 24) / 2);
-        const int16_t bh = 28;
-        Rect bDim = {8, top, bw, bh};
-        Rect bBrt = {(int16_t)(16 + bw), top, bw, bh};
-        Rect bSav = {8, (int16_t)(top + 34), bw, bh};
-        Rect bRot = {(int16_t)(16 + bw), (int16_t)(top + 34), bw, bh};
-        Rect bOta = {8, (int16_t)(top + 68), bw, bh};
-        Rect bCal = {(int16_t)(16 + bw), (int16_t)(top + 68), bw, bh};
-        Rect bRst = {8, (int16_t)(top + 102), (int16_t)(W - 16), bh};
-        if (bDim.contains(x, y)) setBrightnessPct(bright_ > 20 ? (uint8_t)(bright_ - 15) : 10);
-        else if (bBrt.contains(x, y)) setBrightnessPct(bright_ < 85 ? (uint8_t)(bright_ + 15) : 100);
-        else if (bSav.contains(x, y)) triggerSaverNow();
-        else if (bRot.contains(x, y)) {
+        if (v2SettingsDimRect(W, H).contains(x, y)) setBrightnessPct(bright_ > 20 ? (uint8_t)(bright_ - 15) : 10);
+        else if (v2SettingsBrightRect(W, H).contains(x, y)) setBrightnessPct(bright_ < 85 ? (uint8_t)(bright_ + 15) : 100);
+        else if (v2SettingsTimeoutRect(W, H).contains(x, y)) {
+          const uint16_t nextT = (saverTimeoutS_ == 30) ? 60 : ((saverTimeoutS_ == 60) ? 300 : ((saverTimeoutS_ == 300) ? 0 : 30));
+          setSaverTimeoutS(nextT);
+        } else if (v2SettingsSaverNowRect(W, H).contains(x, y)) triggerSaverNow();
+        else if (v2SettingsRotateRect(W, H).contains(x, y)) {
           rot_ = (uint8_t)((rot_ + 1) & 3);
           a_->setRotation(rot_);
           dirty_ = true;
-        } else if (bOta.contains(x, y)) a_->requestOtaCheck();
-        else if (bCal.contains(x, y)) go(V2Screen::Calibrate, now);
-        else if (bRst.contains(x, y)) openHoldResetSheet(now);
+        } else if (v2SettingsOtaRect(W, H).contains(x, y)) a_->requestOtaCheck();
+        else if (v2SettingsRestartRect(W, H).contains(x, y)) a_->reboot();
+        else if (v2SettingsRerunSetupRect(W, H).contains(x, y)) go(V2Screen::Welcome, now);
+        else if (v2SettingsCalibrateRect(W, H).contains(x, y)) go(V2Screen::Calibrate, now);
+        else if (v2SettingsResetRect(W, H).contains(x, y)) openHoldResetSheet(now);
       }
       break;
     }
@@ -673,12 +711,34 @@ void TouchUIv2::renderKeyboard(const char* title, bool mask) {
   const int W = c_->width(), H = c_->height();
   const Pal p = palette(c_->mono());
   const Rect f = kbField(W, H);
+  const bool valid = isEntryValid();
+
   c_->fillRect(f.x, f.y, f.w, f.h, p.btn);
-  drawOutline(*c_, f.x, f.y, f.w, f.h, validationErr_ ? p.err : p.accent);
-  if (textLen_ == 0) {
-    c_->drawText((int16_t)(f.x + 4), (int16_t)(f.y + 10), validationErr_ && errMsg_[0] ? errMsg_ : title, 1,
-                 validationErr_ ? p.errText : p.dim, p.btn);
-  } else {
+  drawOutline(*c_, f.x, f.y, f.w, f.h, validationErr_ ? p.err : (valid ? p.accent : p.border));
+
+  // T2: Live counter (N/32, N/58, N/63) + validity hint in top strip of entry box
+  char cnt[16];
+  cnt[0] = 0;
+  if (screen_ == V2Screen::Key) {
+    const unsigned bodyLen = textLen_ >= 4 ? (unsigned)(textLen_ - 4) : 0u;
+    snprintf(cnt, sizeof(cnt), "%u/32", bodyLen);
+  } else if (screen_ == V2Screen::Wallet) {
+    snprintf(cnt, sizeof(cnt), "%u/58", (unsigned)textLen_);
+  } else if (screen_ == V2Screen::WifiPass) {
+    snprintf(cnt, sizeof(cnt), "%u/63", (unsigned)textLen_);
+  } else if (screen_ == V2Screen::WifiSsid) {
+    snprintf(cnt, sizeof(cnt), "%u/32", (unsigned)textLen_);
+  }
+  const int16_t cntW = cnt[0] ? textWidth(cnt, 1) : 0;
+  if (cnt[0]) {
+    c_->drawText((int16_t)(f.x + f.w - cntW - 4), (int16_t)(f.y + 3), cnt, 1, valid ? p.accent : p.dim, p.btn);
+  }
+
+  const char* topLabel = validationErr_ && errMsg_[0] ? errMsg_ : (valid ? "Looks right" : title);
+  const uint16_t topCol = validationErr_ ? p.errText : (valid ? p.accent : p.dim);
+  c_->drawText((int16_t)(f.x + 4), (int16_t)(f.y + 3), topLabel, 1, topCol, p.btn);
+
+  if (textLen_ > 0) {
     char shown[70];
     if (!mask || show_) {
       copyStr(shown, sizeof(shown), text_);
@@ -686,27 +746,39 @@ void TouchUIv2::renderKeyboard(const char* title, bool mask) {
       for (uint8_t i = 0; i < textLen_; i++) shown[i] = '*';
       shown[textLen_] = 0;
     }
-    const int maxc = (f.w - 8) / 12;
+    const int maxc = (f.w - 8) / 6;
     const char* start = shown;
     if ((int)textLen_ > maxc && maxc > 0) start = shown + (textLen_ - maxc);
-    c_->drawText((int16_t)(f.x + 4), (int16_t)(f.y + 6), start, 2, p.fg, p.btn);
+    c_->drawText((int16_t)(f.x + 4), (int16_t)(f.y + 15), start, 1, p.fg, p.btn);
   }
+
   for (int r = 0; r < 4; r++) {
     const char* row = kbRow(layer_, r);
     const int n = (int)strlen(row);
     for (int k = 0; k < n; k++) {
       const Rect kr = kbKey(r, k, n, W, H);
-      c_->fillRect(kr.x, kr.y, kr.w, kr.h, p.btn);
-      char one[2] = {row[k], 0};
-      drawCentered(*c_, kr, one, 2, p.fg, p.btn);
+      const char ch = row[k];
+      const bool walletDisallowed =
+          (screen_ == V2Screen::Wallet) && (ch == '0' || ch == '1' || ch == '8' || ch == '9');
+      const uint16_t kBg = walletDisallowed ? p.bg : p.btn;
+      const uint16_t kFg = walletDisallowed ? p.muted2 : p.fg;
+      c_->fillRect(kr.x, kr.y, kr.w, kr.h, kBg);
+      char one[2] = {ch, 0};
+      drawCentered(*c_, kr, one, 2, kFg, kBg);
     }
   }
   const char* labels[kFnCount] = {layer_ == kLayerUpper ? "abc" : "ABC", layer_ == kLayerSym ? "abc?" : "#+=", "Space",
                                   show_ ? "Hide" : "Show", "Del", "Back", "Next"};
   for (int f2 = 0; f2 < kFnCount; f2++) {
     const Rect kr = kbFn(f2, W, H);
-    c_->fillRect(kr.x, kr.y, kr.w, kr.h, f2 == kFnOk ? p.accent : p.btn);
-    drawCentered(*c_, kr, labels[f2], 1, f2 == kFnOk ? p.bg : p.fg, f2 == kFnOk ? p.accent : p.btn);
+    uint16_t bg = p.btn;
+    uint16_t fg = p.fg;
+    if (f2 == kFnOk) {
+      bg = valid ? p.primary : p.btn;
+      fg = valid ? p.onPrimary : p.dim;
+    }
+    c_->fillRect(kr.x, kr.y, kr.w, kr.h, bg);
+    drawCentered(*c_, kr, labels[f2], 1, fg, bg);
   }
 }
 
@@ -795,16 +867,18 @@ void TouchUIv2::renderHome() {
     }
     case HomeTab::Miner: {
       c_->drawText(8, 6, "Miner", 2, p.accent, p.bg);
-      c_->drawText(8, 32, status_.boardName[0] ? status_.boardName : "FRY Miner", 1, p.fg, p.bg);
+      c_->drawText(8, 30, status_.boardName[0] ? status_.boardName : "FRY Miner", 1, p.fg, p.bg);
       snprintf(buf, sizeof(buf), "Key: ...%s  %s", snap_.hasMinerKey ? snap_.minerKeyLast4 : "none",
                ble0a_.kc ? "Confirmed" : "Pending");
-      c_->drawText(8, 46, buf, 1, p.dim, p.bg);
+      c_->drawText(8, 43, buf, 1, p.dim, p.bg);
       char sw[16];
       shortAlgorandAddress(snap_.wallet, sw, sizeof(sw));
       snprintf(buf, sizeof(buf), "Wallet: %s", sw[0] ? sw : "not set");
-      c_->drawText(8, 60, buf, 1, p.dim, p.bg);
-      snprintf(buf, sizeof(buf), "FW: v%s", status_.fwVersion[0] ? status_.fwVersion : "?");
-      c_->drawText(8, 74, buf, 1, p.dim, p.bg);
+      c_->drawText(8, 56, buf, 1, p.dim, p.bg);
+      snprintf(buf, sizeof(buf), "Chip: %s  FW: v%s", ble0a_.chip[0] ? ble0a_.chip : "ESP32",
+               status_.fwVersion[0] ? status_.fwVersion : "?");
+      c_->drawText(8, 69, buf, 1, p.dim, p.bg);
+      c_->drawText(8, 82, "dashboard.frynetworks.com", 1, p.accent, p.bg);
       Rect rDvpn = {8, (int16_t)(H - 102), (int16_t)(W - 16), 26};
       Rect rOlo = {8, (int16_t)(H - 70), (int16_t)(W - 16), 26};
       drawButton(*c_, rDvpn, dvpn_ ? "Fry dVPN: ON" : "Fry dVPN: OFF", p, dvpn_);
@@ -815,16 +889,22 @@ void TouchUIv2::renderHome() {
       c_->drawText(8, 6, "Settings", 2, p.accent, p.bg);
       snprintf(buf, sizeof(buf), "Brightness %u%%", (unsigned)bright_);
       c_->drawText((int16_t)(W - textWidth(buf, 1) - 8), 10, buf, 1, p.dim, p.bg);
-      const int16_t top = 34;
-      const int16_t bw = (int16_t)((W - 24) / 2);
-      const int16_t bh = 28;
-      drawButton(*c_, Rect{8, top, bw, bh}, "Dimmer", p);
-      drawButton(*c_, Rect{(int16_t)(16 + bw), top, bw, bh}, "Brighter", p);
-      drawButton(*c_, Rect{8, (int16_t)(top + 34), bw, bh}, "Saver now", p);
-      drawButton(*c_, Rect{(int16_t)(16 + bw), (int16_t)(top + 34), bw, bh}, "Rotate", p);
-      drawButton(*c_, Rect{8, (int16_t)(top + 68), bw, bh}, "Check OTA", p);
-      drawButton(*c_, Rect{(int16_t)(16 + bw), (int16_t)(top + 68), bw, bh}, "Calibrate", p);
-      drawButton(*c_, Rect{8, (int16_t)(top + 102), (int16_t)(W - 16), bh}, "Factory reset", p, true);
+      drawButton(*c_, v2SettingsDimRect(W, H), "Dimmer", p);
+      drawButton(*c_, v2SettingsBrightRect(W, H), "Brighter", p);
+      if (saverTimeoutS_ == 0) snprintf(buf, sizeof(buf), "Saver: Off");
+      else if (saverTimeoutS_ < 60) snprintf(buf, sizeof(buf), "Saver: %us", (unsigned)saverTimeoutS_);
+      else snprintf(buf, sizeof(buf), "Saver: %um", (unsigned)(saverTimeoutS_ / 60u));
+      drawButton(*c_, v2SettingsTimeoutRect(W, H), buf, p);
+      drawButton(*c_, v2SettingsSaverNowRect(W, H), "Saver now", p);
+      drawButton(*c_, v2SettingsRotateRect(W, H), "Rotate", p);
+      drawButton(*c_, v2SettingsOtaRect(W, H), "Check OTA", p);
+      drawButton(*c_, v2SettingsRestartRect(W, H), "Restart", p);
+      drawButton(*c_, v2SettingsRerunSetupRect(W, H), "Run setup", p);
+      drawButton(*c_, v2SettingsCalibrateRect(W, H), "Calibrate", p);
+      drawButton(*c_, v2SettingsResetRect(W, H), "Factory reset", p, true);
+      snprintf(buf, sizeof(buf), "About: %s v1.1", status_.boardName[0] ? status_.boardName : "FRY");
+      c_->drawText(8, 172, buf, 1, p.dim, p.bg);
+      c_->drawText(8, 184, "Guide: docs.frynetworks.com", 1, p.dim, p.bg);
       break;
     }
   }
@@ -868,21 +948,44 @@ void TouchUIv2::render() {
     case V2Screen::AppQr: {
       c_->drawText(8, 6, "Fry app setup", 2, p.blue, p.bg);
       char payload[96];
-      uint8_t m[512];
-      const int top = 34;
-      const int qs = H - top - 44;
+      uint8_t m[256];
+      const int16_t top = 32;
+      const int16_t qs = 92;
       if (appQrPayload(status_, payload, sizeof(payload))) {
         const int n = qrEncode(payload, m, sizeof(m));
-        if (n > 0) drawQr(*c_, m, n, 8, (int16_t)top, (int16_t)qs, (int16_t)qs);
+        if (n > 0) drawQrBitmap(*c_, m, n, 8, top, qs, qs);
+      } else {
+        drawQrGuideCached(*c_, 8, top, qs, qs);
       }
-      c_->drawText((int16_t)(qs + 16), (int16_t)(top + 8), status_.boardName, 1, p.fg, p.bg);
-      c_->drawText((int16_t)(qs + 16), (int16_t)(top + 24), "Scan with Fry app", 1, p.dim, p.bg);
+      const int16_t tx = (int16_t)(qs + 14);
+      c_->drawText(tx, (int16_t)(top + 2), "1 Install Fry app", 1, p.fg, p.bg);
+      c_->drawText(tx, (int16_t)(top + 16), "2 Tap Scan, pick:", 1, p.fg, p.bg);
+      c_->drawText((int16_t)(tx + 10), (int16_t)(top + 28), status_.boardName[0] ? status_.boardName : "this board", 1,
+                   p.accent, p.bg);
+      c_->drawText(tx, (int16_t)(top + 44), "3 Enter FEM- key,", 1, p.fg, p.bg);
+      c_->drawText((int16_t)(tx + 10), (int16_t)(top + 56), "Wi-Fi & wallet", 1, p.dim, p.bg);
+      const char* bleMsg = (ble0a_.s == 1) ? "BLE: Receiving setup..." : "BLE: Waiting for app";
+      c_->drawText(8, (int16_t)(top + qs + 8), bleMsg, 1, p.blue, p.bg);
       drawButton(*c_, backBtn(W, H), "Back", p);
+      drawButton(*c_, v2AppQrUseScreenRect(W, H), "Set up on screen", p, false);
       break;
     }
 
     case V2Screen::Key:
-      renderKeyboard("FEM- miner key", false);
+      if (snap_.hasMinerKey && !keyEditMode_) {
+        c_->drawText(8, 6, "Miner key", 2, p.accent, p.bg);
+        drawWrapped(*c_, 8, 34, (int16_t)(W - 16), 3,
+                    "This board keeps its miner key through a reset.", p.dim, p.bg);
+        c_->fillRect(8, 66, (int16_t)(W - 16), 34, p.surface);
+        drawOutline(*c_, 8, 66, (int16_t)(W - 16), 34, p.border);
+        char kept[32];
+        snprintf(kept, sizeof(kept), "FEM-...%s", snap_.minerKeyLast4[0] ? snap_.minerKeyLast4 : "****");
+        drawCentered(*c_, Rect{8, 66, (int16_t)(W - 16), 34}, kept, 2, p.fg, p.surface);
+        drawButton(*c_, v2KeepKeyRect(W, H), "Keep this key", p, true);
+        drawButton(*c_, v2UseDiffKeyRect(W, H), "Use a different key", p, false);
+      } else {
+        renderKeyboard("FEM- miner key", false);
+      }
       break;
     case V2Screen::WifiSsid:
       renderKeyboard("Network SSID", false);
@@ -939,11 +1042,19 @@ void TouchUIv2::render() {
       renderConnect();
       break;
 
-    case V2Screen::Done:
-      c_->drawText(8, 8, "YOU'RE MINING", 2, p.accent, p.bg);
-      DisplayRendererV2::draw(*c_, ble0a_, animFrame_, (int16_t)(W / 2 - 44), 38, 88, 110, false);
-      drawButton(*c_, v2ConnectActionRect(W, H), "Go to status", p, true);
+    case V2Screen::Done: {
+      c_->drawText(8, 6, "YOU'RE MINING", 2, p.accent, p.bg);
+      char sub[56];
+      snprintf(sub, sizeof(sub), "%s is online and relaying.",
+               status_.boardName[0] ? status_.boardName : (ble0a_.name[0] ? ble0a_.name : "Miner"));
+      c_->drawText(8, 28, sub, 1, p.fg, p.bg);
+      DisplayRendererV2::draw(*c_, ble0a_, animFrame_, 8, 44, 90, 96, false);
+      drawQrDashboardCached(*c_, (int16_t)(W - 96), 44, 88, 88);
+      drawWrapped(*c_, 104, 52, (int16_t)(W - 204), 5, "Register key on Fry dashboard.", p.dim, p.bg);
+      c_->drawText(8, (int16_t)(H - 54), "dashboard.frynetworks.com", 1, p.dim, p.bg);
+      drawButton(*c_, v2ConnectActionRect(W, H), "Open home", p, true);
       break;
+    }
 
     case V2Screen::Home:
       renderHome();
