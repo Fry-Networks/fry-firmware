@@ -100,6 +100,41 @@ inline Rect v2ConnectActionRect(int W, int H) {
   return r;
 }
 
+inline Rect v2KeepKeyRect(int W, int H) {
+  Rect r = {8, (int16_t)(H - 84), (int16_t)(W - 16), 34};
+  return r;
+}
+
+inline Rect v2UseDiffKeyRect(int W, int H) {
+  Rect r = {8, (int16_t)(H - 42), (int16_t)(W - 16), 34};
+  return r;
+}
+
+inline Rect v2AppQrUseScreenRect(int W, int H) {
+  Rect r = {98, (int16_t)(H - 34), (int16_t)(W - 104), 28};
+  return r;
+}
+
+inline Rect v2SettingsBtnRect(int row, int col, int W, int H) {
+  (void)H;
+  const int16_t top = 30;
+  const int16_t bw = (int16_t)((W - 24) / 2);
+  const int16_t bh = 24;
+  Rect r = {(int16_t)(col == 0 ? 8 : (16 + bw)), (int16_t)(top + row * 28), bw, bh};
+  return r;
+}
+
+inline Rect v2SettingsDimRect(int W, int H) { return v2SettingsBtnRect(0, 0, W, H); }
+inline Rect v2SettingsBrightRect(int W, int H) { return v2SettingsBtnRect(0, 1, W, H); }
+inline Rect v2SettingsTimeoutRect(int W, int H) { return v2SettingsBtnRect(1, 0, W, H); }
+inline Rect v2SettingsSaverNowRect(int W, int H) { return v2SettingsBtnRect(1, 1, W, H); }
+inline Rect v2SettingsRotateRect(int W, int H) { return v2SettingsBtnRect(2, 0, W, H); }
+inline Rect v2SettingsOtaRect(int W, int H) { return v2SettingsBtnRect(2, 1, W, H); }
+inline Rect v2SettingsRestartRect(int W, int H) { return v2SettingsBtnRect(3, 0, W, H); }
+inline Rect v2SettingsRerunSetupRect(int W, int H) { return v2SettingsBtnRect(3, 1, W, H); }
+inline Rect v2SettingsCalibrateRect(int W, int H) { return v2SettingsBtnRect(4, 0, W, H); }
+inline Rect v2SettingsResetRect(int W, int H) { return v2SettingsBtnRect(4, 1, W, H); }
+
 class TouchUIv2 {
  public:
   void begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource& src, Actions& a);
@@ -166,6 +201,7 @@ class TouchUIv2 {
   void renderConsent();
   void renderHoldReset();
   void syncBle0AFromStatus();
+  bool isEntryValid() const;
 
   disp::Canvas* c_ = nullptr;
   TouchHal* t_ = nullptr;
@@ -208,6 +244,7 @@ class TouchUIv2 {
   char draftPass_[65];
   char draftWallet_[59];
   bool draftOpenWifi_ = false;
+  bool keyEditMode_ = false;
   bool dvpn_ = true;
   bool olostep_ = false;
   bool lastKeyLegacy_ = false;

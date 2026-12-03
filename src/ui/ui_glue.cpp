@@ -344,6 +344,21 @@ class DevActions : public ui::Actions {
   // canvas_lgfx.cpp boots a portrait-native panel (height > width) in rotation 1 (landscape); the cycle must start from there
   uint8_t bootRotation() override { return s_bootRot; }
   void applyTouchCal(const int16_t cal[8]) override { fry_dispdev::driverApplyCal(cal); }
+  bool getOlostepOptIn() override {
+#if FRY_HAS_OLOSTEP
+    return ::getOlostepOptIn();
+#else
+    return false;
+#endif
+  }
+  void setIntegrations(bool dvpn, bool olostep) override {
+    (void)dvpn;
+#if FRY_HAS_OLOSTEP
+    setOlostepOptIn(olostep);
+#else
+    (void)olostep;
+#endif
+  }
 
   void serviceRestart() {
     if (restartAt_ && (int32_t)(millis() - restartAt_) >= 0) {
@@ -442,12 +457,14 @@ extern "C" void fry_ui_setup(void) {
     void release(const disp::BoardPins& p) override { b->release(p); }
   } hook;
   hook.b = &bus;
-  const uint8_t chosen = disp::bootProbe(preset, (uint8_t)prefs.mode, defaultI2c, kCands, sizeof(kCands) / sizeof(kCands[0]), bus,
+  const uint8_t configuredPreset = preset;
+  const uint8_t chosen = disp::bootProbe(configuredPreset, (uint8_t)prefs.mode, defaultI2c, kCands, sizeof(kCands) / sizeof(kCands[0]), bus,
                                          &hook, 400, probed, pins, havePins);
-  if (chosen) preset = chosen;
+  const uint8_t driverPreset = chosen ? chosen : configuredPreset;
 
   char line[200];
-  FRY_PRINTF("[ui] probe preset=%s panel=%s id=0x%06X touch=%s taddr=0x%02X ms=%u\n", disp::presetName(preset),
+  FRY_PRINTF("[ui] probe stored_preset=%u mode=%u preset=%s panel=%s id=0x%06X touch=%s taddr=0x%02X ms=%u\n",
+             (unsigned)prefs.preset, (unsigned)prefs.mode, disp::presetName(driverPreset),
              disp::panelName(probed.panel), (unsigned)(probed.panelId & 0xFFFFFFu), disp::touchName(probed.touch),
              (unsigned)probed.touchAddr, (unsigned)(millis() - t0));
   if (probed.raw.nD3 || probed.raw.n04 || probed.raw.nXpt) {  // raw probe bytes, so a failed detection can be diagnosed from serial alone
@@ -456,7 +473,7 @@ extern "C" void fry_ui_setup(void) {
     FRY_PRINTF("%s\n", rawLine);
   }
 
-  const disp::Info res = disp::resolve(probed, (uint8_t)prefs.mode, preset);
+  const disp::Info res = disp::resolve(probed, (uint8_t)prefs.mode, configuredPreset);
   s_bootRot = res.height > res.width ? 1 : 0;
 #if defined(FRY_UI_TEST_CMD)
   s_resolved = res;
@@ -477,7 +494,7 @@ extern "C" void fry_ui_setup(void) {
   }
 
   bus.release(pins);
-  if (!fry_dispdev::driverInit(res, pins, preset)) {
+  if (!fry_dispdev::driverInit(res, pins, driverPreset)) {
     FRY_PRINTLN("[ui] display driver init failed - UI off");
     return;
   }

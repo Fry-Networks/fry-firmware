@@ -132,6 +132,7 @@ void tick() {
   }
 
   int32_t httpStatus = -1;
+  bool postAttempted = false;
   uint32_t retryAfterS = 0;
   fry::WgProvisionConfig cfg;
   bool parsedOk = false;
@@ -154,6 +155,7 @@ void tick() {
         http.collectHeaders(retryAfterHeader, 1);
         http.addHeader("Authorization", "Bearer " + token);
         http.addHeader("Content-Type", "application/json");
+        postAttempted = true;
         httpStatus = http.POST(body);
 
         if (httpStatus > 0 && httpStatus < 300) {
@@ -238,7 +240,9 @@ void tick() {
     return;
   }
 
-  Serial.printf("wg: provision POST http=%d\n", static_cast<int>(httpStatus));
+  if (postAttempted) {
+    Serial.printf("wg: provision POST http=%d\n", static_cast<int>(httpStatus));
+  }
   fry::WgFetchOutcome outcome = fry::classifyWgFetch(hasToken, heapOk, clockOk, httpStatus);
   fry::WgRetrySchedule sched = fry::wgRetryDelayMs(outcome, s_attemptNumber, retryAfterS);
   if (s_attemptNumber != 0xFFFFFFFFu) s_attemptNumber++;

@@ -23,6 +23,14 @@ bool qrGet(const uint8_t* m, int n, int x, int y);
 // Draws the matrix with a 4-module quiet zone, scaled to fit `area`, black on white.
 void drawQr(disp::Canvas& c, const uint8_t* m, int n, int16_t x, int16_t y, int16_t w, int16_t h);
 
+// Draws the matrix in strictly 2 Canvas ops (1 fillRect quiet zone + 1 drawBitmap1),
+// clamping scaled QR pixel dimension to <= 128x128 (<= 2048 B stack bitmap, 0 heap).
+void drawQrBitmap(disp::Canvas& c, const uint8_t* m, int n, int16_t x, int16_t y, int16_t w, int16_t h);
+
+// Zero-heap cached QR bitmap helpers for static Fry URLs (2 Canvas ops per draw).
+void drawQrGuideCached(disp::Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h);
+void drawQrDashboardCached(disp::Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h);
+
 }  // namespace ui
 }  // namespace fry
 

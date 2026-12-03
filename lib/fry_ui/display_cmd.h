@@ -45,6 +45,7 @@ inline uint8_t effectivePreset(uint8_t stored, uint8_t compiled, Chip chip) {
 struct DisplayCmd {
   bool ok = false;
   uint8_t preset = 0;
+  cfg::DisplayMode mode = cfg::DisplayMode::Auto;
   const char* name = "";
   const char* err = "unsupported";
 };
@@ -72,16 +73,36 @@ inline DisplayCmd parseDisplayCommand(const char* line, Chip chip) {
     if (!kRows[i].any && kRows[i].chip != chip) continue;
     r.ok = true;
     r.preset = kRows[i].preset;
+    r.mode = cfg::DisplayMode::Auto;
     r.name = kRows[i].name;
+    r.err = "";
+    return r;
+  }
+  struct ModeRow {
+    const char* name;
+    cfg::DisplayMode mode;
+  };
+  static const ModeRow kModeRows[] = {
+      {"auto", cfg::DisplayMode::Touch},
+      {"screen", cfg::DisplayMode::Screen},
+      {"touch", cfg::DisplayMode::Touch},
+      {"off", cfg::DisplayMode::None},
+  };
+  for (size_t i = 0; i < sizeof(kModeRows) / sizeof(kModeRows[0]); i++) {
+    if (strcmp(n, kModeRows[i].name) != 0) continue;
+    r.ok = true;
+    r.preset = PRESET_NONE;
+    r.mode = kModeRows[i].mode;
+    r.name = kModeRows[i].name;
     r.err = "";
     return r;
   }
   return r;
 }
 
-// Persists the preset (display_mode back to Auto: the user just chose the screen explicitly). false = the store refused.
+// Persists the preset and display mode. false = the store refused.
 inline bool applyDisplayCommand(const DisplayCmd& c, cfg::Store& store) {
-  return c.ok && store.saveDisplayMode(cfg::DisplayMode::Auto, c.preset);
+  return c.ok && store.saveDisplayMode(c.mode, c.preset);
 }
 
 inline size_t formatDisplayReply(char* out, size_t cap, const DisplayCmd& c, bool stored) {
