@@ -1,0 +1,154 @@
+// node --test test/flash/flasher-v0434-parity.test.mjs
+//
+// End-to-end release parity checks for v0.4.34:
+//  - platformio.ini and platformio.boards.ini define FRY_FIRMWARE_VERSION="0.4.34"
+//  - all 3 web-flasher manifests (manifest.json, manifest-fry.json, fw/manifest.json) declare 0.4.34
+//  - all 19 unique part/factory binaries referenced across the 3 manifests exist, are non-empty,
+//    and match their recorded SHA256 hashes on disk
+//  - cross-manifest hash parity holds across manifest.json, manifest-fry.json, and fw/manifest.json
+//  - served ESP32 / ESP32-C3 / ESP32-S3 (app + factory) and RP2040 / RP2350 / BK7231N images
+//    differ from the legacy fw-v0.4.33 digests (proving a genuine 0.4.34 rebuild)
+//  - held ESP8266 0.3.3 image (fw/hold/firmware-esp8266.bin) remains intact
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "../..");
+const flashDir = path.join(root, "docs/flash");
+const read = (p) => readFileSync(p, "utf8");
+const json = (p) => JSON.parse(read(path.join(flashDir, p)));
+const sha = (p) => createHash("sha256").update(readFileSync(path.join(flashDir, p))).digest("hex");
+
+const VERSION = "0.4.34";
+const HELD_ESP8266_PATH = "fw/hold/firmware-esp8266.bin";
+const HELD_ESP8266_SHA256 = "3f0c56c910bc16bd00ee6c08f6da3ed595b4d3ebe2e6cd7359bfb34aafe8f123";
+
+// Legacy fw-v0.4.33 hashes that must NOT remain in served v0.4.34 images.
+const LEGACY_V0433 = {
+  "fw/firmware-esp32.bin": "974d6157ca2519593a4e8d62ba9bf7cf5bc893d92c5f02cdac3ac59a8ba9cb02",
+  "fw/firmware-esp32-factory.bin": "3afd3ea6d913a130d22200b115b8437fd29b64977ecd786110100e93b59f8abc",
+  "fw/firmware-esp32c3.bin": "cd5c07051f57efb7e3e05ddcd587b400d751cd22a7274c5f68a6cdf996211a0c",
+  "fw/firmware-esp32c3-factory.bin": "474a8177aa58a23e3dc90e7028553a74bee02cf36c18a888d24f3ad7814abb1f",
+  "fw/firmware-esp32s3.bin": "85ff9c2ce2086ad39a131b887b4c1a124b015ba308531c2786ac43e892f4f47e",
+  "fw/firmware-esp32s3-factory.bin": "a5b0e833261521679635e64bc0b17316ccce0d1ed0eb5b9311bde0812e379f2c",
+  "boards/fry-rp2040.uf2": "0ddfc5df43273cf2cf7cdede97054f19faf5722847c8a027399ba37c51690673",
+  "boards/fry-rp2350.uf2": "e0042ba0134d5c481f3ff1629bbacfe9e93ce359cdced4116317832b2ca18936",
+  "boards/fry-bk7231n-app.0x011000.rbl": "96421c72b45b2b6f5157aef1b8b4f2ecd5743b21be87ed8570af5691ec292197",
+};
+
+const defineRe = /-DFRY_FIRMWARE_VERSION='"([^"]*)"'/g;
+const versionsIn = (file) => [...read(path.join(root, file)).matchAll(defineRe)].map((m) => m[1]);
+
+test("platformio.ini and platformio.boards.ini both define FRY_FIRMWARE_VERSION 0.4.34", () => {
+  for (const ini of ["platformio.ini", "platformio.boards.ini"]) {
+    const found = versionsIn(ini);
+    assert.ok(found.length > 0, `${ini} has no FRY_FIRMWARE_VERSION define`);
+    assert.ok(found.every((v) => v === VERSION), `${ini} versions: ${found.join(",")}`);
+  }
+});
+
+test("all 3 web flasher manifests report version 0.4.34", () => {
+  const base = json("manifest.json");
+  const fry = json("manifest-fry.json");
+  const fw = json("fw/manifest.json");
+  assert.equal(base.name, "Fry Firmware");
+  assert.equal(fry.name, "Fry Firmware");
+  assert.equal(base.version, VERSION);
+  assert.equal(fry.version, VERSION);
+  assert.equal(fw.firmware_version, VERSION);
+  assert.equal(fw.channel, "prod");
+});
+
+test("all 19 unique binaries across all 3 manifests exist, are non-empty, and match recorded SHA256s", () => {
+  const base = json("manifest.json");
+  const fry = json("manifest-fry.json");
+  const fw = json("fw/manifest.json");
+
+  const expectedByPath = new Map();
+  const record = (relPath, wantSha, source) => {
+    assert.match(wantSha, /^[0-9a-f]{64}$/, `${source} ${relPath} invalid sha256`);
+    if (expectedByPath.has(relPath)) {
+      assert.equal(
+        expectedByPath.get(relPath),
+        wantSha,
+        `cross-manifest sha256 mismatch for ${relPath} (${source})`
+      );
+    } else {
+      expectedByPath.set(relPath, wantSha);
+    }
+  };
+
+  for (const b of base.builds) {
+    for (const p of b.parts) {
+      record(p.path, p.sha256, `manifest.json:${b.chipFamily}`);
+    }
+  }
+  for (const b of fry.builds) {
+    for (const p of b.parts) {
+      record(p.path, p.sha256, `manifest-fry.json:${b.chipFamily}`);
+    }
+  }
+  for (const [env, b] of Object.entries(fw.builds)) {
+    record(b.url, b.sha256, `fw/manifest.json:${env}:app`);
+    assert.ok(b.factory, `fw/manifest.json:${env} missing factory`);
+    record(b.factory.url, b.factory.sha256, `fw/manifest.json:${env}:factory`);
+  }
+
+  assert.equal(
+    expectedByPath.size,
+    19,
+    `expected 19 unique binaries across all 3 manifests, got ${expectedByPath.size}`
+  );
+
+  for (const [relPath, wantSha] of expectedByPath.entries()) {
+    const abs = path.join(flashDir, relPath);
+    assert.ok(existsSync(abs), `${relPath} missing on disk`);
+    assert.ok(statSync(abs).size > 0, `${relPath} is empty`);
+    assert.equal(sha(relPath), wantSha, `${relPath} on-disk sha256 mismatch`);
+  }
+});
+
+test("manifest-fry.json Espressif builds match manifest.json and preserve screen_presets", () => {
+  const base = json("manifest.json");
+  const fry = json("manifest-fry.json");
+  assert.equal(fry.new_install_prompt_erase, base.new_install_prompt_erase);
+  assert.equal(fry.new_install_improv_wait_time, base.new_install_improv_wait_time);
+  for (const b of base.builds) {
+    assert.deepEqual(
+      fry.builds.find((x) => x.chipFamily === b.chipFamily),
+      b,
+      `manifest-fry.json mismatch for ${b.chipFamily}`
+    );
+  }
+  assert.deepEqual(fry.screen_presets, {
+    ESP32: ["none", "oled", "cyd"],
+    "ESP32-S3": ["none", "oled", "s3tft", "s3cap"],
+  });
+});
+
+test("served v0.4.34 ESP32/C3/S3 and board images differ from legacy fw-v0.4.33 digests", () => {
+  for (const [relPath, oldSha] of Object.entries(LEGACY_V0433)) {
+    assert.notEqual(sha(relPath), oldSha, `${relPath} still has stale v0.4.33 sha256`);
+  }
+});
+
+test("held ESP8266 0.3.3 binary and manifest-hold.json remain untouched", () => {
+  const hold = json("manifest-hold.json");
+  assert.equal(hold.version, "0.3.3");
+  assert.equal(hold.builds.length, 1);
+  assert.equal(hold.builds[0].chipFamily, "ESP8266");
+  assert.equal(hold.builds[0].parts.length, 1);
+  assert.equal(hold.builds[0].parts[0].path, HELD_ESP8266_PATH);
+  assert.equal(hold.builds[0].parts[0].sha256, HELD_ESP8266_SHA256);
+  assert.equal(sha(HELD_ESP8266_PATH), HELD_ESP8266_SHA256);
+
+  for (const manifestName of ["manifest.json", "manifest-fry.json"]) {
+    const m = json(manifestName);
+    const esp8266 = m.builds.find((b) => b.chipFamily === "ESP8266");
+    assert.deepEqual(esp8266.parts, hold.builds[0].parts, `${manifestName} ESP8266 drifted from hold`);
+  }
+});
