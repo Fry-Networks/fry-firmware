@@ -109,21 +109,21 @@ class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
   const TouchUIv2* v2() const { return v2_; }
   bool tick(uint32_t nowMs);  // non-blocking; returns true if redrawn
 #if defined(FRY_UI_TEST_CMD)  // bench image only (esp32-cyd-touch_hwtest): read-only views + a state reset for src/ui/ui_test_cmd.cpp
-  uint32_t redrawCount() const { return redraws_; }
-  bool resetArmed() const { return armed_; }
-  uint8_t inputLen() const { return textLen_; }
-  const char* inputBytesForCrcOnly() const { return text_; }  // never print: callers hash it
-  uint8_t keyboardLayer() const { return layer_; }
-  bool keyboardShowing() const { return show_; }
-  int scanCount() const { return nSsid_; }
-  bool scanInProgress() const { return scanning_; }
-  bool hasMinerKeyStored() const { return snap_.hasMinerKey; }
-  bool hasWifiStored() const { return snap_.hasWifi; }
+  uint32_t redrawCount() const;
+  bool resetArmed() const;
+  uint8_t inputLen() const;
+  const char* inputBytesForCrcOnly() const;  // never print: callers hash it
+  uint8_t keyboardLayer() const;
+  bool keyboardShowing() const;
+  int scanCount() const;
+  bool scanInProgress() const;
+  bool hasMinerKeyStored() const;
+  bool hasWifiStored() const;
   int canvasW() const { return c_ ? c_->width() : 0; }
   int canvasH() const { return c_ ? c_->height() : 0; }
-  uint8_t calibrateStep() const { return calStep_; }
-  uint8_t rotationState() const { return rot_; }
-  uint8_t brightnessState() const { return bright_; }
+  uint8_t calibrateStep() const;
+  uint8_t rotationState() const;
+  uint8_t brightnessState() const;
   // Switch the screen state only: dashboard / settings / confirm_reset / calibrate. Writes no config, starts no Wi-Fi, touches no NVS.
   bool gotoForTest(uint8_t screen, uint32_t nowMs);
   void resetForTest(uint32_t nowMs);  // back to the first screen for the stored config; clears typed text and the reset arm

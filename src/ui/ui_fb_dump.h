@@ -349,9 +349,9 @@ class BenchNoopActions : public fry::ui::Actions {
 }  // namespace detail
 
 // Render bench-local TouchUIv2 onto `canvas` with zero NVS/radio/Wi-Fi side effects.
-// Supported screens (15):
+// Supported screens (18, + 10 V2_DISP = 28 total BENCH_FB states):
 //   welcome | home_status | home_network | home_miner | home_settings | key | wallet | olostep | reset_hold |
-//   app_qr | wifi_list | earn | review | connect | done
+//   app_qr | wifi_list | wifi_ssid | wifi_pass | earn | review | connect | done | calibrate
 inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
   if (!screenName) return false;
 
@@ -368,10 +368,13 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
     T_RESET_HOLD,
     T_APP_QR,
     T_WIFI_LIST,
+    T_WIFI_SSID,
+    T_WIFI_PASS,
     T_EARN,
     T_REVIEW,
     T_CONNECT,
     T_DONE,
+    T_CALIBRATE,
   };
   Target target = T_INVALID;
   if (strcmp(screenName, "welcome") == 0) target = T_WELCOME;
@@ -385,10 +388,13 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
   else if (strcmp(screenName, "reset_hold") == 0) target = T_RESET_HOLD;
   else if (strcmp(screenName, "app_qr") == 0) target = T_APP_QR;
   else if (strcmp(screenName, "wifi_list") == 0) target = T_WIFI_LIST;
+  else if (strcmp(screenName, "wifi_ssid") == 0) target = T_WIFI_SSID;
+  else if (strcmp(screenName, "wifi_pass") == 0) target = T_WIFI_PASS;
   else if (strcmp(screenName, "earn") == 0) target = T_EARN;
   else if (strcmp(screenName, "review") == 0) target = T_REVIEW;
   else if (strcmp(screenName, "connect") == 0) target = T_CONNECT;
   else if (strcmp(screenName, "done") == 0) target = T_DONE;
+  else if (strcmp(screenName, "calibrate") == 0) target = T_CALIBRATE;
   if (target == T_INVALID) return false;
 
   detail::BenchNoopStore store;
@@ -398,7 +404,8 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
   actions.provideDemoAps = (target == T_WIFI_LIST);
 
   const bool provisioned = (target == T_HOME_STATUS || target == T_HOME_NETWORK || target == T_HOME_MINER ||
-                            target == T_HOME_SETTINGS || target == T_OLOSTEP || target == T_RESET_HOLD);
+                            target == T_HOME_SETTINGS || target == T_OLOSTEP || target == T_RESET_HOLD ||
+                            target == T_CALIBRATE);
   if (provisioned) {
     store.snap.hasWifi = true;
     store.snap.hasPass = true;
@@ -474,7 +481,8 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
           return true;
         }
       } st;
-      const fry::ui::Rect btn = fry::ui::gridBtn(fry::ui::kChoiceApp, 1, 3, canvas.width(), canvas.height());
+      const fry::ui::Rect btn =
+          fry::ui::v2WelcomeAppRect(canvas.width(), canvas.height(), fry::ui::v2CanvasIsSmooth(&canvas));
       st.pts[0] = {btn.cx(), btn.cy(), true};
       st.pts[1] = {0, 0, false};
       st.pts[2] = {0, 0, false};
@@ -490,6 +498,53 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
       v2.tick(now);
       now += 300;
       break;
+    case T_WIFI_SSID: {
+      // From WifiList, tap "Other network..." button (gridBtn(4, 1, 6, W, H))
+      struct ScriptTouch : fry::ui::TouchHal {
+        fry::ui::TouchPoint pts[3];
+        int idx = 0;
+        bool read(fry::ui::TouchPoint& o) override {
+          o = pts[idx < 3 ? idx++ : 2];
+          return true;
+        }
+      } st;
+      const fry::ui::Rect otherBtn = fry::ui::gridBtn(4, 1, 6, canvas.width(), canvas.height());
+      st.pts[0] = {otherBtn.cx(), otherBtn.cy(), true};
+      st.pts[1] = {0, 0, false};
+      st.pts[2] = {0, 0, false};
+      v2.begin(canvas, st, store, status, actions);
+      v2.setBle0AStatus(ble0a);
+      v2.submitMinerKey(kSynthKey, now);
+      v2.tick(now);
+      v2.tick(now + 20);
+      v2.tick(now + 40);
+      return v2.v2Screen() == fry::ui::V2Screen::WifiSsid;
+    }
+    case T_WIFI_PASS:
+      v2.setConnectError(fry::ui::ConnectStage::Wifi, 3, false);  // FixTarget::Pass
+      v2.jumpToFixTarget(now);
+      break;
+    case T_CALIBRATE: {
+      struct ScriptTouch : fry::ui::TouchHal {
+        fry::ui::TouchPoint pts[3];
+        int idx = 0;
+        bool read(fry::ui::TouchPoint& o) override {
+          o = pts[idx < 3 ? idx++ : 2];
+          return true;
+        }
+      } st;
+      const fry::ui::Rect calBtn = fry::ui::v2SettingsCalibrateRect(canvas.width(), canvas.height());
+      st.pts[0] = {calBtn.cx(), calBtn.cy(), true};
+      st.pts[1] = {0, 0, false};
+      st.pts[2] = {0, 0, false};
+      v2.begin(canvas, st, store, status, actions);
+      v2.setBle0AStatus(ble0a);
+      v2.selectTab(fry::ui::HomeTab::Settings);
+      v2.tick(now);
+      v2.tick(now + 20);
+      v2.tick(now + 40);
+      return v2.v2Screen() == fry::ui::V2Screen::Calibrate;
+    }
     case T_EARN:
       v2.submitMinerKey(kSynthKey, now);
       v2.submitWifi("FRY-Lab-WiFi", "correct-horse", false, now);

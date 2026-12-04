@@ -72,6 +72,22 @@ Info probe(const BoardPins& pins, BusOps& bus, uint32_t budgetMs);
 // Config override (Auto/None/Screen/Touch + preset).
 Info resolve(const Info& probed, uint8_t displayModeOverride, uint8_t preset);
 
+#if (defined(FRY_HAS_DISPLAY) && defined(FRY_HAS_LGFX)) || defined(PIO_UNIT_TESTING) || defined(UNIT_TEST)
+#define FRY_HAS_SMOOTH_UI 1
+enum class FontRole : uint8_t {
+  BrandTitle = 0,  // Syncopate 700 14px
+  HeadingLg = 1,   // Rajdhani 700 20px
+  HeadingMd = 2,   // Rajdhani 600 14px
+  BodySm = 3,      // DM Sans 400 12px
+  BodyBold = 4,    // DM Sans 600 12px
+  MonoSm = 5,      // IBM Plex Mono 400 11px
+  MonoMd = 6,      // IBM Plex Mono 500 13px
+  Count = 7,
+};
+
+enum class TextAlign : uint8_t { Left = 0, Center = 1, Right = 2 };
+#endif
+
 struct Canvas {  // drawing target; device impl = U8g2 / LovyanGFX; native = in-memory framebuffer
   virtual uint16_t width() const = 0;
   virtual uint16_t height() const = 0;
@@ -82,6 +98,63 @@ struct Canvas {  // drawing target; device impl = U8g2 / LovyanGFX; native = in-
   virtual void drawText(int16_t x, int16_t y, const char* s, uint8_t size, uint16_t fg, uint16_t bg) = 0;
   virtual void drawBitmap1(int16_t x, int16_t y, const uint8_t* bits, int16_t w, int16_t h, uint16_t fg) = 0;  // PROGMEM-safe reader inside
   virtual void flush() = 0;
+#if defined(FRY_HAS_SMOOTH_UI)
+  virtual bool hasSmooth() const { return false; }
+  virtual void beginBatch() {}
+  virtual void endBatch() {}
+  virtual void setClip(int16_t x, int16_t y, int16_t w, int16_t h) { (void)x; (void)y; (void)w; (void)h; }
+  virtual void clearClip() {}
+  virtual void fillRoundRect(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint16_t c) {
+    (void)r;
+    fillRect(x, y, w, h, c);
+  }
+  virtual void drawRoundRect(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint16_t c) {
+    (void)r;
+    if (w < 2 || h < 2) return;
+    fillRect(x, y, w, 1, c);
+    fillRect(x, (int16_t)(y + h - 1), w, 1, c);
+    fillRect(x, y, 1, h, c);
+    fillRect((int16_t)(x + w - 1), y, 1, h, c);
+  }
+  virtual void fillCircle(int16_t x, int16_t y, int16_t r, uint16_t c) {
+    fillRect((int16_t)(x - r), (int16_t)(y - r), (int16_t)(r * 2 + 1), (int16_t)(r * 2 + 1), c);
+  }
+  virtual void fillTriangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t c) {
+    (void)x0; (void)y0; (void)x1; (void)y1; (void)x2; (void)y2; (void)c;
+  }
+  virtual void drawArc(int16_t x, int16_t y, int16_t rOut, int16_t rIn, float a0, float a1, uint16_t fg, uint16_t bg,
+                       bool roundEnds = true) {
+    (void)x; (void)y; (void)rOut; (void)rIn; (void)a0; (void)a1; (void)fg; (void)bg; (void)roundEnds;
+  }
+  virtual void drawWideLine(int16_t x0, int16_t y0, int16_t x1, int16_t y1, float r, uint16_t c) {
+    (void)x0; (void)y0; (void)x1; (void)y1; (void)r; (void)c;
+  }
+  virtual void drawStyledText(int16_t x, int16_t y, const char* s, FontRole role, uint16_t fg, uint16_t bg,
+                              TextAlign align = TextAlign::Left, int16_t padW = 0) {
+    (void)align; (void)padW;
+    const uint8_t sz = (role == FontRole::HeadingLg) ? 2 : 1;
+    drawText(x, y, s, sz, fg, bg);
+  }
+  virtual int16_t measureStyledText(const char* s, FontRole role) const {
+    if (!s) return 0;
+    const uint8_t sz = (role == FontRole::HeadingLg) ? 2 : 1;
+    size_t n = 0;
+    while (s[n]) n++;
+    return (int16_t)(n * 6u * sz);
+  }
+  virtual int16_t styledFontHeight(FontRole role) const {
+    return (role == FontRole::HeadingLg) ? 16 : 8;
+  }
+  virtual void drawAlphaMask(int16_t x, int16_t y, const uint8_t* a8, int16_t w, int16_t h, uint16_t fg, uint16_t bg) {
+    (void)x; (void)y; (void)a8; (void)w; (void)h; (void)fg; (void)bg;
+  }
+  virtual void drawLogoMark(int16_t cx, int16_t cy, int16_t size, uint16_t fg, uint16_t bg) {
+    (void)cx; (void)cy; (void)size; (void)fg; (void)bg;
+  }
+  virtual void drawLogoFull(int16_t x, int16_t y, uint16_t bg) {
+    (void)x; (void)y; (void)bg;
+  }
+#endif
   virtual ~Canvas() {}
 };
 

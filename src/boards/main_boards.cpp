@@ -118,6 +118,12 @@ void emitHealthLogIfDue() {
 }
 
 void attemptWifiConnect() {
+  fry_identity::ensureMinerKey(s_minerKey, sizeof(s_minerKey));
+  if (!fry::keyAllowsJoin(fry::kBuildKeyModel, s_minerKey[0] != 0)) {
+    setPhase(BootPhase::AwaitingProvisioning);
+    fry_provisioning::notifyKeyMissing();
+    return;
+  }
   char ssid[33] = {0};
   char pass[65] = {0};
   fry_config::getWifi(ssid, sizeof(ssid), pass, sizeof(pass));
@@ -175,6 +181,12 @@ void restartToApply(const char* why) {
 
 void onOwnerKeyChanged() {
   fry_identity::ensureMinerKey(s_minerKey, sizeof(s_minerKey));
+  if (s_phase == BootPhase::AwaitingProvisioning &&
+      fry::hasBootCredentials(fry_config::hasWifi(), fry_config::hasWallet(), fry_config::hasProvDone()) &&
+      fry::keyAllowsJoin(fry::kBuildKeyModel, s_minerKey[0] != 0)) {
+    setPhase(BootPhase::ConnectingWifi);
+    return;
+  }
   if (s_phase != BootPhase::Ready) return;
   restartToApply("[prov] miner key changed - restarting to register with the new key");
 }
@@ -324,7 +336,15 @@ void loop() {
     case BootPhase::AwaitingProvisioning:
       fry_provisioning::loop();
       fry_provisioning::tick();
-      if (fry_provisioning::readyToConnect()) setPhase(BootPhase::ConnectingWifi);
+      if (fry_provisioning::readyToConnect()) {
+        fry_identity::ensureMinerKey(s_minerKey, sizeof(s_minerKey));
+        if (fry::keyAllowsJoin(fry::kBuildKeyModel, s_minerKey[0] != 0)) {
+          setPhase(BootPhase::ConnectingWifi);
+        } else {
+          fry_provisioning::notifyKeyMissing();
+          FRY_PRINTLN("[prov] wifi committed without miner key - staying provisionable");
+        }
+      }
       // Valid stored settings whose network was unreachable at boot: keep joining it in the background.
       if (s_phase == BootPhase::AwaitingProvisioning && storedNetworkRetryNow()) setPhase(BootPhase::ConnectingWifi);
       break;

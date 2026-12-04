@@ -2,6 +2,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#if defined(FRY_HAS_SMOOTH_UI)
+#include <math.h>
+#endif
 
 #include "qr_draw.h"
 
@@ -75,6 +78,17 @@ uint16_t DisplayRendererV2::toneColor(DisplayTone tone, const Pal& p) {
 
 void DisplayRendererV2::drawSignalBars(disp::Canvas& c, int16_t x, int16_t y, uint8_t bars, uint16_t onCol,
                                        uint16_t offCol) {
+#if defined(FRY_HAS_SMOOTH_UI)
+  if (c.hasSmooth()) {
+    for (uint8_t i = 0; i < 4; i++) {
+      const int16_t bh = (int16_t)(3 + i * 2);
+      const int16_t bx = (int16_t)(x + i * 4);
+      const int16_t by = (int16_t)(y + (9 - bh));
+      c.fillRoundRect(bx, by, 3, bh, 1, i < bars ? onCol : offCol);
+    }
+    return;
+  }
+#endif
   for (uint8_t i = 0; i < 4; i++) {
     const int16_t bh = (int16_t)(2 + i * 2);
     const int16_t bx = (int16_t)(x + i * 4);
@@ -83,6 +97,108 @@ void DisplayRendererV2::drawSignalBars(disp::Canvas& c, int16_t x, int16_t y, ui
   }
 }
 
+#if defined(FRY_HAS_SMOOTH_UI)
+namespace {
+
+static void drawSmoothModeIcon(disp::Canvas& c, DisplayMode mode, int16_t cx, int16_t cy, int16_t rHex, uint16_t col,
+                               const Pal& p) {
+  switch (mode) {
+    case DisplayMode::Boot:
+    case DisplayMode::Mining:
+      c.drawLogoMark(cx, cy, rHex >= 18 ? 28 : 20, col, smooth_pal::kS1);
+      break;
+    case DisplayMode::Connecting:
+      c.drawArc(cx, (int16_t)(cy + 5), 11, 9, -135.0f, -45.0f, col, smooth_pal::kS1);
+      c.drawArc(cx, (int16_t)(cy + 5), 7, 5, -135.0f, -45.0f, col, smooth_pal::kS1);
+      c.fillCircle(cx, (int16_t)(cy + 4), 2, col);
+      break;
+    case DisplayMode::Setup:
+    case DisplayMode::Pairing: {
+      // Crisp Bluetooth vector rune
+      const int16_t h = (rHex >= 18) ? 9 : 6;
+      const int16_t w = (rHex >= 18) ? 5 : 4;
+      c.drawWideLine(cx, (int16_t)(cy - h), cx, (int16_t)(cy + h), 0.9f, col);
+      c.drawWideLine(cx, (int16_t)(cy - h), (int16_t)(cx + w), (int16_t)(cy - h / 2), 0.9f, col);
+      c.drawWideLine((int16_t)(cx + w), (int16_t)(cy - h / 2), (int16_t)(cx - w), (int16_t)(cy + h / 2), 0.9f, col);
+      c.drawWideLine(cx, (int16_t)(cy + h), (int16_t)(cx + w), (int16_t)(cy + h / 2), 0.9f, col);
+      c.drawWideLine((int16_t)(cx + w), (int16_t)(cy + h / 2), (int16_t)(cx - w), (int16_t)(cy - h / 2), 0.9f, col);
+      break;
+    }
+    case DisplayMode::Retry:
+      c.drawArc(cx, cy, 8, 6, -40.0f, 240.0f, col, smooth_pal::kS1);
+      c.drawWideLine((int16_t)(cx + 5), (int16_t)(cy - 7), (int16_t)(cx + 8), (int16_t)(cy - 3), 0.9f, col);
+      c.drawWideLine((int16_t)(cx + 3), (int16_t)(cy - 3), (int16_t)(cx + 8), (int16_t)(cy - 3), 0.9f, col);
+      break;
+    case DisplayMode::Updating:
+      c.drawWideLine(cx, (int16_t)(cy - 7), cx, (int16_t)(cy + 3), 1.0f, col);
+      c.drawWideLine((int16_t)(cx - 4), (int16_t)(cy - 1), cx, (int16_t)(cy + 4), 1.0f, col);
+      c.drawWideLine((int16_t)(cx + 4), (int16_t)(cy - 1), cx, (int16_t)(cy + 4), 1.0f, col);
+      c.drawWideLine((int16_t)(cx - 6), (int16_t)(cy + 7), (int16_t)(cx + 6), (int16_t)(cy + 7), 1.0f, col);
+      break;
+    case DisplayMode::Idle:
+    case DisplayMode::Error:
+    default:
+      c.drawWideLine(cx, (int16_t)(cy - 7), cx, (int16_t)(cy + 1), 1.2f, p.errText);
+      c.fillCircle(cx, (int16_t)(cy + 6), 2, p.errText);
+      break;
+  }
+}
+
+static void computeCoreLayout(const DerivedMode& m, DisplayTier tier, DisplayOrient orient, int16_t x, int16_t y,
+                              int16_t w, int16_t h, bool full, int16_t* coreCx, int16_t* coreCy, int16_t* coreRad,
+                              int16_t* mainX, int16_t* mainY, int16_t* mainW, int16_t* mainH, int16_t* padOut,
+                              int16_t* headHOut, int16_t* footHOut) {
+  if (!full) {
+    *coreCx = (int16_t)(x + w / 2);
+    *coreCy = (int16_t)(y + h / 2);
+    *coreRad = (int16_t)((w < h ? w : h) * 44 / 100);
+    *mainX = x;
+    *mainY = y;
+    *mainW = w;
+    *mainH = h;
+    *padOut = 4;
+    *headHOut = 0;
+    *footHOut = 0;
+    return;
+  }
+  const bool showHead = (tier != DisplayTier::Micro);
+  const bool showFoot = (tier >= DisplayTier::M || h >= 200);
+  const int16_t pad = (tier == DisplayTier::Micro) ? 2 : (w >= 280 ? 8 : 6);
+  const int16_t headH = showHead ? (w >= 280 ? 22 : 16) : 0;
+  const int16_t footH = showFoot ? 18 : 0;
+  const int16_t bodyY = (int16_t)(y + headH + 2);
+  const int16_t bodyH = (int16_t)(h - headH - footH - 4);
+  if (orient == DisplayOrient::Landscape) {
+    const int pct = (m.mode == DisplayMode::Setup && w >= 240) ? 31 : ((m.mode == DisplayMode::Mining && w >= 240) ? 35 : 40);
+    int16_t coreW = (int16_t)(w * pct / 100);
+    if (coreW > bodyH) coreW = bodyH;
+    if (coreW < 28) coreW = 28;
+    *coreCx = (int16_t)(x + pad + coreW / 2);
+    *coreCy = (int16_t)(bodyY + bodyH / 2);
+    *coreRad = (int16_t)(coreW * 45 / 100);
+    *mainX = (int16_t)(x + pad + coreW + pad);
+    *mainY = (int16_t)(bodyY + 2);
+    *mainW = (int16_t)(x + w - pad - *mainX);
+    *mainH = (int16_t)(bodyH - 4);
+  } else {
+    const int16_t coreH = (int16_t)(bodyH * (tier == DisplayTier::Micro ? 44 : 38) / 100);
+    *coreCx = (int16_t)(x + w / 2);
+    *coreCy = (int16_t)(bodyY + coreH / 2);
+    const int16_t minC = w < coreH ? w : coreH;
+    *coreRad = (int16_t)(minC * 42 / 100);
+    *mainX = (int16_t)(x + pad);
+    *mainY = (int16_t)(bodyY + coreH + 2);
+    *mainW = (int16_t)(w - pad * 2);
+    *mainH = (int16_t)(bodyH - coreH - 4);
+  }
+  *padOut = pad;
+  *headHOut = headH;
+  *footHOut = footH;
+}
+
+}  // namespace
+#endif
+
 void DisplayRendererV2::drawHexCore(disp::Canvas& c, DisplayMode mode, DisplayTone tone, uint8_t progPct,
                                     uint32_t frame, int16_t cx, int16_t cy, int16_t radius, const Pal& p) {
   if (radius < 8) radius = 8;
@@ -90,6 +206,117 @@ void DisplayRendererV2::drawHexCore(disp::Canvas& c, DisplayMode mode, DisplayTo
   const uint16_t dimCol = c.mono() ? p.bg : p.muted2;
   const uint16_t innerFill = c.mono() ? p.bg : p.surface;
   const bool broken = (mode == DisplayMode::Error || mode == DisplayMode::Idle);
+
+#if defined(FRY_HAS_SMOOTH_UI)
+  if (c.hasSmooth()) {
+    constexpr float kDegToRad = 3.14159265f / 180.0f;
+    static const int16_t kSpokeDeg[6] = {-84, -24, 32, 92, 148, 212};
+    const int16_t rNode = (int16_t)(radius * 95 / 100);
+    const int16_t rOuter = (int16_t)(radius * 80 / 100);
+    const int16_t rMid = (int16_t)(radius * 64 / 100);
+    const int16_t rHex = (int16_t)(radius * 46 / 100);
+    const int16_t rSpokeIn = (int16_t)(rHex + 3);
+    const uint16_t accentCol = (mode == DisplayMode::Mining) ? p.primary : col;
+
+    // 1. 6 anti-aliased radial spokes + edge nodes + animated relay packets
+    if (radius >= 20) {
+      for (int k = 0; k < 6; k++) {
+        const float rad = (float)kSpokeDeg[k] * kDegToRad;
+        const float ca = cosf(rad), sa = sinf(rad);
+        const uint16_t sCol = broken ? smooth_pal::kB2 : ((k % 2 == 0) ? col : accentCol);
+        const int16_t nx = (int16_t)(cx + lroundf(ca * (float)rNode));
+        const int16_t ny = (int16_t)(cy + lroundf(sa * (float)rNode));
+        const int16_t ix = (int16_t)(cx + lroundf(ca * (float)rSpokeIn));
+        const int16_t iy = (int16_t)(cy + lroundf(sa * (float)rSpokeIn));
+        if (broken) {
+          const int16_t mid1x = (int16_t)(ix + (nx - ix) * 28 / 100);
+          const int16_t mid1y = (int16_t)(iy + (ny - iy) * 28 / 100);
+          const int16_t mid2x = (int16_t)(ix + (nx - ix) * 72 / 100);
+          const int16_t mid2y = (int16_t)(iy + (ny - iy) * 72 / 100);
+          c.drawWideLine(ix, iy, mid1x, mid1y, 0.7f, sCol);
+          c.drawWideLine(mid2x, mid2y, nx, ny, 0.7f, sCol);
+        } else {
+          c.drawWideLine(ix, iy, nx, ny, 0.75f, sCol);
+        }
+        c.fillCircle(nx, ny, radius >= 36 ? 2 : 1, sCol);
+      }
+      if (!broken && mode != DisplayMode::Setup && mode != DisplayMode::Boot) {
+        const int k0 = (int)((frame / 6u) % 6u);
+        const int k1 = (k0 + 3) % 6;
+        const float t0 = (float)(frame % 6u) / 6.0f;
+        const float t1 = 1.0f - t0;
+        const int ks[2] = {k0, k1};
+        const float ts[2] = {t0, t1};
+        for (int i = 0; i < 2; i++) {
+          const float rad = (float)kSpokeDeg[ks[i]] * kDegToRad;
+          const float rPos = (float)rSpokeIn + (float)(rNode - rSpokeIn) * (0.12f + 0.76f * ts[i]);
+          const int16_t px = (int16_t)(cx + lroundf(cosf(rad) * rPos));
+          const int16_t py = (int16_t)(cy + lroundf(sinf(rad) * rPos));
+          c.fillCircle(px, py, 2, p.fg);
+        }
+      }
+    }
+
+    // 2. Subtle middle track ring
+    if (rMid >= 12) {
+      c.drawArc(cx, cy, rMid, (int16_t)(rMid - 1), 0.0f, 360.0f, smooth_pal::kB1, p.bg);
+    }
+
+    // 3. Outer segmented / chasing / progress ring
+    const int16_t ringW = (radius >= 36) ? 3 : 2;
+    if (mode == DisplayMode::Updating || mode == DisplayMode::Retry) {
+      c.drawArc(cx, cy, rOuter, (int16_t)(rOuter - ringW), 0.0f, 360.0f, smooth_pal::kS3, p.bg);
+      const float sweep = 360.0f * (float)(progPct > 100 ? 100 : progPct) / 100.0f;
+      if (sweep >= 4.0f) {
+        c.drawArc(cx, cy, rOuter, (int16_t)(rOuter - ringW), -90.0f, -90.0f + sweep, col, p.bg);
+      }
+    } else if (mode == DisplayMode::Connecting || mode == DisplayMode::Pairing) {
+      c.drawArc(cx, cy, rOuter, (int16_t)(rOuter - ringW), 0.0f, 360.0f, smooth_pal::kB0, p.bg);
+      const float a0 = (float)((frame * 24u) % 360u) - 90.0f;
+      c.drawArc(cx, cy, rOuter, (int16_t)(rOuter - ringW), a0, a0 + 82.0f, col, p.bg);
+      c.drawArc(cx, cy, rMid, (int16_t)(rMid - 1), -a0 + 180.0f, -a0 + 235.0f, col, p.bg);
+    } else {
+      const int activeIdx = (int)(frame % 12u);
+      const float rotOff = (mode == DisplayMode::Mining) ? (float)((frame * 3u) % 360u) : 0.0f;
+      for (int i = 0; i < 12; i++) {
+        if (broken && (i % 3 == 1)) continue;
+        const float aStart = rotOff + (float)i * 30.0f + 4.0f;
+        const float aEnd = aStart + 20.0f;
+        uint16_t sc = col;
+        if (mode == DisplayMode::Mining) {
+          if (i == activeIdx) sc = p.fg;
+          else if (i == ((activeIdx + 6) % 12)) sc = p.primary;
+          else sc = col;
+        } else if (mode == DisplayMode::Error && ((frame / 3u) % 2u == 1u)) {
+          sc = smooth_pal::kB2;
+        } else if (mode == DisplayMode::Setup) {
+          sc = (i % 2 == 0) ? col : smooth_pal::kB1;
+        }
+        c.drawArc(cx, cy, rOuter, (int16_t)(rOuter - ringW), aStart, aEnd, sc, p.bg);
+      }
+    }
+
+    // 4. Smooth anti-aliased hexagonal core (pointy-top matching FryCore HTML)
+    int16_t vx[6], vy[6];
+    for (int i = 0; i < 6; i++) {
+      const float rad = (-90.0f + (float)i * 60.0f) * kDegToRad;
+      vx[i] = (int16_t)(cx + lroundf(cosf(rad) * (float)rHex));
+      vy[i] = (int16_t)(cy + lroundf(sinf(rad) * (float)rHex));
+    }
+    for (int i = 0; i < 6; i++) {
+      const int j = (i + 1) % 6;
+      c.fillTriangle(cx, cy, vx[i], vy[i], vx[j], vy[j], smooth_pal::kS1);
+    }
+    for (int i = 0; i < 6; i++) {
+      const int j = (i + 1) % 6;
+      c.drawWideLine(vx[i], vy[i], vx[j], vy[j], 1.25f, col);
+    }
+
+    // 5. Center Fry logo mark or smooth vector icon
+    drawSmoothModeIcon(c, mode, cx, cy, rHex, col, p);
+    return;
+  }
+#endif
 
   // 6 integer-table radial spokes + 6 edge-node dots + 2 animated packet dots (D4).
   if (radius >= 16) {
@@ -227,14 +454,267 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
   const DisplayOrient orient = orientOf((uint16_t)(w > 0 ? w : 1), (uint16_t)(h > 0 ? h : 1));
   const uint16_t tCol = toneColor(m.tone, p);
 
-  c.fillRect(x, y, w, h, p.bg);
-
   uint8_t progPct = 0;
   if (m.mode == DisplayMode::Updating) {
     progPct = (uint8_t)(st.upd < 0 ? 0 : (st.upd > 100 ? 100 : st.upd));
   } else if (m.mode == DisplayMode::Retry && st.retry >= 0 && st.retryOf > 0) {
     progPct = (uint8_t)((uint32_t)st.retry * 100u / (uint32_t)st.retryOf);
   }
+
+#if defined(FRY_HAS_SMOOTH_UI)
+  if (c.hasSmooth()) {
+    c.beginBatch();
+    c.fillRect(x, y, w, h, p.bg);
+
+    int16_t coreCx, coreCy, coreRad, mainX, mainY, mainW, mainH, pad, headH, footH;
+    computeCoreLayout(m, tier, orient, x, y, w, h, full, &coreCx, &coreCy, &coreRad, &mainX, &mainY, &mainW, &mainH,
+                      &pad, &headH, &footH);
+
+    if (!full) {
+      drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+      c.endBatch();
+      return;
+    }
+
+    char buf[56];
+    const bool showHead = (headH > 0);
+    const bool showFoot = (footH > 0);
+    const bool showId = (tier >= DisplayTier::M || w >= 240);
+
+    // ---- Smooth Header ----
+    if (showHead) {
+      c.drawLogoMark((int16_t)(x + pad + 10), (int16_t)(y + headH / 2 - 1), 20, p.primary, p.bg);
+      c.drawStyledText((int16_t)(x + pad + 24), (int16_t)(y + 4), "FRY", disp::FontRole::HeadingMd, p.fg, p.bg);
+      const bool online = (st.s == 3) || (st.s == 4 && m.code >= 4 && m.code != 5);
+      const bool showDbm = (w >= 240 && online && st.hasRssi && st.rssi != 0);
+      int16_t rightUsed = 20;
+      if (showDbm) {
+        snprintf(buf, sizeof(buf), "%d dBm", (int)st.rssi);
+        const int16_t dw = c.measureStyledText(buf, disp::FontRole::MonoSm);
+        c.drawStyledText((int16_t)(x + w - pad), (int16_t)(y + 5), buf, disp::FontRole::MonoSm, p.dim, p.bg,
+                         disp::TextAlign::Right);
+        rightUsed = (int16_t)(dw + 24);
+      }
+      const uint8_t bars = online ? rssiBars(st.rssi, st.hasRssi) : 0;
+      drawSignalBars(c, (int16_t)(x + w - pad - rightUsed + 2), (int16_t)(y + 6), bars, online ? tCol : p.dim,
+                     smooth_pal::kB1);
+      if (showId && st.name[0]) {
+        const int16_t idX = (int16_t)(x + pad + 54);
+        const int16_t idMaxW = (int16_t)(w - pad * 2 - 58 - rightUsed);
+        drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+      }
+      c.fillRect((int16_t)(x + pad), (int16_t)(y + headH - 1), (int16_t)(w - pad * 2), 1, smooth_pal::kB0);
+    }
+
+    // ---- Smooth Hex Core ----
+    drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+
+    // ---- Smooth Main Story Panel ----
+    const char* word = displayWordForMode(m);
+    const disp::FontRole wordRole =
+        (c.measureStyledText(word, disp::FontRole::BrandTitle) <= mainW) ? disp::FontRole::BrandTitle
+                                                                         : disp::FontRole::HeadingMd;
+    const uint16_t wordCol = (m.tone == DisplayTone::Red) ? p.errText : tCol;
+    int16_t ty = mainY;
+    drawTruncStyled(c, mainX, ty, mainW, word, wordRole, wordCol, p.bg);
+    ty = (int16_t)(ty + c.styledFontHeight(wordRole) + 4);
+
+    switch (m.mode) {
+      case DisplayMode::Boot:
+        snprintf(buf, sizeof(buf), "Fry miner v%s", st.fw[0] ? st.fw : "?");
+        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+        ty += 16;
+        if (ty + 14 <= mainY + mainH)
+          drawTruncStyled(c, mainX, ty, mainW, "Starting the relay...", disp::FontRole::BodySm, p.fg, p.bg);
+        break;
+
+      case DisplayMode::Setup:
+        drawTruncStyled(c, mainX, ty, mainW, st.name[0] ? st.name : "Fry board", disp::FontRole::MonoMd, p.fg, p.bg);
+        ty += 16;
+        if (w >= 240 && mainW >= 150 && mainY + mainH - ty >= 74) {
+          const int16_t availH = (int16_t)(mainY + mainH - ty);
+          int16_t qSz = availH < 84 ? availH : 84;
+          if (qSz > mainW / 2 - 2) qSz = (int16_t)(mainW / 2 - 2);
+          if (qSz < 68) qSz = 68;
+          const int16_t qx = (int16_t)(mainX + mainW - qSz);
+          const int16_t stepW = (int16_t)(qx - mainX - 6);
+          c.fillRoundRect((int16_t)(qx - 2), (int16_t)(ty - 2), (int16_t)(qSz + 4), (int16_t)(qSz + 4), 4, 0xF79E);
+          drawQrGuideCached(c, qx, ty, qSz, qSz);
+          drawTruncStyled(c, mainX, ty, stepW, "1 Scan Fry app", disp::FontRole::BodyBold, p.fg, p.bg);
+          drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 13), (int16_t)(stepW - 8), "and setup guide",
+                          disp::FontRole::BodySm, p.dim, p.bg);
+          drawTruncStyled(c, mainX, (int16_t)(ty + 29), stepW, "2 Tap Scan", disp::FontRole::BodyBold, p.fg, p.bg);
+          drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 42), (int16_t)(stepW - 8),
+                          st.name[0] ? st.name : "this board", disp::FontRole::MonoSm, p.blue, p.bg);
+          drawTruncStyled(c, mainX, (int16_t)(ty + 57), stepW, "3 Key, Wi-Fi", disp::FontRole::BodyBold, p.fg, p.bg);
+          drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 70), (int16_t)(stepW - 8), "& wallet",
+                          disp::FontRole::BodySm, p.dim, p.bg);
+        } else {
+          drawTruncStyled(c, mainX, ty, mainW, "1 Open Fry app", disp::FontRole::BodySm, p.dim, p.bg);
+          ty += 14;
+          drawTruncStyled(c, mainX, ty, mainW, "2 Tap Scan", disp::FontRole::BodySm, p.dim, p.bg);
+          ty += 14;
+          drawTruncStyled(c, mainX, ty, mainW, "3 Key, Wi-Fi, wallet", disp::FontRole::BodySm, p.dim, p.bg);
+        }
+        break;
+
+      case DisplayMode::Pairing:
+        drawTruncStyled(c, mainX, ty, mainW, "Receiving from Fry app", disp::FontRole::BodyBold, p.fg, p.bg);
+        ty += 18;
+        drawTruncStyled(c, mainX, ty, mainW, "Keep your phone close", disp::FontRole::BodySm, p.dim, p.bg);
+        ty += 16;
+        drawTruncStyled(c, mainX, ty, mainW, "Wi-Fi joins next", disp::FontRole::BodySm, p.dim, p.bg);
+        break;
+
+      case DisplayMode::Connecting:
+        snprintf(buf, sizeof(buf), "Joining %s", st.ssid[0] ? st.ssid : "Wi-Fi");
+        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
+        ty += 18;
+        drawTruncStyled(c, mainX, ty, mainW, "2.4 GHz Wi-Fi network", disp::FontRole::BodySm, p.dim, p.bg);
+        ty += 16;
+        drawTruncStyled(c, mainX, ty, mainW, "Registers with Fry next", disp::FontRole::BodySm, p.dim, p.bg);
+        break;
+
+      case DisplayMode::Mining: {
+        char upBuf[20];
+        fmtUptimeV2(st.up, tier <= DisplayTier::S ? UptimeStyle::Compact : UptimeStyle::Full, upBuf, sizeof(upBuf));
+        snprintf(buf, sizeof(buf), "Up %s", upBuf);
+        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
+        ty += 16;
+
+        char clk[16];
+        fmtClock(pocNextS(st.epochS), clk, sizeof(clk));
+        char hbStr[16];
+        fmtAgo(st.hb, hbStr, sizeof(hbStr));
+        char* agoPos = strstr(hbStr, " ago");
+        if (agoPos) *agoPos = 0;
+
+        if (tier >= DisplayTier::S && mainW >= 120 && mainY + mainH - ty >= 82) {
+          const int16_t gap = 5;
+          const int16_t cw = (int16_t)((mainW - gap) / 2);
+          const int16_t ch = (mainY + mainH - ty >= 104) ? 35 : 31;
+          const char* labels[4] = {"NEXT POC", "CHECK-IN", "SIGNAL", "RELAY"};
+          char vals[4][24];
+          snprintf(vals[0], sizeof(vals[0]), "%s #%u", clk, (unsigned)pocSlot(st.epochS));
+          snprintf(vals[1], sizeof(vals[1]), "%s", hbStr);
+          if (st.hasRssi) snprintf(vals[2], sizeof(vals[2]), "%d dBm", (int)st.rssi);
+          else snprintf(vals[2], sizeof(vals[2]), "n/a");
+          if (st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
+          else snprintf(vals[3], sizeof(vals[3]), "%s", st.vpn > 0 ? "Online" : "Off");
+
+          for (int i = 0; i < 4; i++) {
+            const int16_t cx0 = (int16_t)(mainX + (i % 2) * (cw + gap));
+            const int16_t cy0 = (int16_t)(ty + (i / 2) * (ch + gap));
+            drawCard(c, cx0, cy0, cw, ch, smooth_pal::kS1, smooth_pal::kB0, 5);
+            drawTruncStyled(c, (int16_t)(cx0 + 5), (int16_t)(cy0 + 3), (int16_t)(cw - 10), labels[i],
+                            disp::FontRole::MonoSm, p.dim, smooth_pal::kS1);
+            drawTruncStyled(c, (int16_t)(cx0 + 5), (int16_t)(cy0 + (ch >= 34 ? 16 : 14)), (int16_t)(cw - 10), vals[i],
+                            disp::FontRole::MonoMd, p.fg, smooth_pal::kS1);
+          }
+          ty = (int16_t)(ty + 2 * (ch + gap) + 2);
+
+          if (ty + 18 <= mainY + mainH) {
+            const int16_t chipW = (int16_t)((mainW - gap) / 2);
+            const int16_t chipH = (mainY + mainH - ty >= 22) ? 20 : 18;
+            drawPill(c, mainX, ty, chipW, chipH, "Fry dVPN", st.vpn > 0, p.accent, p);
+            drawPill(c, (int16_t)(mainX + chipW + gap), ty, chipW, chipH, "Olostep", st.olo > 0, p.accent, p);
+          }
+        } else {
+          snprintf(buf, sizeof(buf), "PoC %s #%u", clk, (unsigned)pocSlot(st.epochS));
+          drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+          ty += 14;
+          snprintf(buf, sizeof(buf), "Check-in %s", hbStr);
+          drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+        }
+        break;
+      }
+
+      case DisplayMode::Idle: {
+        drawTruncStyled(c, mainX, ty, mainW, "Relay offline", disp::FontRole::HeadingMd, p.fg, p.bg);
+        ty += 18;
+        drawTruncStyled(c, mainX, ty, mainW, "Reconnecting relay...", disp::FontRole::BodySm, p.dim, p.bg);
+        ty += 16;
+        char hbStr[16];
+        fmtAgo(st.hb, hbStr, sizeof(hbStr));
+        snprintf(buf, sizeof(buf), "Check-in: %s", hbStr);
+        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+        break;
+      }
+
+      case DisplayMode::Retry:
+        drawTruncStyled(c, mainX, ty, mainW, m.err->title, disp::FontRole::HeadingMd, p.fg, p.bg);
+        ty += 18;
+        if (st.retry >= 0) {
+          char clk[16];
+          fmtClock((uint32_t)st.retry, clk, sizeof(clk));
+          snprintf(buf, sizeof(buf), "Next try in %s", clk);
+          drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoMd, p.warn, p.bg);
+          ty += 18;
+        }
+        drawTruncStyled(c, mainX, ty, mainW, m.err->shortHint, disp::FontRole::BodySm, p.dim, p.bg);
+        break;
+
+      case DisplayMode::Error:
+        drawTruncStyled(c, mainX, ty, mainW, m.err->title, disp::FontRole::HeadingMd, p.fg, p.bg);
+        ty += 18;
+        drawTruncStyled(c, mainX, ty, mainW, m.err->shortHint, disp::FontRole::BodySm, p.dim, p.bg);
+        ty += 18;
+        if (m.err->fix != FixTarget::None) {
+          drawTruncStyled(c, mainX, ty, mainW, "Fix it in the Fry app", disp::FontRole::BodyBold, p.errText, p.bg);
+          ty += 18;
+          if (st.name[0] && ty + 20 <= mainY + mainH) {
+            drawCard(c, mainX, ty, mainW, 20, smooth_pal::kS1, smooth_pal::kB1, 4);
+            drawTruncStyled(c, (int16_t)(mainX + 6), (int16_t)(ty + 4), (int16_t)(mainW - 12), st.name,
+                            disp::FontRole::MonoSm, p.fg, smooth_pal::kS1);
+          }
+        } else {
+          drawTruncStyled(c, mainX, ty, mainW, "Use the web flasher", disp::FontRole::BodyBold, p.errText, p.bg);
+          ty += 16;
+          drawTruncStyled(c, mainX, ty, mainW, "over USB", disp::FontRole::BodySm, p.dim, p.bg);
+        }
+        break;
+
+      case DisplayMode::Updating: {
+        snprintf(buf, sizeof(buf), "Firmware %s (%u%%)", st.updTo[0] ? st.updTo : "update", (unsigned)progPct);
+        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
+        ty += 18;
+        if (ty + 12 <= mainY + mainH) {
+          Rect pr = {mainX, ty, (int16_t)(mainW - 2), 10};
+          drawProgress(c, pr, progPct, p);
+          ty += 18;
+        }
+        drawTruncStyled(c, mainX, ty, mainW, "Keep the miner powered", disp::FontRole::BodySm, p.dim, p.bg);
+        ty += 16;
+        drawTruncStyled(c, mainX, ty, mainW, "Restarts when done", disp::FontRole::BodySm, p.dim, p.bg);
+        break;
+      }
+    }
+
+    // ---- Smooth Footer ----
+    if (showFoot) {
+      const int16_t fy = (int16_t)(y + h - footH);
+      c.fillRect((int16_t)(x + pad), fy, (int16_t)(w - pad * 2), 1, smooth_pal::kB0);
+      const bool otaExtra = (st.ota[0] != 0 && strcmp(st.ota, "valid") != 0);
+      if (otaExtra) {
+        snprintf(buf, sizeof(buf), "v%s %s - OTA %s", st.fw[0] ? st.fw : "?", st.chip[0] ? st.chip : "ESP32", st.ota);
+      } else {
+        snprintf(buf, sizeof(buf), "v%s %s", st.fw[0] ? st.fw : "?", st.chip[0] ? st.chip : "ESP32");
+      }
+      const char* right = st.ip[0] ? st.ip : (st.s == 3 ? "" : "offline");
+      const int16_t rw = right[0] ? c.measureStyledText(right, disp::FontRole::MonoSm) : 0;
+      const int16_t leftMaxW = (int16_t)(w - pad * 2 - rw - 8);
+      drawTruncStyled(c, (int16_t)(x + pad), (int16_t)(fy + 4), leftMaxW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+      if (rw > 0) {
+        c.drawStyledText((int16_t)(x + w - pad), (int16_t)(fy + 4), right, disp::FontRole::MonoSm, p.dim, p.bg,
+                         disp::TextAlign::Right);
+      }
+    }
+    c.endBatch();
+    return;
+  }
+#endif
+
+  c.fillRect(x, y, w, h, p.bg);
 
   // Compact widget mode (used inside TouchUI Status hero card)
   if (!full) {
@@ -538,6 +1018,43 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
     if (rw > 0) c.drawText((int16_t)(x + w - pad - rw), (int16_t)(fy + 4), right, 1, p.dim, p.bg);
   }
 }
+
+#if defined(FRY_HAS_SMOOTH_UI)
+void DisplayRendererV2::drawCoreRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y,
+                                       int16_t w, int16_t h, bool full) {
+  if (!c.hasSmooth()) {
+    draw(c, st, frame, x, y, w, h, full);
+    return;
+  }
+  const Pal p = palette(c.mono());
+  const DerivedMode m = deriveMode(st);
+  const DisplayTier tier = tierOf((uint16_t)(w > 0 ? w : 1), (uint16_t)(h > 0 ? h : 1));
+  const DisplayOrient orient = orientOf((uint16_t)(w > 0 ? w : 1), (uint16_t)(h > 0 ? h : 1));
+  uint8_t progPct = 0;
+  if (m.mode == DisplayMode::Updating) {
+    progPct = (uint8_t)(st.upd < 0 ? 0 : (st.upd > 100 ? 100 : st.upd));
+  } else if (m.mode == DisplayMode::Retry && st.retry >= 0 && st.retryOf > 0) {
+    progPct = (uint8_t)((uint32_t)st.retry * 100u / (uint32_t)st.retryOf);
+  }
+  int16_t coreCx, coreCy, coreRad, mainX, mainY, mainW, mainH, pad, headH, footH;
+  computeCoreLayout(m, tier, orient, x, y, w, h, full, &coreCx, &coreCy, &coreRad, &mainX, &mainY, &mainW, &mainH, &pad,
+                    &headH, &footH);
+  const int16_t clearR = (int16_t)(coreRad + 4);
+  int16_t bx = (int16_t)(coreCx - clearR);
+  int16_t by = (int16_t)(coreCy - clearR);
+  int16_t bw = (int16_t)(clearR * 2 + 1);
+  int16_t bh = (int16_t)(clearR * 2 + 1);
+  if (bx < x) { bw -= (x - bx); bx = x; }
+  if (by < y + headH) { bh -= (y + headH - by); by = (int16_t)(y + headH); }
+  if (bx + bw > x + w) bw = (int16_t)(x + w - bx);
+  if (by + bh > y + h - footH) bh = (int16_t)(y + h - footH - by);
+
+  c.beginBatch();
+  if (bw > 0 && bh > 0) c.fillRect(bx, by, bw, bh, p.bg);
+  drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+  c.endBatch();
+}
+#endif
 
 }  // namespace ui
 }  // namespace fry

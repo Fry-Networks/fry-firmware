@@ -101,7 +101,7 @@ void tick() {
     }
 
     case RelayState::Greeting: {
-      if (!s_client.connected()) {
+      if (!s_client.connected() || (millis() - s_lastActivityMs) > kIdleTimeoutMs) {
         resetToListening();
         break;
       }
@@ -131,7 +131,7 @@ void tick() {
     }
 
     case RelayState::AwaitingConnect: {
-      if (!s_client.connected()) {
+      if (!s_client.connected() || (millis() - s_lastActivityMs) > kIdleTimeoutMs) {
         resetToListening();
         break;
       }
