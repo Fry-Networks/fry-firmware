@@ -110,6 +110,37 @@ inline Rect v2UseDiffKeyRect(int W, int H) {
   return r;
 }
 
+inline bool v2CanvasIsSmooth(const disp::Canvas* c) {
+#if defined(FRY_HAS_SMOOTH_UI)
+  return c && c->hasSmooth();
+#else
+  (void)c;
+  return false;
+#endif
+}
+
+inline Rect v2WelcomeScreenRect(int W, int H, bool smooth = true) {
+  if (!smooth) return gridBtn(kChoiceScreen, 1, 3, W, H);
+  // Header bar (0..25) + "Set up miner" heading (33..53) + 9px gap -> cards start at y=62.
+  // On 320x240: Card 1 = (10, 62, 300, 66) center (160, 95); Card 2 = (10, 140, 300, 66) center (160, 173).
+  const int16_t top = 62;
+  const int16_t gap = 12;
+  const int16_t avail = (int16_t)(H - top - 34);
+  int16_t bh = (int16_t)((avail - gap) / 2);
+  if (bh > 72) bh = 72;
+  if (bh < 36) bh = 36;
+  Rect r = {10, top, (int16_t)(W - 20), bh};
+  return r;
+}
+
+inline Rect v2WelcomeAppRect(int W, int H, bool smooth = true) {
+  if (!smooth) return gridBtn(kChoiceApp, 1, 3, W, H);
+  const Rect first = v2WelcomeScreenRect(W, H, true);
+  const int16_t gap = 12;
+  Rect r = {first.x, (int16_t)(first.y + first.h + gap), first.w, first.h};
+  return r;
+}
+
 inline Rect v2AppQrUseScreenRect(int W, int H) {
   Rect r = {98, (int16_t)(H - 34), (int16_t)(W - 104), 28};
   return r;

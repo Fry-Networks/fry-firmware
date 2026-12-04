@@ -481,7 +481,8 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
           return true;
         }
       } st;
-      const fry::ui::Rect btn = fry::ui::gridBtn(fry::ui::kChoiceApp, 1, 3, canvas.width(), canvas.height());
+      const fry::ui::Rect btn =
+          fry::ui::v2WelcomeAppRect(canvas.width(), canvas.height(), fry::ui::v2CanvasIsSmooth(&canvas));
       st.pts[0] = {btn.cx(), btn.cy(), true};
       st.pts[1] = {0, 0, false};
       st.pts[2] = {0, 0, false};

@@ -294,14 +294,21 @@ void test_touch_v2_zero_dead_taps_and_saver_wake() {
   ui.tick(now);
   TEST_ASSERT_EQUAL_INT((int)fry::ui::V2Screen::Welcome, (int)ui.v2Screen());
 
+  // Verify Welcome smooth layout has zero heading/card/footer vertical overlap on 320x240
+  const fry::ui::Rect screenCard = fry::ui::v2WelcomeScreenRect(320, 240, true);
+  const fry::ui::Rect appCard = fry::ui::v2WelcomeAppRect(320, 240, true);
+  TEST_ASSERT_GREATER_OR_EQUAL_INT16(58, screenCard.y);  // heading ends at y=53 (33+20)
+  TEST_ASSERT_GREATER_OR_EQUAL_INT16(screenCard.y + screenCard.h + 8, appCard.y);
+  TEST_ASSERT_LESS_OR_EQUAL_INT16(210, appCard.y + appCard.h);  // footer starts at H-22=218
+
   // Welcome -> AppQr -> Back -> Welcome
-  tapRect(ui, touch, fry::ui::gridBtn(fry::ui::kChoiceApp, 1, 3, 320, 240), now);
+  tapRect(ui, touch, appCard, now);
   TEST_ASSERT_EQUAL_INT((int)fry::ui::V2Screen::AppQr, (int)ui.v2Screen());
   tapRect(ui, touch, fry::ui::backBtn(320, 240), now);
   TEST_ASSERT_EQUAL_INT((int)fry::ui::V2Screen::Welcome, (int)ui.v2Screen());
 
   // Welcome -> Key -> type -> switch to provisioned Home & verify all 4 tabs + Settings buttons
-  tapRect(ui, touch, fry::ui::gridBtn(fry::ui::kChoiceScreen, 1, 3, 320, 240), now);
+  tapRect(ui, touch, screenCard, now);
   TEST_ASSERT_EQUAL_INT((int)fry::ui::V2Screen::Key, (int)ui.v2Screen());
 
   // Provisioned Home tabs & Settings controls

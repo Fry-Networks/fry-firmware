@@ -140,8 +140,10 @@ void drawChoiceCard(disp::Canvas& c, const Rect& r, const char* title, const cha
   c.fillRoundRect((int16_t)(r.x + 1), (int16_t)(r.y + 4), 3, (int16_t)(r.h - 8), 1, accentStripe);
   const int16_t textW = (int16_t)(r.w - 30);
   if (r.h >= 34) {
-    drawTruncStyled(c, (int16_t)(r.x + 12), (int16_t)(r.y + 5), textW, title, disp::FontRole::HeadingMd, p.fg, bg);
-    drawTruncStyled(c, (int16_t)(r.x + 12), (int16_t)(r.y + 22), textW, sub, disp::FontRole::BodySm, p.dim, bg);
+    int16_t ty = (int16_t)(r.y + (r.h - 32) / 2);
+    if (ty < r.y + 4) ty = (int16_t)(r.y + 4);
+    drawTruncStyled(c, (int16_t)(r.x + 12), ty, textW, title, disp::FontRole::HeadingMd, p.fg, bg);
+    drawTruncStyled(c, (int16_t)(r.x + 12), (int16_t)(ty + 18), textW, sub, disp::FontRole::BodySm, p.dim, bg);
   } else {
     const int16_t fh = c.styledFontHeight(disp::FontRole::HeadingMd);
     drawTruncStyled(c, (int16_t)(r.x + 12), (int16_t)(r.y + (r.h - fh) / 2), textW, title, disp::FontRole::HeadingMd,
@@ -653,14 +655,16 @@ void TouchUIv2::tapKeyboard(int16_t x, int16_t y, uint32_t now) {
 void TouchUIv2::onTap(int16_t x, int16_t y, uint32_t now) {
   const int W = c_->width(), H = c_->height();
   switch (screen_) {
-    case V2Screen::Welcome:
-      if (gridBtn(kChoiceScreen, 1, 3, W, H).contains(x, y)) {
+    case V2Screen::Welcome: {
+      const bool smooth = v2CanvasIsSmooth(c_);
+      if (v2WelcomeScreenRect(W, H, smooth).contains(x, y)) {
         keyEditMode_ = false;
         go(V2Screen::Key, now);
-      } else if (gridBtn(kChoiceApp, 1, 3, W, H).contains(x, y)) {
+      } else if (v2WelcomeAppRect(W, H, smooth).contains(x, y)) {
         go(V2Screen::AppQr, now);
       }
       break;
+    }
 
     case V2Screen::AppQr:
       if (backBtn(W, H).contains(x, y)) go(V2Screen::Welcome, now);
@@ -1386,10 +1390,10 @@ void TouchUIv2::render() {
                              disp::TextAlign::Right);
         }
         c_->fillRect(8, 25, (int16_t)(W - 16), 1, smooth_pal::kB0);
-        c_->drawStyledText(10, 32, "Set up miner", disp::FontRole::HeadingLg, p.fg, p.bg);
-        drawChoiceCard(*c_, gridBtn(kChoiceScreen, 1, 3, W, H), "On this screen", "Type FEM- key, Wi-Fi & wallet",
+        c_->drawStyledText(10, 33, "Set up miner", disp::FontRole::HeadingLg, p.fg, p.bg);
+        drawChoiceCard(*c_, v2WelcomeScreenRect(W, H, true), "On this screen", "Type FEM- key, Wi-Fi & wallet",
                        p.primary, p);
-        drawChoiceCard(*c_, gridBtn(kChoiceApp, 1, 3, W, H), "With Fry app", "Pair over Bluetooth & scan QR",
+        drawChoiceCard(*c_, v2WelcomeAppRect(W, H, true), "With Fry app", "Pair over Bluetooth & scan QR",
                        p.accent, p);
         drawTruncStyled(*c_, 10, (int16_t)(H - 22), (int16_t)(W - 20), "Need FEM- key, 2.4 GHz Wi-Fi & wallet",
                         disp::FontRole::BodySm, p.dim, p.bg);
