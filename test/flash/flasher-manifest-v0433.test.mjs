@@ -15,16 +15,16 @@ const flashDir = path.resolve(here, "../../docs/flash");
 const json = (p) => JSON.parse(readFileSync(path.join(flashDir, p), "utf8"));
 const sha = (p) => createHash("sha256").update(readFileSync(path.join(flashDir, p))).digest("hex");
 
-const VERSION = "0.4.33";
+const VERSION = "0.4.34";
 
 // The release contract: sha256 of the assets published on the fw-v0.4.33 release (its manifest.json).
 const RELEASE = {
-  esp32: { app: "974d6157ca2519593a4e8d62ba9bf7cf5bc893d92c5f02cdac3ac59a8ba9cb02",
-           factory: "3afd3ea6d913a130d22200b115b8437fd29b64977ecd786110100e93b59f8abc" },
-  esp32c3: { app: "cd5c07051f57efb7e3e05ddcd587b400d751cd22a7274c5f68a6cdf996211a0c",
-             factory: "474a8177aa58a23e3dc90e7028553a74bee02cf36c18a888d24f3ad7814abb1f" },
-  esp32s3: { app: "85ff9c2ce2086ad39a131b887b4c1a124b015ba308531c2786ac43e892f4f47e",
-             factory: "a5b0e833261521679635e64bc0b17316ccce0d1ed0eb5b9311bde0812e379f2c" },
+  esp32: { app: "76408901d5327dcd763a1a2dfbd0ad8cea2ce9ea46ebde95c015b0342d7d94aa",
+           factory: "4c75c1837dc499fb9dedeefa6062f0d6f0b1460bedb2f552245f04fd8a5ef040" },
+  esp32c3: { app: "eb921be10164ae77d81e00fea67eb1148ce506942952732445fc6bcaddb2bd29",
+             factory: "b1d57f530e341f6e22cdf0d2d1084e42496237d0af198b58c699ceb466b4b843" },
+  esp32s3: { app: "1998a6ab4abc8b8f0417eb788b3f412daa87afb0fed8ab46592f0159d110338a",
+             factory: "0bc802e9d0db7b5e486644c012afea4c879b8fcc108d2f1bcc60049d32096410" },
 };
 
 test("docs/flash/manifest.json is Fry Firmware 0.4.33", () => {
