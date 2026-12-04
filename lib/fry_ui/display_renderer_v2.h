@@ -27,6 +27,12 @@ class DisplayRendererV2 {
 
   // Renders 4 Wi-Fi signal strength bars inside [x, y, 16, 10].
   static void drawSignalBars(disp::Canvas& c, int16_t x, int16_t y, uint8_t bars, uint16_t onCol, uint16_t offCol);
+
+#if defined(FRY_HAS_SMOOTH_UI)
+  // Partial dirty-rect redraw: redraws ONLY the animated hex core box without clearing headers/cards/footer.
+  static void drawCoreRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y, int16_t w,
+                             int16_t h, bool full = true);
+#endif
 };
 
 }  // namespace ui

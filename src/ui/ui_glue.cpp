@@ -392,6 +392,10 @@ ui::MinerStatus s_cached;
 ui::Ble0AStatus s_cachedBle0A;
 #if defined(FRY_UI_TEST_CMD)
 disp::Info s_resolved;
+uint32_t s_tickCount = 0;
+uint32_t s_redrawCount = 0;
+uint64_t s_tickTotalUs = 0;
+uint32_t s_tickMaxUs = 0;
 #endif
 
 void logLine(const char* line) { FRY_PRINTF("%s\n", line); }
@@ -507,13 +511,10 @@ extern "C" void fry_ui_setup(void) {
     int16_t cal[8];
     if (cfg::deviceStore().loadTouchCal(cal)) fry_dispdev::driverApplyCal(cal);
     s_touchUi = new ui::TouchUI();
-#if defined(FRY_UI_TEST_CMD)
-    s_touchUi->begin(*canvas, *fry_dispdev::driverTouch(), cfg::deviceStore(), s_status, s_actions);
-#else
+    // Both production and esp32-cyd-touch_hwtest boot live TouchUIv2 so bench tests exercise production V2 code.
     s_touchUi->beginV2(*canvas, *fry_dispdev::driverTouch(), cfg::deviceStore(), s_status, s_actions);
-#endif
     s_mode = disp::FRY_DISP_TOUCHSCREEN;
-    FRY_PRINTF("[ui] TouchUI init screen=%u controller=%s\n", (unsigned)s_touchUi->screenId(), disp::touchName(res.touch));
+    FRY_PRINTF("[ui] TouchUIv2 init screen=%u controller=%s\n", (unsigned)s_touchUi->screenId(), disp::touchName(res.touch));
 #endif
   } else {
     s_anim = new ui::ScreenAnimator();
@@ -540,7 +541,17 @@ extern "C" void fry_ui_loop(void) {
       s_status.readBle0A(s_cachedBle0A);
       s_touchUi->v2()->setBle0AStatus(s_cachedBle0A);
     }
+#if defined(FRY_UI_TEST_CMD)
+    const uint32_t tickStartUs = micros();
+    const bool redrew = s_touchUi->tick(now);
+    const uint32_t tickDurUs = (uint32_t)(micros() - tickStartUs);
+    s_tickCount++;
+    s_tickTotalUs += tickDurUs;
+    if (tickDurUs > s_tickMaxUs) s_tickMaxUs = tickDurUs;
+    if (redrew) s_redrawCount++;
+#else
     s_touchUi->tick(now);
+#endif
   } else if (s_anim) {
     if (s_lastStatusMs == 0 || (uint32_t)(now - s_lastStatusMs) >= 500) {
       s_lastStatusMs = now ? now : 1;
@@ -597,6 +608,15 @@ fry::ui::TouchUI* touchUi() { return s_touchUi; }
 const fry::disp::Info& resolved() { return s_resolved; }
 fry::disp::Canvas* canvas() { return fry_dispdev::driverCanvas(); }
 fry::ui::TouchHal* touchHal() { return fry_dispdev::driverTouch(); }
+uint32_t tickCount() { return s_tickCount; }
+uint32_t avgTickUs() { return s_tickCount ? (uint32_t)(s_tickTotalUs / s_tickCount) : 0u; }
+uint32_t maxTickUs() { return s_tickMaxUs; }
+void resetTickStats() {
+  s_tickCount = 0;
+  s_redrawCount = 0;
+  s_tickTotalUs = 0;
+  s_tickMaxUs = 0;
+}
 }  // namespace fry_uitest_hooks
 #endif
 

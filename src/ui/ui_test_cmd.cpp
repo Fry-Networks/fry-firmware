@@ -18,6 +18,7 @@
 
 #include "../core/improv_serial_glue.h"
 #include "../display/display_dev.h"
+#include FRY_INC_LIB(touch_ui_v2.h)
 #include FRY_INC_LIB(ui_widgets.h)
 #include FRY_INC_LIB(test_line.h)
 
@@ -31,6 +32,10 @@
 namespace fry_uitest_hooks {
 fry::ui::TouchUI* touchUi();
 const fry::disp::Info& resolved();
+uint32_t tickCount();
+uint32_t avgTickUs();
+uint32_t maxTickUs();
+void resetTickStats();
 }  // namespace fry_uitest_hooks
 
 namespace fry_ui_test {
@@ -41,7 +46,7 @@ using fry::ui::TouchUI;
 enum Pending { P_NONE, P_INJECT, P_PRESS, P_SOAK };
 Pending s_pending = P_NONE;
 const char* s_pendingCmd = "";
-uint32_t s_deadline = 0, s_started = 0, s_edges0 = 0;
+uint32_t s_deadline = 0, s_started = 0, s_edges0 = 0, s_soakHeap0 = 0;
 long s_replySeq = -1, s_pendSeq = -1;  // sequence id of the request being answered / of the pending (deferred) request
 uint32_t s_replyRx = 0, s_pendRx = 0;   // millis() when that request was handled
 
@@ -56,6 +61,13 @@ bool s_settle = false;  // injected tap finished: one more loop pass so the redr
 const char* kScreenNames[] = {"first_boot", "setup_choice", "wifi_list", "keyboard", "connecting", "miner_key",
                               "dashboard",  "settings",     "ota",       "confirm_reset", "calibrate", "app_qr"};
 
+const char* kV2ScreenNames[] = {"boot",     "welcome",    "app_qr",    "key",         "wifi_list",
+                                "wifi_ssid","wifi_pass",  "wallet",    "earn",        "olostep",
+                                "review",   "connect",    "done",      "home",        "update",
+                                "reset_hold","calibrate"};
+
+const char* kV2TabNames[] = {"status", "network", "miner", "settings"};
+
 uint32_t crc32(const uint8_t* p, size_t n) {
   uint32_t c = 0xFFFFFFFFu;
   for (size_t i = 0; i < n; i++) {
@@ -66,7 +78,7 @@ uint32_t crc32(const uint8_t* p, size_t n) {
 }
 
 void reply(const char* fmt, ...) {
-  char out[640], framed[704];
+  char out[768], framed[832];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(out, sizeof(out), fmt, ap);
@@ -83,6 +95,14 @@ const char* tModeName(fry::disp::Mode m) {
 
 const char* tScreenName(uint8_t id) { return id < sizeof(kScreenNames) / sizeof(kScreenNames[0]) ? kScreenNames[id] : "?"; }
 
+const char* tV2ScreenName(uint8_t id) {
+  return id < sizeof(kV2ScreenNames) / sizeof(kV2ScreenNames[0]) ? kV2ScreenNames[id] : "?";
+}
+
+const char* tV2TabName(uint8_t id) {
+  return id < sizeof(kV2TabNames) / sizeof(kV2TabNames[0]) ? kV2TabNames[id] : "?";
+}
+
 void replyState(const char* cmd) {
   TouchUI* ui = fry_uitest_hooks::touchUi();
   if (!ui) {
@@ -90,16 +110,40 @@ void replyState(const char* cmd) {
     return;
   }
   const uint8_t sc = ui->screenId();
+  const fry::ui::TouchUIv2* v2 = ui->v2();
   const char* focus = sc == fry::ui::S_Keyboard ? "wifi_password" : (sc == fry::ui::S_MinerKey ? "miner_key" : "none");
+  if (v2) {
+    switch (v2->v2Screen()) {
+      case fry::ui::V2Screen::Key: focus = v2->keyEditMode() ? "miner_key" : "key_choice"; break;
+      case fry::ui::V2Screen::WifiSsid: focus = "wifi_ssid"; break;
+      case fry::ui::V2Screen::WifiPass: focus = "wifi_password"; break;
+      case fry::ui::V2Screen::Wallet: focus = "wallet"; break;
+      default: break;
+    }
+  }
   const char* modal = sc == fry::ui::S_ConfirmReset ? (ui->resetArmed() ? "confirm_armed" : "confirm") : "none";
+  if (v2 && v2->consentModalOpen()) modal = "olostep_consent";
   const uint32_t inCrc = crc32((const uint8_t*)ui->inputBytesForCrcOnly(), ui->inputLen());
-  uint32_t st[6] = {sc, ui->keyboardLayer(), ui->keyboardShowing(), ui->inputLen(), ui->resetArmed(), (uint32_t)ui->scanCount()};
-  reply("{\"cmd\":\"%s\",\"ok\":true,\"screen\":%u,\"name\":\"%s\",\"focus\":\"%s\",\"input_len\":%u,\"input_crc\":\"%08x\","
-        "\"layer\":%u,\"show\":%u,\"modal\":\"%s\",\"scan_count\":%d,\"scanning\":%u,\"cw\":%d,\"ch\":%d,\"cal_step\":%u,\"rot\":%u,\"bright\":%u,\"has_key\":%s,\"has_wifi\":%s,\"redraws\":%u,\"state_crc\":\"%08x\",\"heap\":%u}",
-        cmd, (unsigned)sc, tScreenName(sc), focus, (unsigned)ui->inputLen(), (unsigned)inCrc, (unsigned)ui->keyboardLayer(),
+  const uint8_t v2Sc = v2 ? (uint8_t)v2->v2Screen() : 255u;
+  const uint8_t v2Tab = v2 ? (uint8_t)v2->homeTab() : 0u;
+  const uint8_t holdPct = v2 ? v2->holdResetState().progressPct : 0u;
+  uint32_t st[8] = {sc, ui->keyboardLayer(), ui->keyboardShowing(), ui->inputLen(), ui->resetArmed(),
+                    (uint32_t)ui->scanCount(), v2Sc, v2Tab};
+  reply("{\"cmd\":\"%s\",\"ok\":true,\"ui_ver\":%u,\"screen\":%u,\"name\":\"%s\",\"v2_screen\":%u,\"v2_name\":\"%s\","
+        "\"tab\":%u,\"tab_name\":\"%s\",\"saver\":%s,\"consent\":%s,\"hold_pct\":%u,\"dvpn\":%s,\"olostep\":%s,"
+        "\"focus\":\"%s\",\"input_len\":%u,\"input_crc\":\"%08x\","
+        "\"layer\":%u,\"show\":%u,\"modal\":\"%s\",\"scan_count\":%d,\"scanning\":%u,\"cw\":%d,\"ch\":%d,\"cal_step\":%u,"
+        "\"rot\":%u,\"bright\":%u,\"has_key\":%s,\"has_wifi\":%s,\"redraws\":%u,\"avg_tick_us\":%u,\"max_tick_us\":%u,"
+        "\"state_crc\":\"%08x\",\"heap\":%u}",
+        cmd, v2 ? 2u : 1u, (unsigned)sc, tScreenName(sc), (unsigned)v2Sc, v2 ? tV2ScreenName(v2Sc) : "none",
+        (unsigned)v2Tab, v2 ? tV2TabName(v2Tab) : "none", (v2 && v2->saverActive()) ? "true" : "false",
+        (v2 && v2->consentModalOpen()) ? "true" : "false", (unsigned)holdPct,
+        (v2 && v2->dvpnEnabled()) ? "true" : "false", (v2 && v2->olostepEnabled()) ? "true" : "false",
+        focus, (unsigned)ui->inputLen(), (unsigned)inCrc, (unsigned)ui->keyboardLayer(),
         (unsigned)ui->keyboardShowing(), modal, ui->scanCount(), (unsigned)ui->scanInProgress(), ui->canvasW(), ui->canvasH(), (unsigned)ui->calibrateStep(),
         (unsigned)ui->rotationState(), (unsigned)ui->brightnessState(), ui->hasMinerKeyStored() ? "true" : "false",
         ui->hasWifiStored() ? "true" : "false", (unsigned)ui->redrawCount(),
+        (unsigned)fry_uitest_hooks::avgTickUs(), (unsigned)fry_uitest_hooks::maxTickUs(),
         (unsigned)crc32((const uint8_t*)st, sizeof(st)), (unsigned)ESP.getFreeHeap());
 }
 
@@ -295,17 +339,53 @@ void handle(char* line) {
       s_started = millis();
       s_deadline = s_started + (uint32_t)a;
       s_edges0 = fry_dispdev::lgfxTestEdges();
+      s_soakHeap0 = ESP.getFreeHeap();
+      fry_uitest_hooks::resetTickStats();
     } else reply("{\"cmd\":\"SOAK\",\"ok\":false,\"err\":\"args_or_busy\"}");
   } else if (!strcmp(cmd, "GOTO")) {
-    // Screen state only (no config write, no Wi-Fi, no NVS): dashboard | settings | calibrate | factory_reset
+    // Screen state only (no config write, no Wi-Fi, no NVS): legacy aliases + all V2 screens
     const char* w = strtok_r(nullptr, " ", &save);
     TouchUI* ui = fry_uitest_hooks::touchUi();
-    uint8_t id = 255;
-    if (w && !strcmp(w, "dashboard")) id = fry::ui::S_Dashboard;
-    else if (w && !strcmp(w, "settings")) id = fry::ui::S_Settings;
-    else if (w && !strcmp(w, "calibrate")) id = fry::ui::S_Calibrate;
-    else if (w && !strcmp(w, "factory_reset")) id = fry::ui::S_ConfirmReset;
-    if (!ui || id == 255 || !ui->gotoForTest(id, millis())) reply("{\"cmd\":\"GOTO\",\"ok\":false,\"err\":\"args\"}");
+    bool ok = false;
+    if (ui && w) {
+      fry::ui::TouchUIv2* v2 = ui->v2();
+      if (v2) {
+        using fry::ui::HomeTab;
+        using fry::ui::V2Screen;
+        const uint32_t now = millis();
+        if (!strcmp(w, "dashboard") || !strcmp(w, "home_status")) ok = v2->gotoV2ForTest(V2Screen::Home, HomeTab::Status, false, now);
+        else if (!strcmp(w, "home_network")) ok = v2->gotoV2ForTest(V2Screen::Home, HomeTab::Network, false, now);
+        else if (!strcmp(w, "home_miner")) ok = v2->gotoV2ForTest(V2Screen::Home, HomeTab::Miner, false, now);
+        else if (!strcmp(w, "settings") || !strcmp(w, "home_settings")) ok = v2->gotoV2ForTest(V2Screen::Home, HomeTab::Settings, false, now);
+        else if (!strcmp(w, "calibrate")) ok = v2->gotoV2ForTest(V2Screen::Calibrate, HomeTab::Status, false, now);
+        else if (!strcmp(w, "factory_reset") || !strcmp(w, "reset_hold")) ok = v2->gotoV2ForTest(V2Screen::ResetHold, HomeTab::Settings, false, now);
+        else if (!strcmp(w, "welcome")) ok = v2->gotoV2ForTest(V2Screen::Welcome, HomeTab::Status, false, now);
+        else if (!strcmp(w, "app_qr")) ok = v2->gotoV2ForTest(V2Screen::AppQr, HomeTab::Status, false, now);
+        else if (!strcmp(w, "key")) ok = v2->gotoV2ForTest(V2Screen::Key, HomeTab::Status, false, now);
+        else if (!strcmp(w, "key_kb")) ok = v2->gotoV2ForTest(V2Screen::Key, HomeTab::Status, true, now);
+        else if (!strcmp(w, "wifi_list")) ok = v2->gotoV2ForTest(V2Screen::WifiList, HomeTab::Status, false, now);
+        else if (!strcmp(w, "wifi_ssid")) ok = v2->gotoV2ForTest(V2Screen::WifiSsid, HomeTab::Status, false, now);
+        else if (!strcmp(w, "wifi_pass")) ok = v2->gotoV2ForTest(V2Screen::WifiPass, HomeTab::Status, false, now);
+        else if (!strcmp(w, "wallet")) ok = v2->gotoV2ForTest(V2Screen::Wallet, HomeTab::Status, false, now);
+        else if (!strcmp(w, "earn")) ok = v2->gotoV2ForTest(V2Screen::Earn, HomeTab::Status, false, now);
+        else if (!strcmp(w, "olostep")) ok = v2->gotoV2ForTest(V2Screen::OlostepConsent, HomeTab::Miner, false, now);
+        else if (!strcmp(w, "review")) ok = v2->gotoV2ForTest(V2Screen::Review, HomeTab::Status, false, now);
+        else if (!strcmp(w, "connect")) ok = v2->gotoV2ForTest(V2Screen::Connect, HomeTab::Status, false, now);
+        else if (!strcmp(w, "done")) ok = v2->gotoV2ForTest(V2Screen::Done, HomeTab::Status, false, now);
+        else if (!strcmp(w, "saver")) {
+          ok = v2->gotoV2ForTest(V2Screen::Home, HomeTab::Status, false, now);
+          if (ok) v2->triggerSaverNow();
+        }
+      } else {
+        uint8_t id = 255;
+        if (!strcmp(w, "dashboard")) id = fry::ui::S_Dashboard;
+        else if (!strcmp(w, "settings")) id = fry::ui::S_Settings;
+        else if (!strcmp(w, "calibrate")) id = fry::ui::S_Calibrate;
+        else if (!strcmp(w, "factory_reset")) id = fry::ui::S_ConfirmReset;
+        if (id != 255) ok = ui->gotoForTest(id, millis());
+      }
+    }
+    if (!ok) reply("{\"cmd\":\"GOTO\",\"ok\":false,\"err\":\"args\"}");
     else replyState("GOTO");
   } else if (!strcmp(cmd, "RESET_UI")) {
     TouchUI* ui = fry_uitest_hooks::touchUi();
@@ -344,8 +424,12 @@ void service() {
     if ((int32_t)(now - s_deadline) >= 0) {
       s_pending = P_NONE;
       const uint32_t n = fry_dispdev::lgfxTestEdges() - s_edges0;
-      reply("{\"cmd\":\"SOAK\",\"ok\":true,\"ms\":%u,\"touches\":%u,\"phantoms\":%u,\"heap\":%u}", (unsigned)(now - s_started), (unsigned)n,
-            (unsigned)n, (unsigned)ESP.getFreeHeap());
+      const uint32_t heapNow = ESP.getFreeHeap();
+      const int32_t heapDelta = (int32_t)heapNow - (int32_t)s_soakHeap0;
+      reply("{\"cmd\":\"SOAK\",\"ok\":true,\"ms\":%u,\"touches\":%u,\"phantoms\":%u,\"ticks\":%u,\"avg_tick_us\":%u,\"max_tick_us\":%u,\"heap_start\":%u,\"heap\":%u,\"heap_delta\":%d}",
+            (unsigned)(now - s_started), (unsigned)n, (unsigned)n,
+            (unsigned)fry_uitest_hooks::tickCount(), (unsigned)fry_uitest_hooks::avgTickUs(),
+            (unsigned)fry_uitest_hooks::maxTickUs(), (unsigned)s_soakHeap0, (unsigned)heapNow, (int)heapDelta);
     }
   }
 }

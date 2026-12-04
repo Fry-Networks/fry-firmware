@@ -110,6 +110,37 @@ inline Rect v2UseDiffKeyRect(int W, int H) {
   return r;
 }
 
+inline bool v2CanvasIsSmooth(const disp::Canvas* c) {
+#if defined(FRY_HAS_SMOOTH_UI)
+  return c && c->hasSmooth();
+#else
+  (void)c;
+  return false;
+#endif
+}
+
+inline Rect v2WelcomeScreenRect(int W, int H, bool smooth = true) {
+  if (!smooth) return gridBtn(kChoiceScreen, 1, 3, W, H);
+  // Header bar (0..25) + "Set up miner" heading (33..53) + 9px gap -> cards start at y=62.
+  // On 320x240: Card 1 = (10, 62, 300, 66) center (160, 95); Card 2 = (10, 140, 300, 66) center (160, 173).
+  const int16_t top = 62;
+  const int16_t gap = 12;
+  const int16_t avail = (int16_t)(H - top - 34);
+  int16_t bh = (int16_t)((avail - gap) / 2);
+  if (bh > 72) bh = 72;
+  if (bh < 36) bh = 36;
+  Rect r = {10, top, (int16_t)(W - 20), bh};
+  return r;
+}
+
+inline Rect v2WelcomeAppRect(int W, int H, bool smooth = true) {
+  if (!smooth) return gridBtn(kChoiceApp, 1, 3, W, H);
+  const Rect first = v2WelcomeScreenRect(W, H, true);
+  const int16_t gap = 12;
+  Rect r = {first.x, (int16_t)(first.y + first.h + gap), first.w, first.h};
+  return r;
+}
+
 inline Rect v2AppQrUseScreenRect(int W, int H) {
   Rect r = {98, (int16_t)(H - 34), (int16_t)(W - 104), 28};
   return r;
@@ -188,18 +219,44 @@ class TouchUIv2 {
   const HoldResetState& holdResetState() const { return holdReset_; }
   void clearNetworkPreserveKey(uint32_t nowMs);
 
+#if defined(FRY_UI_TEST_CMD)
+  uint32_t redrawCount() const { return redraws_; }
+  uint8_t inputLen() const { return textLen_; }
+  const char* inputBytesForCrcOnly() const { return text_; }
+  uint8_t keyboardLayer() const { return layer_; }
+  bool keyboardShowing() const { return show_; }
+  int scanCount() const { return nSsid_; }
+  bool scanInProgress() const { return scanning_; }
+  bool hasMinerKeyStored() const { return snap_.hasMinerKey; }
+  bool hasWifiStored() const { return snap_.hasWifi; }
+  uint8_t calibrateStep() const { return calStep_; }
+  bool keyEditMode() const { return keyEditMode_; }
+  bool gotoV2ForTest(V2Screen s, HomeTab tab, bool editKey, uint32_t nowMs);
+  void resetForTest(uint32_t nowMs);
+#endif
+
  private:
+  static constexpr uint8_t kDirtyNone = 0;
+  static constexpr uint8_t kDirtyCore = 1u << 0;
+  static constexpr uint8_t kDirtyInput = 1u << 1;
+  static constexpr uint8_t kDirtyHoldBar = 1u << 2;
+  static constexpr uint8_t kDirtyAll = 0xFFu;
+
+  void markDirty(uint8_t mask) { dirtyMask_ |= mask; }
   void go(V2Screen s, uint32_t now);
   void onTap(int16_t x, int16_t y, uint32_t now);
   void tapKeyboard(int16_t x, int16_t y, uint32_t now);
   void typeChar(char ch);
   void poll(uint32_t now);
   void render();
+  void renderPartial(uint8_t mask);
   void renderKeyboard(const char* title, bool mask);
+  void renderKeyboardField(const char* title, bool mask);
   void renderHome();
   void renderConnect();
   void renderConsent();
   void renderHoldReset();
+  void renderHoldBarOnly();
   void syncBle0AFromStatus();
   bool isEntryValid() const;
 
@@ -212,11 +269,15 @@ class TouchUIv2 {
   V2Screen screen_ = V2Screen::Welcome;
   V2Screen prevScreen_ = V2Screen::Home;
   HomeTab tab_ = HomeTab::Status;
-  bool dirty_ = true;
+  uint8_t dirtyMask_ = kDirtyAll;
+  bool renderedOnce_ = false;
   bool started_ = false;
   bool prevPressed_ = false;
   uint8_t relCount_ = 0;
   TouchPoint last_ = {0, 0, false};
+#if defined(FRY_UI_TEST_CMD)
+  uint32_t redraws_ = 0;
+#endif
 
   uint32_t lastPollMs_ = 0;
   uint32_t lastFrameMs_ = 0;
@@ -272,6 +333,8 @@ class TouchUIv2 {
   uint8_t calStep_ = 0;
   int16_t cal_[8];
 };
+
+static_assert(sizeof(TouchUIv2) <= 2048, "TouchUIv2 must stay <= 2048 bytes");
 
 }  // namespace ui
 }  // namespace fry
