@@ -1,6 +1,6 @@
 {
   "name": "Fry Firmware",
-  "version": "0.4.33",
+  "version": "0.4.34",
   "new_install_prompt_erase": true,
   "new_install_improv_wait_time": 20,
   "builds": [
@@ -25,7 +25,7 @@
         {
           "path": "fw/firmware-esp32.bin",
           "offset": 65536,
-          "sha256": "974d6157ca2519593a4e8d62ba9bf7cf5bc893d92c5f02cdac3ac59a8ba9cb02"
+          "sha256": "76408901d5327dcd763a1a2dfbd0ad8cea2ce9ea46ebde95c015b0342d7d94aa"
         }
       ]
     },
@@ -50,7 +50,7 @@
         {
           "path": "fw/firmware-esp32c3.bin",
           "offset": 65536,
-          "sha256": "cd5c07051f57efb7e3e05ddcd587b400d751cd22a7274c5f68a6cdf996211a0c"
+          "sha256": "eb921be10164ae77d81e00fea67eb1148ce506942952732445fc6bcaddb2bd29"
         }
       ]
     },
@@ -75,7 +75,7 @@
         {
           "path": "fw/firmware-esp32s3.bin",
           "offset": 65536,
-          "sha256": "85ff9c2ce2086ad39a131b887b4c1a124b015ba308531c2786ac43e892f4f47e"
+          "sha256": "1998a6ab4abc8b8f0417eb788b3f412daa87afb0fed8ab46592f0159d110338a"
         }
       ]
     },
@@ -95,7 +95,7 @@
         {
           "path": "boards/fry-rp2040.uf2",
           "offset": 0,
-          "sha256": "0ddfc5df43273cf2cf7cdede97054f19faf5722847c8a027399ba37c51690673"
+          "sha256": "15a6e3139abe1c4d50f832a2eddd92d55f11c8cf53458ef6f2e5498f156f539c"
         }
       ]
     },
@@ -105,7 +105,7 @@
         {
           "path": "boards/fry-rp2350.uf2",
           "offset": 0,
-          "sha256": "e0042ba0134d5c481f3ff1629bbacfe9e93ce359cdced4116317832b2ca18936"
+          "sha256": "d34282dfe4bdf510cdd61b5a78b0dcbb52cdcb5ab2f33a7239a3db369bf0c9ec"
         }
       ]
     },
@@ -115,7 +115,7 @@
         {
           "path": "boards/fry-bk7231n-app.0x011000.rbl",
           "offset": 69632,
-          "sha256": "96421c72b45b2b6f5157aef1b8b4f2ecd5743b21be87ed8570af5691ec292197"
+          "sha256": "39fce1dec2be7453b4be13216ebf64aba4ac008d5c469de240b22c3799773822"
         }
       ]
     }
