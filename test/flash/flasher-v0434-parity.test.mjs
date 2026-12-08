@@ -1,7 +1,7 @@
 // node --test test/flash/flasher-v0434-parity.test.mjs
 //
 // End-to-end release parity checks for v0.4.34:
-//  - platformio.ini and platformio.boards.ini define FRY_FIRMWARE_VERSION="0.4.34"
+//  - platformio.ini and platformio.boards.ini define FRY_FIRMWARE_VERSION="0.4.35" (source moved on; assets still 0.4.34)
 //  - all 3 web-flasher manifests (manifest.json, manifest-fry.json, fw/manifest.json) declare 0.4.34
 //  - all 19 unique part/factory binaries referenced across the 3 manifests exist, are non-empty,
 //    and match their recorded SHA256 hashes on disk
@@ -43,11 +43,16 @@ const LEGACY_V0433 = {
 const defineRe = /-DFRY_FIRMWARE_VERSION='"([^"]*)"'/g;
 const versionsIn = (file) => [...read(path.join(root, file)).matchAll(defineRe)].map((m) => m[1]);
 
-test("platformio.ini and platformio.boards.ini both define FRY_FIRMWARE_VERSION 0.4.34", () => {
+// The firmware source moved on to 0.4.35 (release: bump firmware version to 0.4.35) while the served flasher assets stay at the
+// published 0.4.34 until the flasher-move PR regenerates docs/flash (docs/RELEASE-RUNBOOK.md section 5). The two pins are
+// therefore separate constants; each is still an exact match, nothing is loosened.
+const INI_VERSION = "0.4.35";
+
+test("platformio.ini and platformio.boards.ini both define FRY_FIRMWARE_VERSION 0.4.35", () => {
   for (const ini of ["platformio.ini", "platformio.boards.ini"]) {
     const found = versionsIn(ini);
     assert.ok(found.length > 0, `${ini} has no FRY_FIRMWARE_VERSION define`);
-    assert.ok(found.every((v) => v === VERSION), `${ini} versions: ${found.join(",")}`);
+    assert.ok(found.every((v) => v === INI_VERSION), `${ini} versions: ${found.join(",")}`);
   }
 });
 
