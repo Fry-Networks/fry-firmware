@@ -1385,8 +1385,8 @@ def selftest(fw_root=None):
             ("a second boot of the new image whose banner is noisy (boot loop)", base8 + NOISE + tail35 + "\n" + rr8 + "\n", "exactly once"),
             ("two boots of the new image, both with noisy banners (boot loop)", noisy(base8, "0.4.35") + NOISE + tail35 + "\n" + rr8 + "\n", "exactly once"),
             ("a noisy banner with another board's mac", mutate_last(noisy(base8, "0.4.35"), "mac=02:00:00:00:00:01", "mac=02:00:00:00:00:02"), "identical on every boot"),
-            ("a reset_reason line hidden in a boot (a second boot whose banner is unreadable)", mutate_last(base8, "[boot] ready", rr8 + "\n[boot] ready"), "reset_reason"),
-            ("a reset_reason line BEFORE the first banner (a boot whose banner is unreadable, at the start of the capture)", rr8 + "\n" + base8, "reset_reason")):
+            ("a reset_reason line hidden in a boot (a second boot whose banner is unreadable)", mutate_last(base8, "[boot] ready", rr8 + "\n[boot] ready"), "has a boot banner of its own"),
+            ("a reset_reason line BEFORE the first banner (a boot whose banner is unreadable, at the start of the capture)", rr8 + "\n" + base8, "has a boot banner of its own")):
         r = verdict(text, "esp8266", bench_topology="wg1")
         report("control (noisy banner): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
     bw = BootWatch()
@@ -1482,14 +1482,20 @@ def selftest(fw_root=None):
     base_c = golden("esp32", health=0, pre=8)  # health up=30..240, the confirmation, then the lines below
     for name, ups, expect in (
             ("5 health lines, 30 s apart (span 120 s)", (270, 300, 330, 360, 390), None),
-            ("4 health lines, 30 s apart (span 90 s)", (270, 300, 330, 360), W_ROW),
-            ("5 health lines, 20 s apart (span 80 s)", (270, 290, 310, 330, 350), W_ROW),
-            ("5 health lines, the last two with the SAME uptime (the uptime does not rise)", (270, 300, 330, 360, 360), W_ROW),
-            ("6 health lines, the uptime falls back to 100 in the middle (a reboot nobody saw)", (270, 300, 330, 100, 130, 160), U_ROW),
-            ("6 health lines that continue BELOW the last health line before the confirmation (up=240)", (100, 130, 160, 190, 220, 250), U_ROW)):
+            ("4 health lines, 30 s apart (span 90 s)", (270, 300, 330, 360), (W_ROW,)),
+            ("5 health lines, 20 s apart (span 80 s)", (270, 290, 310, 330, 350), (W_ROW,)),
+            ("5 health lines, the last two with the SAME uptime (span 90 s, the uptime does not rise)", (270, 300, 330, 360, 360), (W_ROW,)),
+            ("6 health lines spanning 120 s, the last two with the SAME uptime (only the rise is wrong; both the window row and the whole-boot uptime row say so)", (270, 300, 330, 360, 390, 390), (W_ROW, U_ROW)),
+            ("5 health lines spanning 140 s whose uptime steps back once (count and span are fine, the rise is not)", (270, 330, 400, 380, 410), (W_ROW, U_ROW)),
+            ("6 health lines, the uptime falls back to 100 in the middle (a reboot nobody saw)", (270, 300, 330, 100, 130, 160), (U_ROW,)),
+            ("6 health lines that continue BELOW the last health line before the confirmation (up=240)", (100, 130, 160, 190, 220, 250), (U_ROW,))):
         r = verdict(base_c + health_text("esp32", ups), "esp32")
-        report("post-confirm window: %s -> %s" % (name, "PASS" if expect is None else "FAIL on its row"), (not r.failed) if expect is None else has_failed(r, expect),
-               str([x[0][:40] for x in r.failed]))
+        report("post-confirm window: %s -> %s" % (name, "PASS" if expect is None else "FAIL on " + " and ".join(repr(x[:24]) for x in expect)),
+               (not r.failed) if expect is None else all(has_failed(r, x) for x in expect), str([x[0][:40] for x in r.failed]))
+    # the window is anchored on the FIRST confirmation line: a boot signal between it and a second confirmation line is inside the window
+    r = verdict(golden("esp32", health=0, pre=8) + "[boot] ready\n" + conf_ln + health_text("esp32", (270, 300, 330, 360, 390, 420)), "esp32")
+    report("a second confirmation line after a boot signal does not move the window: the nothing-after-the-confirmation row still FAILS (anchored on the first confirmation)", has_failed(r, N_ROW),
+           str([x[0][:30] for x in r.failed]))
     r = verdict(mutate(golden("esp32", health=8, pre=8), conf_ln, conf_ln * 2))
     report("a repeated confirmation line inside a healthy window is no failure (control)", not r.failed, str([x[0][:40] for x in r.failed]))
     r = verdict(golden("esp32", health=0, pre=8))
@@ -1589,15 +1595,18 @@ def selftest(fw_root=None):
         ("Y12 Xtensa cause only", "LoadProhibited", F_ROW),
         ("Y13 ESP8266 exception dump", "epc1=0x4000e1b3 epc2=0x00000000 epc3=0x00000000 excvaddr=0x00000010 depc=0x00000000", F_ROW),
         ("Y14 ESP8266 stack dump", ">>>stack>>>", F_ROW),
-        ("Y15 ESP8266 soft WDT", "Soft WDT reset", F_ROW))
+        ("Y15 ESP8266 soft WDT", "Soft WDT reset", F_ROW),
+        ("Y16 Guru Meditation Error with no other crash word", "Guru Meditation Error: Core  0 register dump follows", F_ROW),
+        ("Y17 ESP8266 wdt reset with no other crash word", "wdt reset", F_ROW))
     for prof in ("esp32", "esp32c3", "esp8266"):
         bad_f = []
         for name, line, row in fault_lines:
             r = verdict(mutate(golden(prof, health=8, pre=8), conf_ln, conf_ln + line + "\n"), prof)
-            if not has_failed(r, row):
+            # the fault row names it AND, because it sits after the confirmation, so does the nothing-after-the-confirmation row
+            if not has_failed(r, row) or not has_failed(r, N_ROW):
                 bad_f.append((name, [x[0][:24] for x in r.failed]))
-        report("fault list (%s): %d crash / reset texts inserted after the confirmation each FAIL their row (task_wdt, brownout, stack, heap, assert, abort, Guru Meditation split by FF, ROM rst cause)" % (prof, len(fault_lines)),
-               not bad_f, str(bad_f[:4]))
+        report("fault list (%s): %d crash / reset texts inserted after the confirmation each FAIL their row AND the nothing-after-the-confirmation row (task_wdt, brownout, stack, heap, assert, abort, Guru Meditation split by FF, ROM rst cause)"
+               % (prof, len(fault_lines)), not bad_f, str(bad_f[:4]))
     near = ("ota: image 0.4.35 is pending verification - valid once hardwareapi answered and it ran 660s, rolled back after 1200s of Wi-Fi without an answer", "wifi connected ip=192.0.2.10 rssi=-55 tx=78",
             "[health] up=30s heap=150000 blk=90000 rssi=-55 vpn=up relayed=100 temp=na", "socks5: relay listening 10.77.1.1:1080 peers=server:10.77.0.1/32 slots=4 h5=1 h7=1 hc=0 fg=500", "ota: downloading 100/1500 KB")
     report("fault list: ordinary firmware lines (pending verification, wifi, health, relay, download) match nothing", not any(FAULT.search(x) or boot_signals(x) for x in near), str([x for x in near if FAULT.search(x) or boot_signals(x)]))
@@ -1613,7 +1622,11 @@ def selftest(fw_root=None):
                 ("P03: the PLANNED reset, then 14 lines of boot text (control: no false alarm)", mutate(g32, swr, swr + pad), False),
                 ("the new boot has NO `rst:` line at all (no reset evidence)", mutate(g32, swr, ""), True),
                 ("two reset lines in front of the new banner (a reset the capture did not show a banner for)", mutate(g32, swr, "rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\n" + swr), True),
-                ("a reset line AFTER the last banner (a reboot that never printed a banner)", g32 + esp32_wdt, True)):
+                ("a reset line AFTER the last banner (a reboot that never printed a banner)", g32 + esp32_wdt, True),
+                ("two PLANNED resets in front of the new banner (a second restart: only one per boot is planned)", mutate(g32, swr, swr + swr), True),
+                ("the planned reset FIRST, then a watchdog reset, both in front of the new banner (the second one must not hide behind the first)", mutate(g32, swr, swr + esp32_wdt), True),
+                ("a software restart in a boot that never applied an image (`ota: applied` removed: the restart is not the planned one)",
+                 "".join(ln_ for ln_ in g32.splitlines(True) if not OTA_APPLIED.search(ln_)), True)):
             r = verdict(text, prof)
             report("reset row (%s): %s -> %s" % (prof, name, "FAIL" if want_fail else "PASS"), has_failed(r, R_ROW) if want_fail else not r.failed, str([x[0][:30] for x in r.failed]))
 
@@ -1731,8 +1744,8 @@ def selftest(fw_root=None):
     code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: image 0.4.35 marked valid after 120s (hardwareapi answered, last http=200; x)\r\n"] + hl(2), url)
     report("`ota: image <v> marked valid after ...` counts as the confirmation", early and st_["confirmed"], (st_, early))
     code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(1) + [bnr("0.4.35")] + hl(3), url)
-    report("a reset after the confirmation (a new banner) restarts the confirmation and the health count: no stop",
-           not early and not st_["confirmed"] and st_["boots"] == 3, (st_, early))
+    report("a reset after the confirmation (a new banner) restarts the confirmation and the health count: no stop, and the health lines after the confirmation start again at 0",
+           not early and not st_["confirmed"] and st_["boots"] == 3 and st_["post_health"] == 0, (st_, early))
     # the live capture: a noisy banner + reset_reason after the confirmation is a reset (restarts the confirmation and the health count); a noisy tail alone is not
     noisy_b = NOISE.encode() + b" v0.4.35 chip=ESP32 mac=02:00:00:00:00:01 minerkey=" + KEYMASK.encode() + b"\r\n"
     rr_b = b"[boot] reset_reason=4\r\n"
@@ -1763,7 +1776,10 @@ def selftest(fw_root=None):
     report("window_warning: a capture that ended 3 lines after the confirmation says the gate needs >= %d spanning >= %d s and that analyze will FAIL" % (POST_CONFIRM_MIN_HEALTH, POST_CONFIRM_MIN_SPAN_S),
            wa is not None and "3 [health] line(s) after the confirmation" in wa and (">= %d" % POST_CONFIRM_MIN_HEALTH) in wa and "analyze will FAIL" in wa and "--stop-after-health 8" in wa, wa)
     code_, st_, early = stop_case(base + applied + [bnr("0.4.35")] + hl(3), url, stop_n=8)
-    report("window_warning: an unconfirmed capture gets the pending warning, not the window one", window_warning(st_) is None and pending_warning(st_) is not None, (window_warning(st_), st_))
+    report("window_warning: an unconfirmed capture gets the pending warning, not the window one, and its 3 health lines are NOT health after a confirmation (post_health 0)",
+           window_warning(st_) is None and pending_warning(st_) is not None and st_["health"] == 3 and st_["post_health"] == 0, (window_warning(st_), st_))
+    report("capture_main prints the pending warning or else the window warning (the wiring of main_capture, pinned like the --seconds default)",
+           ("warn = pending_warning(st) " + "or window_warning(st)") in src_self_text())
     report("capture's --seconds default covers the settle window (1500)", ('"--seconds", type=int, default=' + "1500") in src_self_text())
     for badurl in ("javascript:alert(1)", "http://h/\x07", "ftp://x/y", "http://a b/", "x" * 300, "http://host/é",
                    url + "\n", url + "\r\n", url + "\x00", "\t" + url):  # `$` of the URL regex matches before a trailing newline: only the control-byte check refuses these
