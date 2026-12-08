@@ -230,7 +230,9 @@ def main():
                   "docs/BENCH-OTA.md" in step3 and "lan_ota_server.md" not in runbook and os.path.isfile(os.path.join(ROOT, "docs", "BENCH-OTA.md")))
             canary = runbook[runbook.find("4. **Canary.**"):publish]
             check("step 4 states the ESP8266 canary journey (the only one that exists for a one-slot chip)",
-                  "esp8266_test" in canary and "--profile esp8266 --mode ota --from <older> --to X.Y.Z" in canary, canary[-400:])
+                  "flash an older `esp8266_test` build" in canary and "--profile esp8266 --mode ota --from <older> --to X.Y.Z" in canary, canary[-400:])
+            check("step 4 says the canary analysis runs WITHOUT --lab-baseline (the esp8266_test baseline prints no `[serial] ready`), step 3 asks for it",
+                  re.search(r"--to X\.Y\.Z`\s+to PASS, without `--lab-baseline`", canary) is not None and "--lab-baseline" in step3, canary[-500:])
             check("step 5 records latest_tag BEFORE the publish command and names the 0.3.x exposure",
                   re.search(r"First capture `latest_tag`.*?0\.3\.x ESP8266\s+board.*?`gh release edit fw-vX\.Y\.Z --repo \$REPO --draft=false --latest`", runbook, re.S) is not None)
             check("every 'step N' reference in the runbook points at the renumbered publish step (5), none at the old 4",
