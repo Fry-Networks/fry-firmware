@@ -701,7 +701,7 @@ def selftest(fw_root=None):
 
     def report(name, ok, detail=""):
         nonlocal bad
-        print("%s selftest: %s%s" % ("PASS" if ok else "FAIL", name, "" if ok else " - " + detail))
+        print("%s selftest: %s%s" % ("PASS" if ok else "FAIL", name, "" if ok else " - " + str(detail)))
         bad += 0 if ok else 1
 
     def verdict(text, profile="esp32", mode="ota", **kw):
