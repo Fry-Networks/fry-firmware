@@ -24,6 +24,14 @@ It then checks the ESP Web Tools manifest the page actually flashes from
      the web manifest lists parts instead of a merged factory image: NVS sits in a gap that a
      merged image pads with 0xFF, and flashing over it would wipe the miner key.
 
+Held files (docs/flash/fw/hold/) are the release a chip is held back at. Both manifests are
+checked for the one mistake that turns a hold into a loop:
+  8. a firmware image (a file named firmware*) that is NOT under fw/hold/ must not carry the bytes
+     of a firmware image under fw/hold/. (The bootloader, partition table and boot_app0 are
+     legitimately identical from one release to the next, so they are not compared.) (Lifting the ESP8266 hold means pointing its parts at the released image; if the manifest is
+     updated but the held file is still sitting under the release name, the flasher would write
+     the old firmware and the dialog would offer the update again, forever.)
+
 Usage:
     py -3 tools/check_flasher_assets.py --expect-version 0.3.0
     py -3 tools/check_flasher_assets.py --expect-version "$GITHUB_REF_NAME"   # accepts a v-prefix
@@ -44,6 +52,9 @@ FLASH_DIR = os.path.join(HERE, "docs", "flash")
 MANIFEST = os.path.join(FLASH_DIR, "fw", "manifest.json")
 EWT_MANIFEST = os.path.join(FLASH_DIR, "manifest.json")
 IMPROV_GLUE = os.path.join(HERE, "src", "core", "improv_serial_glue.cpp")
+HOLD_DIR = os.path.join(FLASH_DIR, "fw", "hold")
+HOLD_PREFIX = "fw/hold/"
+_held = None
 
 
 def sha256_of(path):
@@ -52,6 +63,30 @@ def sha256_of(path):
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def held_digests():
+    """sha256 -> path (relative to docs/flash) of every firmware image (firmware*) under docs/flash/fw/hold."""
+    global _held
+    if _held is None:
+        _held = {}
+        for root, _dirs, files in os.walk(HOLD_DIR):
+            for name in sorted(n for n in files if n.startswith("firmware")):
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, FLASH_DIR).replace(os.sep, "/")
+                _held.setdefault(sha256_of(full), rel)
+    return _held
+
+
+def held_bytes_failure(label, rel_path, digest):
+    """A message when the firmware image `rel_path` (relative to docs/flash) is outside fw/hold/ yet carries the bytes of a held one."""
+    held = held_digests().get(digest)
+    if (held and os.path.basename(rel_path).startswith("firmware")
+            and not rel_path.replace("\\", "/").startswith(HOLD_PREFIX)):
+        return ("%s: %s carries the bytes of the held file %s. A path outside fw/hold/ must hold the released image: "
+                "replace it with the published asset (RELEASE-RUNBOOK.md section 5, step 1), or point the manifest back at fw/hold/"
+                % (label, rel_path, held))
+    return None
 
 
 def improv_firmware_name():
@@ -112,6 +147,10 @@ def check_ewt_manifest(expected, failures):
             elif sha256_of(abspath) != want:
                 failures.append("%s: %s sha256 is %s, the web manifest claims %s"
                                 % (family, path, sha256_of(abspath), want))
+            else:
+                held_msg = held_bytes_failure(family, path, want)
+                if held_msg:
+                    failures.append(held_msg)
 
         table_part = [p for _, p, _ in resolved if os.path.basename(p).startswith("partitions-")]
         if not table_part:
@@ -183,6 +222,10 @@ def main():
             if got != want:
                 failures.append("%s %s: %s sha256 is %s, manifest claims %s"
                                 % (env, kind, url, got, want))
+            else:
+                held_msg = held_bytes_failure("%s %s" % (env, kind), url, got)
+                if held_msg:
+                    failures.append(held_msg)
 
     ewt_checked = check_ewt_manifest(expected, failures)
 
