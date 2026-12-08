@@ -12,9 +12,15 @@ tree that has been built before, and `verify` compares what is shipped with what
           `git worktree add --detach WORK REV` (WORK must not exist), no `.pio` in it, no build cache, no caller PLATFORMIO_* / FRY_* variables (only
           PLATFORMIO_CORE_DIR is kept), one `pio run -e ENV` per env, firmware.bin / bootloader.bin / partitions.bin copied to OUT/<env>/, a content
           check of the display policy literals, and OUT/PROVENANCE.txt (commit, tree, pio version, one sha256 + size line per file).
-  verify  --provenance FILE --bin DIR [--prefix P] [--envs a,b]
-          every file of the provenance exists at DIR/<P><env>/<name> (or DIR/<env>/<name>) with the recorded sha256 and size. Exit 1 on any difference.
+  verify  --provenance FILE --bin DIR [--prefix P] [--envs a,b] [--allow-patch]
+          every file of the provenance exists at DIR/<P><env>/<name> (or DIR/<env>/<name>) with the recorded sha256 and size. Exit 1 on any difference,
+          on an env the build asked for that the record does not hold, on an env named by --envs that it does not hold, and on a shipped
+          DIR/<P><env>/firmware.bin that the record does not cover. REFUSED (exit 2) when the record is not a v2 record (no `envs` / `status` lines), when its
+          status is not `checks PASS` (the build failed its own checks: its files prove nothing), or when it was built with --patch (a mutant, NOT a release
+          image) unless --allow-patch says so (then it prints that it is a patched build).
           Build twice (two --work / --out pairs) and `verify` the second OUT against the first PROVENANCE.txt to show the build is reproducible.
+          The images carry NO API token (the caller's FRY_* variables are dropped by design) and are never release assets: the release gate benches the
+          bytes of the CI draft; this tool proves the source-to-bytes link of a token-less build.
   stamps  --repo DIR --env ENV IMAGE
           the content check alone: a display image must contain every string literal of lib/fry_ui/display_boot_policy.cpp (a stale object of an older
           version lacks the newer ones). It is a second layer, not a substitute for the fresh worktree: an object that differs only in logic passes it.
@@ -35,6 +41,7 @@ DISPLAY_ENVS = ("esp32", "esp32_wroom32_lab", "esp32s3", "esp32-cyd-touch_hwtest
 STAMP_SOURCE = "lib/fry_ui/display_boot_policy.cpp"
 KEEP_PIO = ("PLATFORMIO_CORE_DIR",)  # everything else PLATFORMIO_* (build cache, build flags, src filters, build dir) can change or reuse objects
 FILES = ("firmware.bin", "bootloader.bin", "partitions.bin")
+PROV_HEADER = "fry clean-build provenance v2"  # v2 adds the `envs`, `api_token` and `status` lines; verify refuses a record without them
 
 
 def sha256_file(path):
@@ -214,10 +221,13 @@ def cmd_build(a):
                         print("FAIL %s: stale objects? the image lacks %d literal(s) of %s, e.g. %r" % (e, len(miss), STAMP_SOURCE, miss[0]))
                         failed += 1
     pio_version = run([a.pio, "--version"], env=env).stdout.strip()
-    head = ["fry clean-build provenance v1", "commit %s" % commit, "tree %s" % tree, "pio %s" % pio_version, "build_cache off (PLATFORMIO_* dropped, no build_cache_dir in platformio*.ini)",
-            "work_tree fresh (git worktree add --detach, no .pio, no .pio/build/<env> before each build)", "dropped_env %s" % (",".join(dropped) or "none"), stamp_note]
+    head = [PROV_HEADER, "commit %s" % commit, "tree %s" % tree, "pio %s" % pio_version, "build_cache off (PLATFORMIO_* dropped, no build_cache_dir in platformio*.ini)",
+            "work_tree fresh (git worktree add --detach, no .pio, no .pio/build/<env> before each build)", "dropped_env %s" % (",".join(dropped) or "none"), stamp_note,
+            "api_token none (FRY_* dropped by design: these images carry no API token and are never release assets; the release gate benches the CI draft's bytes)",
+            "envs %s" % ",".join(envs)]
     if patch_sha:
         head.append("patch sha256 %s (applied to the fresh tree before the build: NOT a release image)" % patch_sha)
+    head.append("status %s" % ("checks PASS" if not failed else "checks FAILED (%d problem(s))" % failed))
     with open(os.path.join(out, "PROVENANCE.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(head + lines) + "\n")
     print("%d file(s) recorded in %s/PROVENANCE.txt; %d env(s) failed" % (len(lines), out, failed))
@@ -225,8 +235,8 @@ def cmd_build(a):
 
 
 def parse_provenance(path):
-    """{"commit": ..., "files": [(env, name, sha, size)]}"""
-    info = {"commit": None, "files": []}
+    """{"commit", "version", "status", "patch", "envs", "files": [(env, name, sha, size)]}"""
+    info = {"commit": None, "version": 1, "status": None, "patch": None, "envs": None, "files": []}
     with open(path, encoding="utf-8") as f:
         for ln in f:
             m = re.match(r"file (\S+?)/(\S+) sha256 ([0-9a-f]{64}) size (\d+)$", ln.strip())
@@ -234,6 +244,14 @@ def parse_provenance(path):
                 info["files"].append((m.group(1), m.group(2), m.group(3), int(m.group(4))))
             elif ln.startswith("commit "):
                 info["commit"] = ln.split()[1]
+            elif ln.startswith("fry clean-build provenance v"):
+                info["version"] = int(re.sub(r"\D", "", ln.rsplit("v", 1)[1]) or 0)
+            elif ln.startswith("status "):
+                info["status"] = ln[len("status "):].strip()
+            elif ln.startswith("patch sha256 "):
+                info["patch"] = ln.split()[2]
+            elif ln.startswith("envs "):
+                info["envs"] = [e for e in ln[len("envs "):].strip().split(",") if e]
     return info
 
 
@@ -246,9 +264,33 @@ def cmd_verify(a):
     if not info["files"]:
         print("REFUSED: %s lists no files" % a.provenance)
         return 2
+    if info["version"] < 2 or info["envs"] is None or info["status"] is None:
+        print("REFUSED: %s is not a v2 provenance (no `envs` / `status` line, so a failed or partial build could not be told from a good one): re-stamp it with this tool" % a.provenance)
+        return 2
+    if info["status"] != "checks PASS":
+        print("REFUSED: the build behind %s did not pass its own checks (status: %s): its files prove nothing" % (a.provenance, info["status"]))
+        return 2
+    if info["patch"]:
+        if not a.allow_patch:
+            print("REFUSED: %s was built with a patch (sha256 %s...): a mutant, NOT a release image. Pass --allow-patch only to check a NOT-FOR-RELEASE bundle" % (a.provenance, info["patch"][:12]))
+            return 2
+        print("NOTE: PATCHED BUILD (patch sha256 %s...): a mutant, not a release image" % info["patch"][:12])
     only = set(e for e in a.envs.split(",") if e) if a.envs else None
     bad = 0
     n = 0
+    recorded = {env for env, name, _sha, _size in info["files"] if name == "firmware.bin"}
+    for e in info["envs"]:
+        if (only is None or e in only) and e not in recorded:
+            print("NOT IN PROVENANCE %s: the build asked for it but the record holds no firmware.bin line for it" % e)
+            bad += 1
+    for e in sorted((only or set()) - set(info["envs"]) - recorded):
+        print("NOT IN PROVENANCE %s: named by --envs, but the build did not cover it" % e)
+        bad += 1
+    shipped = sorted(d[len(a.prefix):] for d in os.listdir(a.bin) if d.startswith(a.prefix) and os.path.isfile(os.path.join(a.bin, d, "firmware.bin"))) if os.path.isdir(a.bin) else []
+    for e in shipped:
+        if (only is None or e in only) and e not in recorded:
+            print("UNCOVERED %s: %s%s/firmware.bin is shipped, but the provenance does not cover that env" % (e, a.prefix, e))
+            bad += 1
     for env, name, sha, size in info["files"]:
         if only is not None and env not in only:
             continue
@@ -305,6 +347,7 @@ def main(argv=None):
     v.add_argument("--bin", required=True)
     v.add_argument("--prefix", default="")
     v.add_argument("--envs", default=None)
+    v.add_argument("--allow-patch", action="store_true", help="accept a provenance built with --patch (a NOT-FOR-RELEASE mutant bundle); prints that it is patched")
     s = sub.add_parser("stamps", help="display image contains every literal of the display policy source")
     s.add_argument("--repo", default=DEFAULT_REPO)
     s.add_argument("--env", required=True)
