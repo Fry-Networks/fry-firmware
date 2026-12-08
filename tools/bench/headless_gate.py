@@ -115,8 +115,26 @@ OTA_BENIGN_PARTS = (
 OTA_BAD = re.compile("|".join("(?:%s)" % x for x in OTA_BAD_PARTS), re.I)
 OTA_SOURCES = ("src/core/ota_client.cpp", "lib/fry_core/ota_boot_flow.cpp")
 # faults: ESP32 panic / ESP8266 exception and watchdog banners
-FAULT = re.compile(r"Guru Meditation|\bpanic\b|abort\(\) was called|Backtrace:|Fatal exception|\bException \(\d+\)|Soft WDT reset|\bwdt reset\b", re.I)
+# (review B11 F3) the denylist is every crash text the two cores print that does NOT necessarily reboot the board: the ESP-IDF task / interrupt watchdog, brownout, heap
+# and stack corruption, assert / abort, the Xtensa exception causes of a Guru Meditation, and the ESP8266 exception dump. A fault that does reboot is also seen as a second boot.
+FAULT = re.compile(r"Guru Meditation|Meditation Error|\bpanic\b|\babort\(\)|Backtrace:|Fatal exception|\bException \(\d+\)|Soft WDT reset|\bwdt reset\b"
+                   r"|task_wdt|Task watchdog got triggered|Interrupt wdt timeout|Brownout detector|CORRUPT HEAP|stack overflow|Stack canary|Stack smashing|assert failed"
+                   r"|heap_caps_\w+: Failed to allocate|LoadProhibited|StoreProhibited|InstrFetchProhibited|IllegalInstruction|LoadStoreError|IntegerDivideByZero"
+                   r"|Unhandled debug exception|>>>stack>>>|\bepc1=0x", re.I)
 RST32 = re.compile(r"rst:0x([0-9a-fA-F]+)\s*\(([A-Z0-9_]+)\)")
+# Independent evidence of a (re)boot (review B11 F2 / F4): the boot-ROM reset lines (ESP32 `rst:0xc (SW_CPU_RESET),boot:0x13 ...`; ESP8266 ` ets Jan  8 2013,rst cause:2, boot mode:(3,7)`:
+# both are lines of the real bench captures) and the firmware's own once-per-boot lines. They are searched ANYWHERE in a line (ROM noise may sit in front of them), so a boot is
+# counted even when its banner is unreadable: damaging ONE line cannot hide a boot, every signal has to be damaged.
+ROM_RST = re.compile(r"rst:0x[0-9a-fA-F]+\s*\(|rst cause:\d")
+ROM_ETS = re.compile(r"(?<![A-Za-z])ets [A-Z][a-z]{2}\s+\d{1,2}\s+\d{4}")
+BOOT_RR_ANY = re.compile(r"\[boot\] reset_reason=\d")
+BOOT_READY = re.compile(r"\[boot\] ready")
+# The post-confirm window (review B11 F1): the confirmation is the END of the settle window, not of the proof. The image has to keep running after it: at least this many [health]
+# lines (30 s apart, uptime rising) spanning at least this many seconds, in the SAME boot, with no boot signal and no fault in between. 5 lines at 30 s = 4 intervals = 120 s:
+# long enough for a crash / reset loop that starts when the confirmation lets the image run its production loop to show (every restart sets the uptime back and prints the boot
+# signals again), short enough to fit the 1500 s capture (660 s settle window + 120 s + the download).
+POST_CONFIRM_MIN_HEALTH = 5
+POST_CONFIRM_MIN_SPAN_S = 120
 SLOT_HINT = ("An ESP32 that has OTA'd before boots the OTHER app slot, so an app-only write at 0x10000 lands in the INACTIVE slot and the old image keeps running: "
              "read the partition table (0x8000) and otadata (0xE000) and write to the ACTIVE slot (tools/bench/ota_slot.py, docs/BENCH-OTA.md step 2); never erase otadata or NVS")
 LAB_HINT = ("no `[serial] ready` in the baseline boot: the board does not run a *_lab image (only lab builds have set_ota_url), or the capture did not see the boot "
@@ -124,8 +142,10 @@ LAB_HINT = ("no `[serial] ready` in the baseline boot: the board does not run a 
 SETTLE_HINT = ("the new image is only confirmed after kMarkValidSettleMs (POC_INTERVAL_MS 600 s + 60 s = 660 s after its boot, src/core/ota_client.cpp), and until then it is "
                "PENDING_VERIFY: on an ESP32 ANY reset in that window (an esptool call, or a serial port open / close on a CH340 / CP2102 board, whose RTS / DTR line IS a reset) makes the "
                "bootloader ROLL THE IMAGE BACK to the previous one at once - the app's `install attempt N of 3` counter does NOT protect against it. Keep ONE capture open at least "
-               "~800 s past the new image's boot (--seconds 1500) and touch the port in no other way (no esptool, no capture re-open) until `confirmed` / `marked valid` is in the "
+               "~900 s past the new image's boot (660 s settle window + the post-confirm [health] window; --seconds 1500) and touch the port in no other way (no esptool, no capture re-open) until `confirmed` / `marked valid` is in the "
                "capture (docs/BENCH-OTA.md step 4)")
+WINDOW_HINT = ("Keep the SAME capture running after the confirmation until it has >= %d [health] lines after it (capture --stop-after-health %d counts only those, "
+               "docs/BENCH-OTA.md step 4); a capture that ends at the confirmation proves nothing about what the image does next" % (POST_CONFIRM_MIN_HEALTH, 8))
 ROLLBACK_HINT = ("the previous image booted again after `ota: applied`: the bootloader rolled the pending image back. On an ESP32 ANY reset before `ota: <v> confirmed` / `marked valid` does "
                  "that (an esptool call, a serial port open / close on a CH340 / CP2102 board, a power cut); the app's `install attempt N of 3` counter does not protect against it. "
                  "Start the bench over: re-read the partition table and otadata (tools/bench/ota_slot.py), write the baseline to the ACTIVE slot, open ONE capture and leave the port alone "
@@ -162,7 +182,7 @@ ANY_UI = re.compile(r"\[ui\]")
 FW_FMT = {
     "banner": (("src/main.cpp", "src/boards/main_boards.cpp"), "FRY boot v%s chip=%s mac=%s minerkey=%s", BANNER),
     "serial_ready": (("src/core/serial_commands.cpp",), "[serial] ready", SERIAL_READY),
-    "boot_ready": (("src/main.cpp", "src/boards/main_boards.cpp"), "[boot] ready", None),
+    "boot_ready": (("src/main.cpp", "src/boards/main_boards.cpp"), "[boot] ready", BOOT_READY),
     "boot_reason8266": (("src/main.cpp",), "[boot] reset_reason=%u", RESET_REASON),
     "boot_reason32": (("src/boards/main_boards.cpp",), "[boot] reset_reason=%u os=%s", RESET_REASON),
     "wifi32": (("src/esp32/wifi_connect.cpp",), "wifi connected ip=%s rssi=%d tx=%d", WIFI),
@@ -351,6 +371,25 @@ class BootWatch:
         return done
 
 
+def boot_signals(ln):
+    """The independent boot signals a line carries (a set of names; review B11 F2): FRY banner (whole or only its tail), ROM `rst:0x..` / `rst cause:` line, ROM `ets <date>` line,
+    `[boot] reset_reason=`, `[boot] ready`, `[serial] ready`."""
+    out = set()
+    if BANNER.search(ln) or BANNER_TAIL.search(ln):
+        out.add("FRY boot banner")
+    if ROM_RST.search(ln):
+        out.add("ROM rst line")
+    if ROM_ETS.search(ln):
+        out.add("ROM ets line")
+    if BOOT_RR_ANY.search(ln):
+        out.add("[boot] reset_reason=")
+    if BOOT_READY.search(ln):
+        out.add("[boot] ready")
+    if SERIAL_READY.search(ln):
+        out.add("[serial] ready")
+    return out
+
+
 def split_segments(lines):
     """Boot segments, each started by a boot banner (banner_at). Lines before the first banner form segment 0 with ver None."""
     segs = [dict(ver=None, chip=None, mac=None, key=None, lines=[], idx=0)]
@@ -463,12 +502,37 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
         new_boots = sum(1 for b in boots if b["ver"] == ver_to)
         rep.add("the new image %s booted exactly once after the apply (a second boot is a boot loop / crash / reset)" % ver_to, new_boots == 1,
                 "%d boot banner(s) of v%s" % (new_boots, ver_to))
+        # a boot is counted from SEVERAL independent signals (review B11 F2): a banner (or its tail) that is unreadable, and a `[boot] reset_reason=` line next to it that is unreadable
+        # too, still leave the ROM reset line, `[boot] ready` and `[serial] ready` of that boot, and all of them are printed once per boot
+        sig_n = {}
+        for ln in (all_lines[applied_i + 1:] if applied_i is not None else all_lines):
+            for sg_name in boot_signals(ln):
+                sig_n[sg_name] = sig_n.get(sg_name, 0) + 1
+        sig_dup = sorted("%s x%d" % (k, v) for k, v in sig_n.items() if v > 1)
+        rep.add("one boot after the apply, counted from independent signals: no boot signal (FRY banner, ROM rst / ets line, `[boot] reset_reason=`, `[boot] ready`, `[serial] ready`) "
+                "appears twice after `ota: applied` (a banner and reset_reason line garbled beyond reading cannot hide a second boot)", not sig_dup,
+                "repeated after the apply: %s - a second boot whose banner is unreadable; judge the capture by hand" % ", ".join(sig_dup))
     confirmed = any(_confirms(x, ver_to) for x in last["lines"])
     if mode == "ota":
         ups = [int(m.group("up")) for x in last["lines"] if (m := HEALTH.search(x))]
         rep.add("ota: %s confirmed (or marked valid) after the reboot" % ver_to, confirmed,
                 "no confirmation line in the last boot (its last [health] up=%s). The capture probably ended inside the settle window: %s"
                 % ("%ds" % ups[-1] if ups else "none", SETTLE_HINT))
+        # the post-confirm window (review B11 F1): the confirmation ends the settle window, it is not the end of the proof. The SAME boot has to go on after the first confirmation line:
+        # POST_CONFIRM_MIN_HEALTH [health] lines, uptime rising, spanning POST_CONFIRM_MIN_SPAN_S seconds, and nothing in it that is a boot or a fault
+        ci = next((i for i, x in enumerate(last["lines"]) if _confirms(x, ver_to)), None)
+        post = last["lines"][ci + 1:] if ci is not None else []
+        post_up = [int(m.group("up")) for x in post if (m := HEALTH.search(x))]
+        post_span = post_up[-1] - post_up[0] if post_up else 0
+        post_rise = all(b > a for a, b in zip(post_up, post_up[1:]))
+        rep.add("the boot goes on after the confirmation: >= %d [health] lines with uptime rising, spanning >= %d s, follow `ota: %s confirmed` in the same boot (the confirmation is the end "
+                "of the settle window, not of the proof)" % (POST_CONFIRM_MIN_HEALTH, POST_CONFIRM_MIN_SPAN_S, ver_to),
+                ci is not None and len(post_up) >= POST_CONFIRM_MIN_HEALTH and post_span >= POST_CONFIRM_MIN_SPAN_S and post_rise,
+                "%d [health] line(s) after the confirmation, spanning %d s%s%s. %s" % (len(post_up), post_span, "" if post_rise else ", uptime NOT rising", "" if ci is not None else ", no confirmation line",
+                                                                                         WINDOW_HINT))
+        post_sig = [x for x in post if boot_signals(x) or FAULT.search(x)]
+        rep.add("nothing after the confirmation is a boot or a fault (no FRY banner, ROM rst / ets line, `[boot] reset_reason=`, `[boot] ready`, `[serial] ready`, no panic / watchdog / brownout text)",
+                ci is not None and not post_sig, offending(post_sig) if ci is not None else "no confirmation line in the last boot")
         bad = [x for s in boots[1:] for x in s["lines"] if OTA_BAD.search(x)]
         rep.add("no rollback / strike / abort line after the update (boot-fail limit, ROLLBACK IMPOSSIBLE, no other OTA slot, ...)", not bad, offending(bad))
         again = [x for x in all_lines if any((m := rx.search(x)) and m.group("v") == ver_to and int(m.group("n")) >= 2 for rx in (INSTALL_ATTEMPT, FIRST_BOOT_ATTEMPT))
@@ -482,20 +546,23 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
 
     # 4. faults
     faults = [x for x in all_lines if FAULT.search(x)]
-    rep.add("no panic / Guru Meditation / exception / watchdog line", not faults, "%d line(s)" % len(faults))
+    rep.add("no panic / Guru Meditation / exception / watchdog / brownout / stack / heap / assert line", not faults, offending(faults))
     if prof["rst"]:
         bad_rst = []
-        # the ROM banner `rst:0x.. (REASON)` precedes the FRY banner, so it sits at the END of the previous segment
-        for a_, b_ in zip(segs, segs[1:]):
-            if b_["ver"] is None or a_["ver"] is None:
-                continue  # the reset that started the first captured boot (port open / power-on) is not judged
-            tail = [x for x in a_["lines"][-12:] if RST32.search(x)]
-            if not tail:
-                continue
-            reason = RST32.search(tail[-1]).group(2)
-            if reason not in PLANNED_RESETS or not any(OTA_APPLIED.search(x) for x in a_["lines"]):
-                bad_rst.append(reason)
-        rep.add("every reset after the first boot is the planned software restart (SW_CPU_RESET) after `ota: applied`", not bad_rst, "unplanned reset reason(s): %s" % ",".join(sorted(set(bad_rst))))
+        # the ROM banner `rst:0x.. (REASON)` precedes the FRY banner, so it sits at the END of the previous segment: EVERY `rst:` line of a boot segment is a reset that ended that
+        # boot (the reset that started the first captured boot, port open / power-on, sits before the first banner and is not judged). Each boot but the last ends with exactly
+        # one planned reset, after its `ota: applied`; the last boot ends with none (review B11 F4: no 12-line window, and a boot without a `rst:` line is not skipped)
+        for k_, a_ in enumerate(boots):
+            rsts = [RST32.search(x).group(2) for x in a_["lines"] if RST32.search(x)]
+            if k_ == len(boots) - 1:
+                bad_rst.extend("%s after the last banner" % r_ for r_ in rsts)
+            elif not rsts:
+                bad_rst.append("no rst: line before boot %d" % (k_ + 2))
+            else:
+                bad_rst.extend(r_ for r_ in rsts if r_ not in PLANNED_RESETS or not any(OTA_APPLIED.search(x) for x in a_["lines"]))
+                bad_rst.extend("a second reset in boot %d" % (k_ + 1) for _ in rsts[1:])
+        rep.add("every reset after the first boot is the planned software restart (SW_CPU_RESET) after `ota: applied`, one per boot, none after the last banner", not bad_rst,
+                "unplanned / missing / extra reset(s): %s" % ", ".join(sorted(set(bad_rst))))
     else:
         rep.skip("reset reasons", "the ESP8266 ROM banner has no `rst:0x..` line, so planned-restart judging is ESP32-family only; on this chip the "
                  "exactly-one-boot-of-the-new-version check and the fault / boot-fail-limit / rollback regexes above apply instead")
@@ -553,6 +620,10 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
     run = health_run(last, prof["vpn_up"])
     rep.add("%d consecutive [health] lines on the last boot%s (uptime rising, relayed non-decreasing)" % (min_health, " with vpn=up" if prof["vpn_up"] else ""),
             run >= min_health, "longest good run is %d" % run)
+    ups_last = [int(m.group("up")) for x in last["lines"] if (m := HEALTH.search(x))]
+    back_n = sum(1 for a_, b_ in zip(ups_last, ups_last[1:]) if b_ <= a_)
+    rep.add("[health] uptime rises through the whole last boot (a step back is a reboot whose banner was unreadable)", back_n == 0,
+            "%d step(s) where the uptime did not rise (uptimes: %s)" % (back_n, ",".join(str(u) for u in ups_last[:12]) + ("..." if len(ups_last) > 12 else "")))
     if "min_blk" in prof:
         mb = prof["min_blk"]
         check_idx = next((i for i, x in enumerate(all_lines) if OTA_CHECK.search(x)), None)
@@ -651,7 +722,7 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
     """Read lines from `ser` (readline() -> bytes), write redacted lines to `outf` (text, file-like). Returns (exit code, stats).
     The only thing this ever writes to `ser` is set_ota_url_line(set_url), once, and only when set_url is not None."""
     t0 = now()
-    stats = dict(lines=0, boots=0, health=0, acked=None, confirmed=False, applied=None)
+    stats = dict(lines=0, boots=0, health=0, post_health=0, acked=None, confirmed=False, applied=None)
     pending_send = set_url is not None
     t_sent = None
     deadline = t0 + seconds
@@ -670,9 +741,12 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
             if boot_watch.feed(ln):
                 stats["boots"] += 1
                 stats["health"] = 0
+                stats["post_health"] = 0
                 stats["confirmed"] = False
             if HEALTH.search(ln):
                 stats["health"] += 1
+                if stats["confirmed"]:
+                    stats["post_health"] += 1  # only the lines AFTER the confirmation are the post-confirm window (review B11 F1)
             ma = OTA_APPLIED.search(ln)
             if ma:
                 stats["applied"] = ma.group("v")
@@ -681,6 +755,8 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
             # before any `ota: applied` belongs to the baseline and counts for nothing; a capture that joined an OTA already in flight (no
             # --set-ota-url, no apply seen) takes any confirmation
             if mc and (mc.group("v") == stats["applied"] if (stats["applied"] is not None or set_url is not None) else True):
+                if not stats["confirmed"]:
+                    stats["post_health"] = 0  # the ESP8266 confirms ~660 s after its boot, 21+ health lines in: those do not count towards --stop-after-health
                 stats["confirmed"] = True
             if t_sent is not None and stats["acked"] is None:
                 if ack_ok.search(ln):
@@ -697,7 +773,7 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
             t_sent = t
         if t_sent is not None and stats["acked"] is None and t - t_sent > 8.0:
             stats["acked"] = False
-        if stop_after_health and stats["confirmed"] and stats["health"] >= stop_after_health:
+        if stop_after_health and stats["confirmed"] and stats["post_health"] >= stop_after_health:
             break
         if progress and t - last_progress >= 60:
             progress(stats)
@@ -713,6 +789,14 @@ def pending_warning(stats):
         return ("WARNING: v%s was applied but its confirmation was not seen: the board is still in the pending-verification window. " % stats["applied"] + SETTLE_HINT +
                 ". If this capture ended early, the NEXT port open or esptool call is a reset inside the window and the ESP32 bootloader rolls the image back: check the version of the next boot, "
                 "and if it is the old one start over with ONE capture that runs until it confirms.")
+    return None
+
+
+def window_warning(stats):
+    """What capture says when it ends with a confirmed image but too few [health] lines after the confirmation (None otherwise): analyze would FAIL the post-confirm window."""
+    if stats.get("confirmed") and stats.get("post_health", 0) < POST_CONFIRM_MIN_HEALTH:
+        return ("WARNING: the capture ended with %d [health] line(s) after the confirmation (the gate needs >= %d spanning >= %d s in the same boot): analyze will FAIL the post-confirm window. %s"
+                % (stats.get("post_health", 0), POST_CONFIRM_MIN_HEALTH, POST_CONFIRM_MIN_SPAN_S, WINDOW_HINT))
     return None
 
 
@@ -756,12 +840,12 @@ def main_capture(a):
         outf.write("# headless_gate capture port=%s start=%s set_ota_url=%s\n" % (a.port, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "yes" if a.set_ota_url is not None else "no"))
         try:
             code, st = run_capture(ser, outf, a.seconds, a.set_ota_url, a.stop_after_health, a.boot_wait,
-                                   progress=lambda s: print("progress: lines=%d boots=%d health=%d confirmed=%s" % (s["lines"], s["boots"], s["health"], s["confirmed"])))
+                                   progress=lambda s: print("progress: lines=%d boots=%d health=%d health_after_confirmation=%d confirmed=%s" % (s["lines"], s["boots"], s["health"], s["post_health"], s["confirmed"])))
         finally:
             ser.close()
-    print("capture done: lines=%d boots=%d health_on_last_boot=%d applied=%s confirmed=%s set_ota_url_acked=%s -> %s"
-          % (st["lines"], st["boots"], st["health"], st["applied"], st["confirmed"], st["acked"], a.out))
-    warn = pending_warning(st)
+    print("capture done: lines=%d boots=%d health_on_last_boot=%d health_after_confirmation=%d applied=%s confirmed=%s set_ota_url_acked=%s -> %s"
+          % (st["lines"], st["boots"], st["health"], st["post_health"], st["applied"], st["confirmed"], st["acked"], a.out))
+    warn = pending_warning(st) or window_warning(st)
     if warn:
         print(warn)
     if code == 3:
@@ -773,11 +857,12 @@ def main_capture(a):
 KEYMASK = "FEM-…ABCD"
 
 
-def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2cDefault pins=21,22 idle=1 recover=0", ms_old=4, ms_new=4, lab=True, topology=None, reason=False):
+def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2cDefault pins=21,22 idle=1 recover=0", ms_old=4, ms_new=4, lab=True, topology=None, reason=False, pre=0):
     """A synthetic, healthy capture of an OTA from `frm` to `to`: no key material, but every marker line is the firmware's own printf format (FW_FMT).
     lab=False is a prod-like baseline (no `[serial] ready`, e.g. the esp8266_test canary); topology="wg1" is the bench topology where the register call is
     answered with a 404 by the WG1 provisioning service (`api: register rejected http=404`, no `poc:` line). reason=True adds the `[boot] reset_reason=` line the
-    firmware prints right after the banner (the ESP8266 noisy-banner tests need it)."""
+    firmware prints right after the banner (the ESP8266 noisy-banner tests need it). `health` lines follow the confirmation (the post-confirm window of review B11 F1);
+    pre=N puts N more [health] lines BEFORE it in the new boot, as the real ESP8266 prints them (21-22 lines up to the 660 s settle window), the uptime continuing across it."""
     L = []
     esp32 = profile in ("esp32", "esp32c3")
     ui = profile == "esp32"
@@ -817,8 +902,9 @@ def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2
     L.append(fw_line("ota_applied", to))
     boot(to, scope=scope_first if ui else None, ms=ms_new, reset="rst:0xc (SW_CPU_RESET)")
     L.append(fw_line("ota_attempt", 1, to, 3))
+    healths(pre)
     L.append(fw_line("ota_confirmed", to))
-    healths(health)
+    healths(health, up0=30 + 30 * pre, rel0=100 + 10 * pre)
     return "\n".join(L) + "\n"
 
 
@@ -1023,7 +1109,7 @@ def selftest(fw_root=None):
     r = verdict(mutate(g, "ota: 0.4.35 confirmed\n", ""))
     cf = [x for x in r.rows if x[1] == "FAIL" and "confirmed" in x[0]]
     report("a missing confirmation names the settle window, the bootloader rollback, the attempt counter and the last health uptime",
-           bool(cf) and "kMarkValidSettleMs" in cf[0][2] and "install attempt" in cf[0][2] and "ROLL THE IMAGE BACK" in cf[0][2] and "[health] up=" in cf[0][2] and "800 s" in cf[0][2], str(cf))
+           bool(cf) and "kMarkValidSettleMs" in cf[0][2] and "install attempt" in cf[0][2] and "ROLL THE IMAGE BACK" in cf[0][2] and "[health] up=" in cf[0][2] and "900 s" in cf[0][2], str(cf))
     # the failure text of the baseline checks sends the operator to the active-slot check, and boot mode does not ask for a baseline
     r = verdict(mutate(g, "FRY boot v0.4.34", "FRY boot v0.4.35"))
     first_row = [x for x in r.rows if x[1] == "FAIL" and x[0].startswith("first boot runs")]
@@ -1328,15 +1414,24 @@ def selftest(fw_root=None):
         report("real capture fixture is redacted: no miner key, no LAN address of the bench (only RFC 5737 192.0.2.x), only the placeholder mac, only the masked placeholder key", not FULL_KEY.search(fx) and macs == {"02:00:00:00:00:01"}
                and "192.168." not in fx and set(re.findall(r"\bip=(\S+)", fx)) == {"192.0.2.10"}
                and set(re.findall(r"minerkey=(\S+)", fx)) == {KEYMASK}, (sorted(macs), set(re.findall(r"minerkey=(\S+)", fx))))
-        rf = analyze_text([fx], "esp8266", "ota", "0.4.34", "0.4.35", bench_topology="wg1")
+        rf0 = analyze_text([fx], "esp8266", "ota", "0.4.34", "0.4.35", bench_topology="wg1")
+        out_f0 = Out()
+        render(rf0, out_f0)
+        report("real capture (it ENDS at `ota: 0.4.35 confirmed`, 21 health lines before it): FAILS only the post-confirm window row; RESULT FAIL (28 checks, 1 failed, 3 reported N/A) (review B11 F1)",
+               len(rf0.failed) == 1 and rf0.failed[0][0].startswith("the boot goes on after the confirmation") and out_f0.text().count("RESULT FAIL (28 checks, 1 failed, 3 reported N/A)") == 1, out_f0.text()[-300:])
+        # SYNTHETIC extension (NOT part of the real capture): 8 health lines after the confirmation, the uptime and the heap continuing the capture's own last line
+        last_h = HEALTH.search(fxl[-2])
+        fx_ext = fx + "".join(fw_line("health", int(last_h.group("up")) + 30 * (i + 1), int(last_h.group("heap")), int(last_h.group("blk")), int(last_h.group("rssi")), "up", int(last_h.group("rel"))) + "\n"
+                              for i in range(8))
+        rf = analyze_text([fx_ext], "esp8266", "ota", "0.4.34", "0.4.35", bench_topology="wg1")
         out_f = Out()
         render(rf, out_f)
-        report("real capture, wg1 topology: the RESULT line is `RESULT PASS (24 checks, 0 failed, 3 reported N/A)` (N/A rows are not checks; review B10 F4)",
-               out_f.text().count("RESULT PASS (24 checks, 0 failed, 3 reported N/A)") == 1, out_f.text()[-260:])
+        report("real capture + 8 SYNTHETIC health lines after its confirmation, wg1 topology: the RESULT line is `RESULT PASS (28 checks, 0 failed, 3 reported N/A)` (N/A rows are not checks; review B10 F4)",
+               out_f.text().count("RESULT PASS (28 checks, 0 failed, 3 reported N/A)") == 1, out_f.text()[-260:])
         nafx = [x[0] for x in rf.rows if x[1] == "N/A"]
-        report("real capture, wg1 topology: 0 failed checks; api: / poc: / PoC-before-the-OTA are REPORTED-N/A; the register outcome (rejected http=404) is the same on both boots",
+        report("real capture + synthetic window, wg1 topology: 0 failed checks; api: / poc: / PoC-before-the-OTA are REPORTED-N/A; the register outcome (rejected http=404) is the same on both boots",
                not rf.failed and len(nafx) == 3 and any(x[1] == "PASS" and "register outcome is identical" in x[0] for x in rf.rows), str([x[0][:50] for x in rf.failed] + nafx))
-        r0 = analyze_text([fx], "esp8266", "ota", "0.4.34", "0.4.35")
+        r0 = analyze_text([fx_ext], "esp8266", "ota", "0.4.34", "0.4.35")
         report("real capture WITHOUT the topology flag: exactly the api: token and poc: rows fail (the banner rows pass; the flag is the only excuse)",
                sorted(x[0][:14] for x in r0.failed) == ["last boot: api", "last boot: poc"], str([x[0][:50] for x in r0.failed]))
         rr_lines = [x for x in fxl if x.startswith("[boot] reset_reason=")]
@@ -1350,6 +1445,178 @@ def selftest(fw_root=None):
                 ("a rollback line after the apply", mutate(fx, "ota: 0.4.35 confirmed\n", "ota: 0.4.35 confirmed\nota: 0.4.34 was rolled back - running 0.4.34, strike 1/3 for 0.4.35\n"), "rollback / strike")):
             r1 = analyze_text([text], "esp8266", "ota", "0.4.34", "0.4.35", bench_topology="wg1")
             report("control (real capture): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r1.failed), "failed checks: %s" % ([x[0][:50] for x in r1.failed] or "NONE"))
+    # --- fix round 6 (review B11): F1 the post-confirm window, F2 boots counted from independent signals, F3 the extended fault list, F4 every ESP32 reset
+    NOISE2 = "rl��b�`�FD���"  # the same boot-ROM noise without the \x0c / \x1c that str.splitlines() splits on
+    blk_of = {"esp8266": 31000, "esp32": 90000, "esp32c3": 90000}
+    conf_ln = fw_line("ota_confirmed", "0.4.35") + "\n"
+    W_ROW, N_ROW, U_ROW = "the boot goes on after the confirmation", "nothing after the confirmation is a boot or a fault", "[health] uptime rises through the whole last boot"
+    O_ROW, R_ROW, F_ROW = "one boot after the apply, counted from independent signals", "every reset after the first boot is the planned software restart", "no panic / Guru Meditation"
+
+    def health_text(prof, ups, rel0=500):
+        return "".join(fw_line("health", u, 150000, blk_of[prof], -55, "up", rel0 + 10 * i) + "\n" for i, u in enumerate(ups))
+
+    def has_failed(r, prefix):
+        return any(x[0].startswith(prefix) for x in r.failed)
+
+    # F1: the confirmation ends the settle window, it is not the end of the proof. The real order is: health lines, the confirmation, THEN the window
+    for prof in ("esp32", "esp32c3", "esp8266"):
+        ok_all = [verdict(golden(prof, health=8, pre=pre_n, topology=topo), prof, bench_topology=topo) for topo in (None, "wg1") for pre_n in (8, 22)]
+        report("golden %s in the real order (8 or 22 health lines, the confirmation, 8 more; both topologies) passes" % prof, all(not r.failed for r in ok_all), str([x[0][:40] for r in ok_all for x in r.failed]))
+    esp32_wdt = "rst:0x7 (TG0WDT_SYS_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\n"
+    r = verdict(golden("esp32", health=0, pre=8) + esp32_wdt + NOISE2 + " garbled boot text\n" + NOISE2 + "\n")
+    report("Q04 (esp32): the ROM reset line after the confirmation is ALSO caught by the nothing-after-the-confirmation row and by the reset row", has_failed(r, N_ROW) and has_failed(r, R_ROW),
+           str([x[0][:30] for x in r.failed]))
+    f1_shapes = (
+        ("H01: 24 health lines, the confirmation, then nothing (EOF)", lambda p, t: golden(p, health=0, pre=24, topology=t), (W_ROW,)),
+        ("H02 / Q01 / Q02: 8 health lines, the confirmation, then nothing", lambda p, t: golden(p, health=0, pre=8, topology=t), (W_ROW,)),
+        ("Q03: the confirmation, ONE health line, then silence (a hang)", lambda p, t: golden(p, health=1, pre=8, topology=t), (W_ROW,)),
+        ("Q04: the confirmation, then an unreadable reboot (the ROM reset line on the ESP32 family, boot noise only on the ESP8266: no health line follows either way)",
+         lambda p, t: golden(p, health=0, pre=8, topology=t) + (esp32_wdt if p != "esp8266" else "") + NOISE2 + " garbled boot text\n" + NOISE2 + "\n", (W_ROW,)),
+        ("Q05: the confirmation, then a reboot whose banner AND reset_reason line are unreadable, its health lines restart at up=30",
+         lambda p, t: golden(p, health=0, pre=8, topology=t) + NOISE2 + " v0.4.35 chip=X\n" + NOISE2 + "[boot] reset_reason=4\n[boot] ready\n" + health_text(p, (30, 60, 90)), (W_ROW, N_ROW, U_ROW)))
+    for name, fn, rows in f1_shapes:
+        for prof in ("esp32", "esp32c3", "esp8266"):
+            res = [verdict(fn(prof, topo), prof, bench_topology=topo) for topo in (None, "wg1")]
+            report("control (%s, both topologies): %s -> FAIL on %s" % (prof, name, " and ".join(repr(x[:30]) for x in rows)),
+                   all(has_failed(r, x) for r in res for x in rows), str([[y[0][:30] for y in r.failed] for r in res]))
+    base_c = golden("esp32", health=0, pre=8)  # health up=30..240, the confirmation, then the lines below
+    for name, ups, expect in (
+            ("5 health lines, 30 s apart (span 120 s)", (270, 300, 330, 360, 390), None),
+            ("4 health lines, 30 s apart (span 90 s)", (270, 300, 330, 360), W_ROW),
+            ("5 health lines, 20 s apart (span 80 s)", (270, 290, 310, 330, 350), W_ROW),
+            ("5 health lines, the last two with the SAME uptime (the uptime does not rise)", (270, 300, 330, 360, 360), W_ROW),
+            ("6 health lines, the uptime falls back to 100 in the middle (a reboot nobody saw)", (270, 300, 330, 100, 130, 160), U_ROW),
+            ("6 health lines that continue BELOW the last health line before the confirmation (up=240)", (100, 130, 160, 190, 220, 250), U_ROW)):
+        r = verdict(base_c + health_text("esp32", ups), "esp32")
+        report("post-confirm window: %s -> %s" % (name, "PASS" if expect is None else "FAIL on its row"), (not r.failed) if expect is None else has_failed(r, expect),
+               str([x[0][:40] for x in r.failed]))
+    r = verdict(mutate(golden("esp32", health=8, pre=8), conf_ln, conf_ln * 2))
+    report("a repeated confirmation line inside a healthy window is no failure (control)", not r.failed, str([x[0][:40] for x in r.failed]))
+    r = verdict(golden("esp32", health=0, pre=8))
+    wrow = [x for x in r.failed if x[0].startswith(W_ROW)]
+    report("the window row names the count, the span and the way out (the same capture, docs/BENCH-OTA.md step 4, --stop-after-health)",
+           bool(wrow) and "0 [health] line(s) after the confirmation" in wrow[0][2] and "docs/BENCH-OTA.md step 4" in wrow[0][2] and "--stop-after-health 8" in wrow[0][2], str(wrow)[:240])
+    r = verdict(golden("esp32", health=0, pre=8), mode="boot")
+    report("(mode boot) there is no post-confirm window row (no confirmation is asked for)", not any(x[0].startswith(W_ROW) for x in r.rows), str([x[0][:30] for x in r.rows][:2]))
+    r = verdict(mutate(golden("esp32", health=8, pre=8), conf_ln, ""))
+    report("the window is anchored on the confirmation: without the confirmation line BOTH window rows fail too", has_failed(r, W_ROW) and has_failed(r, N_ROW) and has_failed(r, "ota: 0.4.35 confirmed"),
+           str([x[0][:30] for x in r.failed]))
+
+    # F2: a boot is counted from independent signals; damage to one line cannot hide it
+    sig_samples = (
+        (fw_line("banner", "0.4.35", "ESP8266", "02:00:00:00:00:01", KEYMASK), {"FRY boot banner"}),
+        (NOISE2 + tail35, {"FRY boot banner"}),
+        (" ets Jan  8 2013,rst cause:2, boot mode:(3,7)", {"ROM rst line", "ROM ets line"}),  # a line of the real ESP8266 bench capture
+        ("ets Jul 29 2019 12:21:46", {"ROM ets line"}),  # a line of the real ESP32 bench capture
+        ("rst:0xc (SW_CPU_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)", {"ROM rst line"}),
+        (NOISE2 + "[boot] reset_reason=4", {"[boot] reset_reason="}),
+        (" [boot] ready", {"[boot] ready"}),
+        ("\x00[serial] ready", {"[serial] ready"}),
+        ("[ui] mode=NONE panel=none touch=none drv=- sda=- scl=- sck=- mosi=- miso=- cs=- dc=- rst=- bl=- tcs=- tirq=- tsda=- tscl=-", set()),
+        (fw_line("health", 30, 150000, 90000, -55, "up", 100), set()),
+        ("ota: image 0.4.35 is pending verification - valid once hardwareapi answered, rolled back after 1200s of Wi-Fi", set()),
+        ("the targets Jan 8 2013 report", set()),
+        ("[boot] reset_reason=", set()))
+    bad_sig = [(ln[:40], boot_signals(ln), want) for ln, want in sig_samples if boot_signals(ln) != want]
+    report("boot_signals reads every independent boot signal anywhere in a line (real ROM lines of both bench captures included) and nothing else", not bad_sig, str(bad_sig))
+    report("the `[boot] ready` regex is a marker pin (FW_FMT boot_ready carries BOOT_READY, which matches the firmware's own line)", FW_FMT["boot_ready"][2] is BOOT_READY and BOOT_READY.search(fw_line("boot_ready")) is not None, "")
+
+    def corruptions(line):
+        mid = max(1, len(line) // 2)
+        return (("drop", None), ("noise before", NOISE2 + line), ("noise with FF / FS before", NOISE + line), ("truncated", line[:mid]), ("tail only", line[mid:]), ("noise only", NOISE2),
+                ("noise inside", line[:mid] + "��" + line[mid:]), ("split by a newline", line[:mid] + "\n" + line[mid:]), ("split by a VT", line[:mid] + "\x0b" + line[mid:]),
+                ("leading space", " " + line), ("leading NUL", "\x00" + line), ("noise after", line + NOISE2))
+
+    def second_boot(prof, topo, rom):
+        """The lines of a second boot of the new image. rom=False: its boot-ROM text is not in the capture (ESP8266: the real shape, the ROM prints at 74880 baud), so only the
+        firmware's own lines can show it."""
+        if prof == "esp8266":
+            first = ([" ets Jan  8 2013,rst cause:4, boot mode:(3,7)"] if rom else []) + [NOISE2 + tail35, rr8, "[boot] ready", fw_line("wifi8266", "192.0.2.10", -55)]  # noisy banner, clean reset_reason
+        else:
+            chip = "ESP32" if prof == "esp32" else "ESP32-C3"
+            first = (["ets Jul 29 2019 12:21:46", esp32_wdt.strip()] if rom else []) + [fw_line("banner", "0.4.35", chip, "02:00:00:00:00:01", KEYMASK), fw_line("boot_reason32", 12, "esp32_wroom32_lab"),
+                                                                                         "[serial] ready", "[boot] ready", fw_line("wifi32", "192.0.2.10", -55, 78)]
+        return first + ([fw_line("api_rejected", 404, 12, "registration refused by the server", "", 3600)] if topo == "wg1" else [fw_line("api_ok", "abcd1234ef", "present"), fw_line("poc", 3, 200, "true")])
+
+    def fuzz(prof, topo, rom):
+        head = golden(prof, health=8, pre=8, topology=topo, reason=True)
+        sec = second_boot(prof, topo, rom)
+        res = {"cases": 0, "pass": []}
+
+        def judge(lines, tag):
+            res["cases"] += 1
+            if not verdict(head + "".join(x + "\n" for x in lines if x is not None), prof, bench_topology=topo).failed:
+                res["pass"].append(tag)
+        judge(sec, "uncorrupted")
+        for i, ln in enumerate(sec):
+            for kname, new in corruptions(ln):
+                judge(sec[:i] + [new] + sec[i + 1:], "line %d %s" % (i, kname))
+        for i in range(len(sec) - 1):
+            for ka, kb in ((a, b) for a in ("drop", "noise before", "noise only", "leading NUL") for b in ("drop", "noise before", "noise only", "leading NUL")):
+                ca, cb = dict(corruptions(sec[i]))[ka], dict(corruptions(sec[i + 1]))[kb]
+                judge(sec[:i] + [ca, cb] + sec[i + 2:], "lines %d+%d %s / %s" % (i, i + 1, ka, kb))
+        return res
+    for prof in ("esp32", "esp32c3", "esp8266"):
+        tot, passed = 0, []
+        for topo in (None, "wg1"):
+            for rom in (True, False):
+                res = fuzz(prof, topo, rom)
+                tot += res["cases"]
+                passed += ["%s rom=%s %s" % (topo, rom, x) for x in res["pass"]]
+        report("hidden second boot (%s, both topologies, with and without legible ROM text): the uncorrupted second boot and every one of the %d single-line and adjacent-pair corruptions of its lines FAIL"
+               % (prof, tot), not passed, str(passed[:6]))
+    r = verdict(mutate_last(golden("esp8266", health=8, pre=8, reason=True), "[boot] ready", "[boot] ready\nwifi connected ip=192.0.2.10 rssi=-55\n[boot] ready"), "esp8266")
+    report("M01: two `[boot] ready` lines after the apply and no second banner -> FAIL on the independent-signal row", has_failed(r, O_ROW), str([x[0][:30] for x in r.failed]))
+    r = verdict(mutate_last(golden("esp32", health=8, pre=8), "[ui] no display", "[serial] ready\n[serial] ready\n[ui] no display"))  # the new boot of the golden is not a lab image: 0 lines of its own
+    report("two `[serial] ready` lines after the apply -> FAIL on the independent-signal row", has_failed(r, O_ROW), str([x[0][:30] for x in r.failed]))
+    r = verdict(mutate(golden("esp32", health=8, pre=8, lab=True), "FRY boot v0.4.34", "[boot] ready\nFRY boot v0.4.34"))
+    report("signals BEFORE the apply are not counted: an extra `[boot] ready` in the baseline boot passes (control)", not has_failed(r, O_ROW), str([x[0][:30] for x in r.failed]))
+
+    # F3: crash text that does not necessarily reboot the board
+    fault_lines = (
+        ("Y01 task_wdt", "E (10523) task_wdt: Task watchdog got triggered. The following tasks/users did not reset the watchdog in time:", F_ROW),
+        ("Y02 brownout", "Brownout detector was triggered", F_ROW),
+        ("Y03 stack overflow", "***ERROR*** A stack overflow in task loopTask has been detected.", F_ROW),
+        ("Y04 corrupt heap", "CORRUPT HEAP: Bad head at 0x3ffb1234. Expected 0xabba1234 got 0x3ffb5678", F_ROW),
+        ("Y05 stack smash", "Stack smashing protect failure!", F_ROW),
+        ("Y05b stack canary", "Debug exception reason: Stack canary watchpoint triggered (loopTask)", F_ROW),
+        ("Y06 ROM `rst cause:4` (hardware watchdog)", "ets Jan  8 2013,rst cause:4, boot mode:(3,6)", N_ROW),
+        ("Y07 Guru Meditation split by a form feed", "Guru\x0cMeditation Error: Core 1 panic'ed (LoadProhibited)", F_ROW),
+        ("Y08 assert", "assert failed: vTaskSwitchContext tasks.c:3454 (uxSchedulerSuspended[xPortGetCoreID()] == 0)", F_ROW),
+        ("Y09 heap_caps", "E (12345) heap_caps: heap_caps_malloc: Failed to allocate 4096 bytes", F_ROW),
+        ("Y10 abort()", "abort() was called at PC 0x400d1234 on core 1", F_ROW),
+        ("Y11 interrupt watchdog", "Guru Meditation Error: Core  0 panic'ed (Interrupt wdt timeout on CPU0)", F_ROW),
+        ("Y12 Xtensa cause only", "LoadProhibited", F_ROW),
+        ("Y13 ESP8266 exception dump", "epc1=0x4000e1b3 epc2=0x00000000 epc3=0x00000000 excvaddr=0x00000010 depc=0x00000000", F_ROW),
+        ("Y14 ESP8266 stack dump", ">>>stack>>>", F_ROW),
+        ("Y15 ESP8266 soft WDT", "Soft WDT reset", F_ROW))
+    for prof in ("esp32", "esp32c3", "esp8266"):
+        bad_f = []
+        for name, line, row in fault_lines:
+            r = verdict(mutate(golden(prof, health=8, pre=8), conf_ln, conf_ln + line + "\n"), prof)
+            if not has_failed(r, row):
+                bad_f.append((name, [x[0][:24] for x in r.failed]))
+        report("fault list (%s): %d crash / reset texts inserted after the confirmation each FAIL their row (task_wdt, brownout, stack, heap, assert, abort, Guru Meditation split by FF, ROM rst cause)" % (prof, len(fault_lines)),
+               not bad_f, str(bad_f[:4]))
+    near = ("ota: image 0.4.35 is pending verification - valid once hardwareapi answered and it ran 660s, rolled back after 1200s of Wi-Fi without an answer", "wifi connected ip=192.0.2.10 rssi=-55 tx=78",
+            "[health] up=30s heap=150000 blk=90000 rssi=-55 vpn=up relayed=100 temp=na", "socks5: relay listening 10.77.1.1:1080 peers=server:10.77.0.1/32 slots=4 h5=1 h7=1 hc=0 fg=500", "ota: downloading 100/1500 KB")
+    report("fault list: ordinary firmware lines (pending verification, wifi, health, relay, download) match nothing", not any(FAULT.search(x) or boot_signals(x) for x in near), str([x for x in near if FAULT.search(x) or boot_signals(x)]))
+
+    # F4: every ESP32 reset of the capture is judged, wherever its `rst:` line sits
+    pad = "".join("I (%d) boot: padding line %d\n" % (100 + k, k) for k in range(14))
+    swr = "rst:0xc (SW_CPU_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\n"
+    for prof in ("esp32", "esp32c3"):
+        g32 = golden(prof, health=8, pre=8)
+        for name, text, want_fail in (
+                ("P01: a watchdog reset, then 14 lines of boot text, then the new banner (the `rst:` line is far from the banner)", mutate(g32, swr, esp32_wdt + pad), True),
+                ("P02: the same watchdog reset right in front of the banner", mutate(g32, swr, esp32_wdt), True),
+                ("P03: the PLANNED reset, then 14 lines of boot text (control: no false alarm)", mutate(g32, swr, swr + pad), False),
+                ("the new boot has NO `rst:` line at all (no reset evidence)", mutate(g32, swr, ""), True),
+                ("two reset lines in front of the new banner (a reset the capture did not show a banner for)", mutate(g32, swr, "rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\n" + swr), True),
+                ("a reset line AFTER the last banner (a reboot that never printed a banner)", g32 + esp32_wdt, True)):
+            r = verdict(text, prof)
+            report("reset row (%s): %s -> %s" % (prof, name, "FAIL" if want_fail else "PASS"), has_failed(r, R_ROW) if want_fail else not r.failed, str([x[0][:30] for x in r.failed]))
+
     # review B9 F4: a repeated install attempt of the image under test is not a first-OTA proof (the doc says so; the gate now agrees)
     for prof, line, expect_fail in (
             ("esp32", "ota: install attempt 2 of 0.4.35 (decision at attempt 3)", True),
@@ -1475,6 +1742,28 @@ def selftest(fw_root=None):
     report("capture: a noisy tail with no reset_reason line after it is not a reset (control: the confirmation stands, the capture stops)", early and st_["confirmed"] and st_["boots"] == 2, (st_, early))
     code_, st_, early = stop_case([bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(2), None)
     report("a capture that joined an OTA in flight (no --set-ota-url, no apply seen) stops on the confirmation of its boot", early and st_["confirmed"], (st_, early))
+    # review B11 F1: the real order of an ESP8266 is ~21 health lines (30 s apart, up to the 660 s settle window), THEN the confirmation, THEN the window the gate asks for.
+    # --stop-after-health N counts the lines after the confirmation only: stopping on the confirmation line itself leaves the image unobserved after it
+    real_order = base + applied + [bnr("0.4.35")] + hl(22) + [b"ota: 0.4.35 confirmed\r\n"]
+    code_, st_, early = stop_case(real_order, url, stop_n=8)
+    report("capture does NOT stop on the confirmation line itself after 22 health lines before it (the real ESP8266 order; B11 stop_demo): 0 lines after it, no stop",
+           not early and st_["confirmed"] and st_["health"] == 22 and st_["post_health"] == 0, (st_, early))
+    code_, st_, early = stop_case(real_order + hl(7, up0=690), url, stop_n=8)
+    report("...and not after 7 health lines following the confirmation either (stop_after_health 8)", not early and st_["post_health"] == 7 and st_["health"] == 29, (st_, early))
+    code_, st_, early = stop_case(real_order + hl(8, up0=690), url, stop_n=8)
+    report("...it stops after the 8th health line FOLLOWING the confirmation (exit 0)", early and code_ == 0 and st_["post_health"] == 8 and st_["health"] == 30, (code_, st_, early))
+    code_, st_, early = stop_case(real_order + hl(2, up0=690) + [b"ota: 0.4.35 confirmed\r\n"] + hl(2, up0=750), url, stop_n=5)
+    report("a repeated confirmation line does not restart the count (2 + 2 lines are 4 of 5: no stop)", not early and st_["post_health"] == 4, (st_, early))
+    code_, st_, early = stop_case(real_order + hl(8, up0=690), url, stop_n=0)
+    report("--stop-after-health 0 never stops early (it runs to --seconds)", not early and st_["post_health"] == 8, (st_, early))
+    wa = window_warning(st_)
+    report("window_warning: a capture that ended with the confirmation and 8 lines after it has nothing to say", wa is None, wa)
+    code_, st_, early = stop_case(real_order + hl(3, up0=690), url, stop_n=8)
+    wa = window_warning(st_)
+    report("window_warning: a capture that ended 3 lines after the confirmation says the gate needs >= %d spanning >= %d s and that analyze will FAIL" % (POST_CONFIRM_MIN_HEALTH, POST_CONFIRM_MIN_SPAN_S),
+           wa is not None and "3 [health] line(s) after the confirmation" in wa and (">= %d" % POST_CONFIRM_MIN_HEALTH) in wa and "analyze will FAIL" in wa and "--stop-after-health 8" in wa, wa)
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35")] + hl(3), url, stop_n=8)
+    report("window_warning: an unconfirmed capture gets the pending warning, not the window one", window_warning(st_) is None and pending_warning(st_) is not None, (window_warning(st_), st_))
     report("capture's --seconds default covers the settle window (1500)", ('"--seconds", type=int, default=' + "1500") in src_self_text())
     for badurl in ("javascript:alert(1)", "http://h/\x07", "ftp://x/y", "http://a b/", "x" * 300, "http://host/é",
                    url + "\n", url + "\r\n", url + "\x00", "\t" + url):  # `$` of the URL regex matches before a trailing newline: only the control-byte check refuses these
@@ -1545,7 +1834,8 @@ def main():
     c.add_argument("out")
     c.add_argument("--seconds", type=int, default=1500, help="how long to capture; one OTA needs the first check (ESP8266: >= 20 s after boot), the download and the 660 s settle window (default 1500)")
     c.add_argument("--set-ota-url", default=None, help="send {\"cmd\":\"set_ota_url\",\"url\":URL} once after boot ('' restores the default); lab builds only")
-    c.add_argument("--stop-after-health", type=int, default=0, help="stop once the image applied in this capture is CONFIRMED and this many [health] lines followed (never on the health count alone)")
+    c.add_argument("--stop-after-health", type=int, default=0, help="stop once the image applied in this capture is CONFIRMED and this many [health] lines came AFTER the confirmation (never on the health count alone; the lines before it do not count: "
+                   "an ESP8266 confirms ~660 s into its boot, 21+ health lines in). analyze needs >= %d after it, spanning >= %d s: use 8" % (POST_CONFIRM_MIN_HEALTH, POST_CONFIRM_MIN_SPAN_S))
     c.add_argument("--boot-wait", type=float, default=20.0)
     c.add_argument("--allow-fenced-port", action="store_true")
     n = sub.add_parser("analyze", help="decide PASS/FAIL from one or more capture files (time order)")
