@@ -328,7 +328,7 @@ def banner_at(lines, i):
     if m:
         return m
     m = BANNER_TAIL.search(lines[i])
-    if m and i + 1 < len(lines) and RESET_REASON.match(lines[i + 1]):
+    if m and i + 1 < len(lines) and RESET_REASON.search(lines[i + 1]):
         return m
     return None
 
@@ -346,7 +346,7 @@ class BootWatch:
         if BANNER.search(ln):
             self.pending = False
             return True
-        done = self.pending and RESET_REASON.match(ln) is not None
+        done = self.pending and RESET_REASON.search(ln) is not None
         self.pending = BANNER_TAIL.search(ln) is not None
         return done
 
@@ -415,7 +415,7 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
     segs = split_segments(lines)
     boots = [s for s in segs if s["ver"] is not None]
     rep.add("a boot banner is present", bool(boots), "no `FRY boot v...` line")
-    n_rr = [sum(1 for x in sg["lines"] if RESET_REASON.match(x)) for sg in segs]
+    n_rr = [sum(1 for x in sg["lines"] if RESET_REASON.search(x)) for sg in segs]
     hidden = sum(n for sg, n in zip(segs, n_rr) if sg["ver"] is None) + sum(max(0, n - 1) for sg, n in zip(segs, n_rr) if sg["ver"] is not None)
     rep.add("every `[boot] reset_reason=` line has a boot banner of its own (a banner garbled beyond reading would hide a boot)", hidden == 0,
             "%d `[boot] reset_reason=` line(s) without a recognised banner (before the first banner, or a second one in a boot): judge the capture by hand" % hidden)
@@ -1288,6 +1288,7 @@ def selftest(fw_root=None):
         report("control (noisy banner): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
     bw = BootWatch()
     seq = [("a clean banner is a boot at once", fw_line("banner", "0.4.35", "ESP8266", "02:00:00:00:00:01", KEYMASK), True),
+           ("the reset_reason line the firmware prints after it is not a second boot", rr8, False),
            ("the garbled tail alone is not yet a boot", NOISE + tail35, False), ("an empty line between is ignored", "", False), ("the clean reset_reason line completes it", rr8, True),
            ("a reset_reason line alone is nothing", rr8, False), ("a garbled tail ...", NOISE + tail35, False), ("... followed by another line is dropped", "[boot] ready", False),
            ("a reset_reason line after that is nothing", rr8, False), ("a garbled tail ...", NOISE + tail35, False), ("... followed by a noisy reset_reason is dropped", NOISE + rr8, False)]
