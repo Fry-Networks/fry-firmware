@@ -1204,6 +1204,51 @@ void test_the_owner_choice_clears_the_probe_memory_before_it_writes_the_choice()
   TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_CYD, kv.getUChar(FRY_UI_KEY_PRESET, 0));
 }
 
+// B5-F5: a failed clear of the probe memory used to be ignored, so the owner got FRY+OK next to a surviving negative cache. It is a failure now
+// (best effort: every key is still tried and the choice is still written, the owner repeats the command), and a key that was never set is never written.
+void test_a_failed_clear_of_the_probe_memory_is_reported_and_never_acknowledged() {
+  const char* keys[] = {FRY_UI_KEY_I2C_NONE, FRY_UI_KEY_I2C_MISS, FRY_UI_KEY_SPI_TRIED};
+  for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+    FailKv kv;
+    kv.v[keys[i]] = 1;                // the stale value that must be dropped ...
+    kv.failKeys.push_back(keys[i]);   // ... but the NVS refuses the put
+    TEST_ASSERT_FALSE_MESSAGE(storeDisplaySetting(kv, (uint8_t)DisplayMode::Touch, PRESET_ESP32_CYD), keys[i]);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1, kv.getUChar(keys[i], 0), "the stale value is still there, and the owner has been told");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(PRESET_ESP32_CYD, kv.getUChar(FRY_UI_KEY_PRESET, 0), "the choice itself was written (best effort); repeating the command is safe");
+    struct FailCfg : cfg::Store {
+      FailKv& kv;
+      explicit FailCfg(FailKv& k) : kv(k) {}
+      bool load(cfg::Snapshot&) override { return false; }
+      bool saveWifi(const char*, const char*) override { return false; }
+      bool saveMinerKey(const char*) override { return false; }
+      bool saveWallet(const char*) override { return false; }
+      bool saveDisplayMode(cfg::DisplayMode m, uint8_t preset) override { return storeDisplaySetting(kv, (uint8_t)m, preset); }
+      bool saveTouchCal(const int16_t*) override { return false; }
+      bool loadTouchCal(int16_t*) override { return false; }
+      bool factoryReset() override { return false; }
+    } store(kv);
+    const DisplayCmd c = parseDisplayCommand("FRY+DISPLAY=oled", Chip::Esp32);
+    TEST_ASSERT_TRUE(c.ok);
+    char reply[64];
+    formatDisplayReply(reply, sizeof(reply), c, applyDisplayCommand(c, store));
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("FRY+ERR nvs", reply, keys[i]);
+  }
+  // controls: a key that is not set is never written, so a refusing NVS does not matter for it; and with a working NVS the stale values are dropped
+  FailKv unset;
+  unset.failKeys.push_back(FRY_UI_KEY_I2C_NONE);
+  unset.failKeys.push_back(FRY_UI_KEY_I2C_MISS);
+  unset.failKeys.push_back(FRY_UI_KEY_SPI_TRIED);
+  TEST_ASSERT_TRUE(storeDisplaySetting(unset, (uint8_t)DisplayMode::Touch, PRESET_ESP32_CYD));
+  FakeKv good;
+  good.v[FRY_UI_KEY_I2C_NONE] = 1;
+  good.v[FRY_UI_KEY_I2C_MISS] = 2;
+  good.v[FRY_UI_KEY_SPI_TRIED] = 3;
+  TEST_ASSERT_TRUE(storeDisplaySetting(good, (uint8_t)DisplayMode::Touch, PRESET_ESP32_CYD));
+  TEST_ASSERT_EQUAL_UINT8(0, good.getUChar(FRY_UI_KEY_I2C_NONE, 9));
+  TEST_ASSERT_EQUAL_UINT8(0, good.getUChar(FRY_UI_KEY_I2C_MISS, 9));
+  TEST_ASSERT_EQUAL_UINT8(0, good.getUChar(FRY_UI_KEY_SPI_TRIED, 9));
+}
+
 void test_a_corrupt_miss_streak_never_wraps_back_to_zero() {
   const uint8_t values[] = {3, 4, 127, 254, 255};  // 0..2 are the real streak; anything else is corruption and reads as "limit reached"
   for (size_t i = 0; i < sizeof(values); i++) {
@@ -1258,6 +1303,7 @@ int main(int, char**) {
   RUN_TEST(test_a_failed_nvs_write_of_the_owner_choice_is_never_acknowledged_with_fry_ok);
   RUN_TEST(test_the_device_store_returns_the_result_of_storeDisplaySetting);
   RUN_TEST(test_the_owner_choice_clears_the_probe_memory_before_it_writes_the_choice);
+  RUN_TEST(test_a_failed_clear_of_the_probe_memory_is_reported_and_never_acknowledged);
   RUN_TEST(test_a_corrupt_miss_streak_never_wraps_back_to_zero);
   return UNITY_END();
 }

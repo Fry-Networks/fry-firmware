@@ -127,25 +127,28 @@ inline bool writePresetOnceKv(Kv& kv, uint8_t preset) {
   return kv.putUChar(FRY_UI_KEY_PRESET, preset) > 0;
 }
 
-// Drops the probe memory (the owner has chosen something, so detection starts over). Writes only keys that are set.
+// Drops the probe memory (the owner has chosen something, so detection starts over). Writes only keys that are set. Every key is tried;
+// false = at least one put of a set key failed (a stale value survived).
 template <class Kv>
-inline void clearProbeMemory(Kv& kv) {
-  if (kv.getUChar(FRY_UI_KEY_I2C_NONE, 0)) kv.putUChar(FRY_UI_KEY_I2C_NONE, 0);
-  if (kv.getUChar(FRY_UI_KEY_I2C_MISS, 0)) kv.putUChar(FRY_UI_KEY_I2C_MISS, 0);
-  if (kv.getUChar(FRY_UI_KEY_SPI_TRIED, 0)) kv.putUChar(FRY_UI_KEY_SPI_TRIED, 0);
+inline bool clearProbeMemory(Kv& kv) {
+  bool ok = true;
+  if (kv.getUChar(FRY_UI_KEY_I2C_NONE, 0)) ok = (kv.putUChar(FRY_UI_KEY_I2C_NONE, 0) > 0) && ok;
+  if (kv.getUChar(FRY_UI_KEY_I2C_MISS, 0)) ok = (kv.putUChar(FRY_UI_KEY_I2C_MISS, 0) > 0) && ok;
+  if (kv.getUChar(FRY_UI_KEY_SPI_TRIED, 0)) ok = (kv.putUChar(FRY_UI_KEY_SPI_TRIED, 0) > 0) && ok;
+  return ok;
 }
 
 // The owner's display choice (FRY+DISPLAY=... over USB serial, i.e. the web flasher; no on-device screen calls it): the one writer of
-// dispMode / dispPreset besides writePresetOnce(), and it re-arms the probe memory. `kv` is an open read-write "fry_ui" store (KvStore, or a fake in tests). true = both values written.
+// dispMode / dispPreset besides writePresetOnce(), and it re-arms the probe memory. `kv` is an open read-write "fry_ui" store (KvStore, or a fake in tests). true = both values written and the probe memory cleared.
 // The probe memory is cleared FIRST: three puts are not one transaction, and a power loss after the first of them should leave "a few more
-// bounded probes" (memory cleared, old choice kept), not "a stale negative cache next to the new choice". The caller must report a false
-// result to the owner (no FRY+OK).
+// bounded probes" (memory cleared, old choice kept), not "a stale negative cache next to the new choice". A failed clear is reported like a failed
+// put (best effort: the choice is still written, the owner repeats the command). The caller must report a false result to the owner (no FRY+OK).
 template <class Kv>
 inline bool storeDisplaySetting(Kv& kv, uint8_t mode, uint8_t preset) {
-  clearProbeMemory(kv);
+  const bool cleared = clearProbeMemory(kv);
   const bool a = kv.putUChar(FRY_UI_KEY_MODE, mode) > 0;
   const bool b = kv.putUChar(FRY_UI_KEY_PRESET, preset) > 0;
-  return a && b;
+  return cleared && a && b;
 }
 
 }  // namespace disp
