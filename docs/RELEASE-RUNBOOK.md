@@ -225,6 +225,8 @@ the fact), so gate it locally and paste the output into the commit message.
    the flasher moves only after the OTA canary, so there is always a window in which boards run X+1 and the page serves X, and the
    page never downgrades them. The dedicated 0.3.3 button (`manifest-hold.json` carries `"allow_downgrade": true`) is the way back
    and does downgrade: "Downgrade to 0.3.3" / "Do you want to downgrade to Fry Firmware 0.3.3?", with a line that 0.3.3 is older
-   than what the board runs. A board that does not answer Improv (blank, 0.3.1, or a 0.3.x with Wi-Fi stored)
-   is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)", and an ESP8266 already on 0.3.3 is then
-   re-flashed with the same 0.3.3. The gate above fails when the held build lost the field.
+   than what the board runs. A board that does not answer Improv within about 1.5 s (blank, 0.3.1, a 0.3.x with Wi-Fi stored, or
+   one too busy to reply in time) is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)", plus a line that
+   the page cannot check that the board does not run something newer, and an ESP8266 already on 0.3.3 is then re-flashed with the
+   same 0.3.3. A board that answers with a version that is not a semantic version (or none) is offered nothing: "This page cannot
+   tell which version your board runs". The gate above fails when the held build lost the field.

@@ -73,7 +73,11 @@ test("README, the page note and the runbook say what the dialog does for the hel
   assert.ok(readme.includes(`an ESP8266 on 0.3.2 in setup mode is asked "update to Fry Firmware ${v}" (not the manifest's 0.4.x)`), "README: prompt");
   assert.ok(!/an ESP8266 on 0\.3\.1 is asked/.test(readme), "README: a 0.3.1 board cannot be asked anything (no Improv code)");
   assert.ok(readme.includes(`one already on ${v} gets no Install / Update item`), "README: up to date");
-  assert.ok(readme.includes(`A board that does not answer (blank, an ESP8266 on 0.3.1, or a 0.3.x one with Wi-Fi stored) is offered Install, and its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: ${v})"`), "README: unknown chip names both");
+  assert.ok(readme.includes(`A board that does not answer within about 1.5 seconds (blank, an ESP8266 on 0.3.1, a 0.3.x one with Wi-Fi stored, or any board too busy to reply in time, a late answer is ignored) is offered Install, and its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: ${v})"`), "README: unknown chip names both");
+  // C14 F4: the no-answer Install says what it does not know
+  assert.ok(readme.includes('The dashboard ("Version not reported") and the confirm page add that the page cannot check that the board does not run something newer and that Install replaces whatever is on it.'), "README: the no-answer notice");
+  // C14 F2 / F3: a version it cannot read fails closed
+  assert.ok(readme.includes('a board that answers with no version, or with one that is not a semantic version ("garbage", "fry-0.4.36", "0.4"), gets no Install /\nUpdate / Erase User Data item either'.replace("\n", " ")), "README: unreadable version offers nothing");
   assert.ok(readme.includes(`an ESP8266 that already runs ${v} is re-flashed with the same ${v}`), "README: the honest residual for a board that does not answer");
   // C12 F1: the main buttons never downgrade, for any chip; C12 F2: the dedicated button is the way back and says Downgrade
   assert.ok(readme.includes("The main buttons (`manifest.json`, `manifest-fry.json`) never downgrade, for any chip: a board that answers Improv with a version NEWER than the one the manifest installs for its chip"), "README: general no-downgrade rule");
@@ -93,6 +97,10 @@ test("README, the page note and the runbook say what the dialog does for the hel
   assert.ok(runbook.includes("uses a build's version for a device of that chip when the board answers Improv"), "runbook: scoped to Improv");
   assert.ok(runbook.includes('is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)"'), "runbook: unknown chip text");
   assert.ok(runbook.includes(`an ESP8266 already on ${v} is then re-flashed with the same ${v}`), "runbook: residual for a board that does not answer");
+  // C14 F2 / F3 / F4: the runbook says what the dialog does with a late, unreadable or missing answer
+  assert.ok(runbook.includes("A board that does not answer Improv within about 1.5 s (blank, 0.3.1, a 0.3.x with Wi-Fi stored, or one too busy to reply in time) is offered Install"), "runbook: a late answer is treated as no answer");
+  assert.ok(runbook.includes("plus a line that the page cannot check that the board does not run something newer"), "runbook: the no-answer notice");
+  assert.ok(runbook.includes('A board that answers with a version that is not a semantic version (or none) is offered nothing: "This page cannot tell which version your board runs"'), "runbook: an unreadable version offers nothing");
   assert.ok(runbook.includes("an ESP8266 on 0.3.2 (still in setup mode; 0.3.1 has no Improv code, and 0.3.2 / 0.3.3 answer only in setup mode) is asked \"update to Fry Firmware 0.3.3\""), "runbook: which boards answer Improv (C11 F1)");
   assert.ok(!/an ESP8266 on 0\.3\.1 is asked/.test(runbook), "runbook: a 0.3.1 board cannot be asked anything");
   assert.ok(runbook.includes("For ANY chip a board on a version newer than the one a main button installs for it gets no Install / Update / Erase User Data item"), "runbook: general no-downgrade rule (C12 F1)");

@@ -279,10 +279,12 @@
   <p class="note"><strong>ESP8266?</strong> This flasher installs 0.3.3 on ESP8266 (held here on purpose),
   from every button on this page &mdash; the 0.4.x version at the top of this page is for the other
   boards. The other two buttons never downgrade: when the install dialog can read what the board runs and it is
-  newer than the version the page installs for it (an ESP8266 on 0.3.3 or newer; any other board on a release newer than this
-  page's), it offers no Update and says so. When it cannot read it (a blank board, or a 0.3.x one that does not answer),
-  its question names both versions, such as &ldquo;install Fry Firmware 0.4.x (ESP8266: 0.3.3)&rdquo;: for an ESP8266, read that as 0.3.3,
-  and any other board gets the first version. <strong>This button is the dedicated ESP8266 one and the way back: it installs 0.3.3 even over
+  newer than the version the page installs for it (an ESP8266 on a version after 0.3.3, one on 0.3.3 is simply up to date; any other
+  board on a release newer than this page's), it offers no Update and says so. When it cannot read it (a blank board, a 0.3.x one that
+  does not answer, or a board that takes more than about 1.5 seconds to answer), its question names both versions, such as
+  &ldquo;install Fry Firmware 0.4.x (ESP8266: 0.3.3)&rdquo;: for an ESP8266, read that as 0.3.3, and any other board gets the first
+  version, and the dialog adds that this page cannot check whether the board runs something newer. A board that answers with a
+  version that is not a plain version number gets no offer at all, and a line saying so. <strong>This button is the dedicated ESP8266 one and the way back: it installs 0.3.3 even over
   newer firmware</strong>, and the dialog then says &ldquo;Downgrade to 0.3.3&rdquo; and that 0.3.3 is older than what the board runs.</p>
   <esp-web-install-button manifest="manifest-hold.json">
     <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash 0.3.3 (ESP8266)</button>

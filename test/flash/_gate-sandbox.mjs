@@ -63,3 +63,21 @@ export const withSandbox = (fn, opts) => () => {
 
 export const build = (m, family) => m.builds.find((b) => b.chipFamily === family);
 export const clone = (x) => JSON.parse(JSON.stringify(x));
+
+/**
+ * The runbook's flasher-move gate (docs/RELEASE-RUNBOOK.md section 5, step 3): the fenced sh block, dedented, with the one line that
+ * would start the node suite from inside the node suite replaced by a no-op. `node` is that line, kept so a test can say it is there.
+ */
+export function runbookGate(base = root) {
+  const md = readFileSync(path.join(base, "docs/RELEASE-RUNBOOK.md"), "utf8");
+  const from = md.indexOf("3. **Gate**");
+  assert.ok(from > 0, "runbook step 3 (Gate) not found");
+  const fence = /```sh\n([\s\S]*?)```/.exec(md.slice(from));
+  assert.ok(fence, "runbook step 3 has no sh block");
+  const text = fence[1].split("\n").map((l) => l.replace(/^ {3}/, "")).join("\n");
+  const node = "node --test test/flash/*.test.mjs";
+  return { text, node, runnable: (version) => text.replace("X.Y.Z", version).replace(node, ": the node suite runs the block that contains this line") };
+}
+
+/** Run the runbook's gate block as an operator does (bash -e, from the repo root) in the sandbox `s`. */
+export const runRunbookGate = (s, base = root) => spawnSync("bash", ["-e", "-c", runbookGate(base).runnable(s.version)], { cwd: s.dir, encoding: "utf8" });
