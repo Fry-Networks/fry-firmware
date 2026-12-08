@@ -67,12 +67,16 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
       `python3 tools/bench/serve_manifest.py --bind <LAN-IP> --allow-client <board-IP> --version X.Y.Z --image esp8266=draft-assets/firmware-esp8266.bin`
       (it refuses a public bind address and an image that does not carry the version as a NUL-delimited string).
    2. Capture while the board takes it over the air:
-      `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url http://<LAN-IP>:8765/manifest.json` (the default `--seconds 1500`). Keep this ONE capture open until the new image has confirmed (about 800 s past its boot, `kMarkValidSettleMs`):
-      every serial port open or esptool call resets the board, restarts the settle timer and spends one of the 3 install attempts (`docs/BENCH-OTA.md` step 4).
+      `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url http://<LAN-IP>:8765/manifest.json --seconds 1500 --stop-after-health 8` (the default `--seconds 1500`). Keep this ONE capture open until the new image has confirmed (about 800 s past its boot, `kMarkValidSettleMs`):
+      every serial port open or esptool call resets the board; on the ESP8266 that restarts the settle timer and spends one of the 3 install attempts, and an ESP32 pending image is rolled back by any reset (`docs/BENCH-OTA.md` step 4).
    3. Require PASS from
-      `python3 tools/bench/headless_gate.py analyze <log> --profile esp8266 --mode ota --from <from> --to X.Y.Z`
+      `python3 tools/bench/headless_gate.py analyze <log> --profile esp8266 --mode ota --from <from> --to X.Y.Z --lab-baseline`
       (`--from` / `--to` are mandatory parameters, there is no default version: the first boot in the capture must be the `<from>` lab image (`[serial] ready`), exactly one apply, exactly one boot of the new image, no
       rollback / strike / abort line; the ESP8266 has no rollback, so this gate is the only check).
+      A PASS has preconditions the capture itself cannot supply: the bench board must be **registered with a reachable production hardwareapi**, because the
+      ESP8266 profile requires `api: registered ... token=present` and `poc: slot=<n> put=2xx lease=true`; a board whose register call is refused (a bench
+      `apiBase` that answers 404) fails those two rows by construction and must not be waved through. `--bench-topology wg1` exists for the ESP32 WG1 bench
+      and its PASS is NOT proof of registration (`docs/BENCH-OTA.md` step 5); it is not a way to pass this gate.
    4. **Restore the bench board.** It now runs the draft's PROD image, which has no `set_ota_url`, and still holds the plain-http LAN URL
       in NVS: re-flash the `<from>` lab image (`esptool ... write_flash 0x0`), then
       `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url "" --seconds 60` to restore the compiled default URL.
@@ -87,8 +91,8 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
    `releases/latest` is `ota-test`). Bench boards run the `*_test` images and read only `ota-test`.
    Run the canary journeys (a fresh flash, an OTA from 0.3.x, a rollback with `fault=1`/`2`/`3`). The ESP32 family has all three. For
    the ESP8266 only one exists: flash an older `esp8266_test` build, let it take `ota-test`, and require
-   `headless_gate.py analyze --profile esp8266 --mode ota --from <older> --to X.Y.Z` to PASS (0.3.x boards cannot read the test channel and a
-   fault image is refused for the ESP8266, which has one slot and no rollback).
+   `headless_gate.py analyze --profile esp8266 --mode ota --from <older> --to X.Y.Z` to PASS, without `--lab-baseline` (the `esp8266_test` baseline is
+   prod-like and prints no `[serial] ready`; 0.3.x boards cannot read the test channel and a fault image is refused for the ESP8266, which has one slot and no rollback).
    Preconditions before the next step: hardwareapi healthy (a transport-level outage rolls every
    pending board back after 20 min of Wi-Fi and 0.3.x re-downloads), the ops tripwire owner
    warned, and the kill switch of section 2 rehearsed once on a fork.
