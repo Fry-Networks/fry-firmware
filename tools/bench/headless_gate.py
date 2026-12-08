@@ -189,6 +189,8 @@ def render_args(fmt, args):
         conv = spec[-1]
         core = re.sub(r"(?:hh|h|ll|l|z)(?=[a-zA-Z]$)", "", spec)
         n[0] += 1
+        if n[0] > len(args):
+            raise ValueError("%r takes more than the %d arguments given" % (fmt, len(args)))
         return (core[:-1] + ("d" if conv in "iu" else conv)) % next(it)
     out = SPEC.sub(one, fmt)
     if n[0] != len(args):
@@ -1037,12 +1039,15 @@ def selftest(fw_root=None):
         report("marker pin control: a format that is not in the named source file is reported", any(x.startswith("boot_ready:") for x in hprobs), str(hprobs[:2]))
     lits_t = c_literals('#include "a.h"\nf("x%s" "y\\n"); // "no"\n/* "no" */ g(\'"\', "z\\"q");\n')
     report("c_literals: adjacent literals are concatenated, \\n is dropped, \\\" is unescaped, comments and the char literal '\"' are skipped", lits_t == ["a.h", "x%sy", "z\"q"], lits_t)
-    try:
-        too_many = render_args("a %s", ("x", "y")) is None
-    except ValueError:
-        too_many = False
-    report("render_args: a wrong argument count raises, and C length modifiers / %06X are rendered", not too_many and render_args("n=%lu %06X %s %d", (5, 255, "z", -3)) == "n=5 0000FF z -3",
-           render_args("n=%lu %06X %s %d", (5, 255, "z", -3)))
+    raised = []
+    for bad_args in (("x", "y"), ()):  # one argument too many, one too few
+        try:
+            render_args("a %s", bad_args)
+            raised.append(False)
+        except ValueError:
+            raised.append(True)
+    report("render_args: a wrong argument count raises (too many and too few), and C length modifiers / %06X are rendered",
+           raised == [True, True] and render_args("n=%lu %06X %s %d", (5, 255, "z", -3)) == "n=5 0000FF z -3", (raised, render_args("n=%lu %06X %s %d", (5, 255, "z", -3))))
     if mst["markers"]:
         second = dict(FW_FMT)
         second["wg"] = (("src/esp32/vpn_wireguard.cpp", "src/core/ota_client.cpp"), FW_FMT["wg"][1], WG)  # the SECOND file lacks the literal
@@ -1213,6 +1218,34 @@ def selftest(fw_root=None):
         with open_private(pth) as f1:
             f1.write("x\n")
         report("capture file: an existing 0644 file is tightened to 0600 and truncated", stat.S_IMODE(os.stat(pth).st_mode) == 0o600 and open(pth, encoding="utf-8").read() == "x\n", oct(stat.S_IMODE(os.stat(pth).st_mode)))
+    # the command line itself: every analyze flag reaches analyze_text (the function is tested above; a dropped argument in main() would not show there)
+    import subprocess
+
+    def cli(td_, name, text, *args):
+        capf = os.path.join(td_, name)
+        with open(capf, "w", encoding="utf-8") as f2:
+            f2.write(text)
+        r2 = subprocess.run([sys.executable, "-I", os.path.realpath(__file__), "analyze", capf] + list(args), capture_output=True, text=True)
+        return r2.returncode, r2.stdout
+    with tempfile.TemporaryDirectory(prefix="hg-selftest-cli-") as td:
+        o8 = ("--profile", "esp8266", "--mode", "ota", "--from", "0.4.34", "--to", "0.4.35")
+        o32 = ("--profile", "esp32", "--mode", "ota", "--from", "0.4.34", "--to", "0.4.35")
+        rc_a, out_a = cli(td, "canary.log", golden("esp8266", lab=False), *o8)
+        rc_b, out_b = cli(td, "canary.log", golden("esp8266", lab=False), *o8, "--lab-baseline")
+        report("cli: the prod-like canary passes without --lab-baseline (exit 0) and fails with it (exit 1, the lab check named)",
+               rc_a == 0 and rc_b == 1 and "lab build" in out_b, (rc_a, rc_b, out_b[-200:]))
+        rc_a, out_a = cli(td, "wg1.log", golden("esp32", topology="wg1"), *o32)
+        rc_b, out_b = cli(td, "wg1.log", golden("esp32", topology="wg1"), *o32, "--bench-topology", "wg1")
+        report("cli: a wg1 capture fails by default (exit 1) and passes with --bench-topology wg1 (exit 0, RESULT says NOT proof of hwapi registration)",
+               rc_a == 1 and rc_b == 0 and "NOT proof of hwapi registration" in out_b, (rc_a, rc_b, out_b[-200:]))
+        rc_a, _ = cli(td, "g.log", golden("esp32", health=8), *o32)
+        rc_b, out_b = cli(td, "g.log", golden("esp32", health=8), *o32, "--min-health", "20")
+        report("cli: --min-health reaches the analysis (8 health lines pass at the default 6, fail at 20)", rc_a == 0 and rc_b == 1, (rc_a, rc_b, out_b[-200:]))
+        rc_a, _ = cli(td, "m.log", golden("esp32", ms_new=10), *o32)
+        rc_b, out_b = cli(td, "m.log", golden("esp32", ms_new=10), *o32, "--ms-tolerance", "10")
+        report("cli: --ms-tolerance reaches the analysis (a probe 6 ms slower fails at the default 2, passes at 10)", rc_a == 1 and rc_b == 0, (rc_a, rc_b, out_b[-200:]))
+        rc_a, out_a = cli(td, "n.log", golden("esp32"), "--profile", "esp32", "--mode", "ota", "--to", "0.4.35")
+        report("cli: --mode ota without --from is refused (exit 2), nothing is judged", rc_a == 2 and "RESULT" not in out_a, (rc_a, out_a[-200:]))
     with open(os.path.realpath(__file__), encoding="utf-8") as me:
         src_self = me.read()
     uses_rc3 = "print(rc3" + "_message())" in src_self
