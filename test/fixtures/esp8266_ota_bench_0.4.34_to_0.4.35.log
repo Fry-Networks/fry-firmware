@@ -1,0 +1,84 @@
+# headless_gate capture port=/dev/ttyUSB0 start=2026-12-08T16:28:52Z set_ota_url=yes
+rl�l�r$�n�l�b|���rb�b�nnlnnbbp�$blrlp�n��l�bn�n��b��nn'l�l`�nnl`nr���nbl�`p�n0r�<bbn�nb��nn'l`�nnl`nr���nb�`r��nb�`���$l`��n�`��n�r��n|�l�l`bbrl�nb�nl`�rl�l��FRY boot v0.4.34 chip=ESP8266 mac=02:00:00:00:00:01 minerkey=FEM-…ABCD
+[boot] reset_reason=6
+[serial] ready
+[boot] ready
+[serial] {"status":"ok","cmd":"set_ota_url"}
+wifi: associated - extending wait for DHCP
+wifi connected ip=192.0.2.10 rssi=-43
+socks5: listening :1080
+telemetry: no FRY_API_TOKEN compiled in - skipping (a POST would only earn a 401)
+tls: trust set=HWAPI n=1 free=34968 blk=34888
+tls: low contiguous heap - MFLN probe skipped, 512/512
+api: reg pcb cleared in 81 ms
+api: register rejected http=404 detail=12 (registration refused by the server) server="" next=3600s
+tls: trust released free=43784 blk=43024
+ota: start settled 1006 ms, blk 43024 (base 0)
+ota: manifest check cur=0.4.34 latest=0.4.35 action=update
+ota: settled 21 ms, blk 43024 (start 43024)
+ota: downloading 1/521 KB
+ota: downloading 88/521 KB
+ota: downloading 172/521 KB
+ota: downloading 256/521 KB
+ota: downloading 344/521 KB
+ota: downloading 436/521 KB
+ota: downloading 516/521 KB
+ota: applied 0.4.35 sha=ok
+
+ ets Jan  8 2013,rst cause:2, boot mode:(3,7)
+
+load 0x4010f000, len 3424, room 16 
+tail 0
+chksum 0x2e
+load 0x3fff20b8, len 40, room 8 
+tail 0
+chksum 0x2b
+csum 0x2b
+v000827a0
+@cp:B
+0
+ld
+��n�r��n|�l�l`bbrl�nb�nl`�rl�l�FD���� v0.4.35 chip=ESP8266 mac=02:00:00:00:00:01 minerkey=FEM-…ABCD
+[boot] reset_reason=4
+ota: first boot 0.4.35 - awaiting confirmation (1/3 attempts)
+[serial] ready
+[boot] ready
+wifi: associated - extending wait for DHCP
+wifi connected ip=192.0.2.10 rssi=-41
+socks5: listening :1080
+telemetry: no FRY_API_TOKEN compiled in - skipping (a POST would only earn a 401)
+tls: trust set=HWAPI n=1 free=34968 blk=34928
+tls: low contiguous heap - MFLN probe skipped, 512/512
+api: reg pcb cleared in 51 ms
+api: register rejected http=404 detail=12 (registration refused by the server) server="" next=3600s
+tls: trust released free=43784 blk=43024
+[health] up=31s heap=43784 blk=43024 rssi=-44 vpn=up relayed=0 temp=na
+ota: start settled 1006 ms, blk 43024 (base 0)
+ota: manifest fetch HTTP -1 (blk=36216)
+[health] up=61s heap=43784 blk=43024 rssi=-45 vpn=up relayed=0 temp=na
+[health] up=91s heap=43784 blk=43024 rssi=-54 vpn=up relayed=0 temp=na
+[health] up=121s heap=43784 blk=43024 rssi=-44 vpn=up relayed=0 temp=na
+[health] up=151s heap=43784 blk=43024 rssi=-45 vpn=up relayed=0 temp=na
+[health] up=181s heap=43784 blk=43024 rssi=-50 vpn=up relayed=0 temp=na
+[health] up=211s heap=43784 blk=43024 rssi=-44 vpn=up relayed=0 temp=na
+[health] up=241s heap=43784 blk=43024 rssi=-43 vpn=up relayed=0 temp=na
+[health] up=271s heap=43784 blk=43024 rssi=-52 vpn=up relayed=0 temp=na
+[health] up=301s heap=43784 blk=43024 rssi=-44 vpn=up relayed=0 temp=na
+[health] up=331s heap=43784 blk=43024 rssi=-45 vpn=up relayed=0 temp=na
+[health] up=361s heap=43784 blk=43024 rssi=-49 vpn=up relayed=0 temp=na
+[health] up=391s heap=43784 blk=43024 rssi=-42 vpn=up relayed=0 temp=na
+[health] up=421s heap=43784 blk=43024 rssi=-44 vpn=up relayed=0 temp=na
+[health] up=451s heap=43784 blk=43024 rssi=-56 vpn=up relayed=0 temp=na
+[health] up=481s heap=43784 blk=43024 rssi=-40 vpn=up relayed=0 temp=na
+[health] up=511s heap=43784 blk=43024 rssi=-45 vpn=up relayed=0 temp=na
+[health] up=541s heap=43784 blk=43024 rssi=-49 vpn=up relayed=0 temp=na
+[health] up=571s heap=43784 blk=43024 rssi=-43 vpn=up relayed=0 temp=na
+tls: trust set=HWAPI n=1 free=35800 blk=34504
+tls: low contiguous heap - MFLN probe skipped, 512/512
+tls: trust set=HWAPI n=1 free=35736 blk=35456
+tls: low contiguous heap - MFLN probe skipped, 512/512
+poc: slot=99 put=404 lease=false
+tls: trust released free=43240 blk=34832
+[health] up=610s heap=43240 blk=34832 rssi=-52 vpn=up relayed=0 temp=na
+[health] up=640s heap=43376 blk=34832 rssi=-46 vpn=up relayed=0 temp=na
+ota: 0.4.35 confirmed
