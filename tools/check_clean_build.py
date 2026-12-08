@@ -173,7 +173,13 @@ def cmd_build(a):
     print("building %d env(s) from commit %s in a fresh work tree; dropped from the environment (names only): %s"
           % (len(envs), commit[:12], ",".join(dropped) or "none"))
     expect = a.expect_version or read_version(work)
-    lits = stamp_literals(work)
+    if os.path.isfile(os.path.join(work, STAMP_SOURCE)):
+        lits = stamp_literals(work)
+        stamp_note = "stamps %d literal(s) of %s checked in every display image" % (len(lits), STAMP_SOURCE)
+    else:  # an older revision (e.g. the 0.4.34 baseline) has no display policy: there is nothing to stamp
+        lits = []
+        stamp_note = "stamps none: %s does not exist at this commit" % STAMP_SOURCE
+    print(stamp_note)
     os.makedirs(out, exist_ok=True)
     lines = []
     failed = 0
@@ -209,7 +215,7 @@ def cmd_build(a):
                         failed += 1
     pio_version = run([a.pio, "--version"], env=env).stdout.strip()
     head = ["fry clean-build provenance v1", "commit %s" % commit, "tree %s" % tree, "pio %s" % pio_version, "build_cache off (PLATFORMIO_* dropped, no build_cache_dir in platformio*.ini)",
-            "work_tree fresh (git worktree add --detach, no .pio, no .pio/build/<env> before each build)", "dropped_env %s" % (",".join(dropped) or "none")]
+            "work_tree fresh (git worktree add --detach, no .pio, no .pio/build/<env> before each build)", "dropped_env %s" % (",".join(dropped) or "none"), stamp_note]
     if patch_sha:
         head.append("patch sha256 %s (applied to the fresh tree before the build: NOT a release image)" % patch_sha)
     with open(os.path.join(out, "PROVENANCE.txt"), "w", encoding="utf-8") as f:
