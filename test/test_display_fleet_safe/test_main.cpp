@@ -1064,6 +1064,15 @@ void test_bus_idle_check_is_read_only_and_recovery_is_open_drain_in_the_device_b
   // and on the ESP32 family the helper selects the hardware open-drain mode
   TEST_ASSERT_TRUE(low.find("OUTPUT_OPEN_DRAIN") != std::string::npos);
   TEST_ASSERT_TRUE(low.find("ARDUINO_ARCH_ESP32") != std::string::npos);
+  // and on every other core (no open-drain mode) the output latch is set LOW while the pin is still an input, and only THEN is the pin
+  // switched to OUTPUT: it is never driven high, not even for the instant between pinMode() and digitalWrite().
+  const size_t elseAt = low.find("#else");
+  TEST_ASSERT_TRUE_MESSAGE(elseAt != std::string::npos, "odLow has no non-ESP32 branch");
+  const std::string other = low.substr(elseAt);
+  const size_t latchAt = other.find("digitalWrite(pin, LOW)");
+  const size_t outAt = other.find("pinMode(pin, OUTPUT)");
+  TEST_ASSERT_TRUE(latchAt != std::string::npos && outAt != std::string::npos);
+  TEST_ASSERT_TRUE_MESSAGE(latchAt < outAt, "odLow must latch LOW before pinMode(OUTPUT) on cores without OUTPUT_OPEN_DRAIN");
 }
 
 void test_probe_calls_the_idle_check_before_it_opens_the_bus_in_the_source() {

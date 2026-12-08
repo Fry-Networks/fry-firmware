@@ -50,13 +50,16 @@ uint8_t readByte(int sck, int miso) {
 // Open-drain "pull low": the pin may only ever sink current to GND, never source it. On the ESP32 family the GPIO matrix does this in
 // hardware (OUTPUT_OPEN_DRAIN: writing HIGH releases the line); other cores have no such mode, so they keep the portable emulation
 // (OUTPUT + LOW, then back to INPUT_PULLUP), which also never drives the line high. Release = input with the internal pull-up.
+// On those cores the output latch is set LOW BEFORE the pin becomes an output: pinMode(OUTPUT) first would enable the driver with
+// whatever the latch last held (HIGH after an earlier owner of the pin), i.e. a push-pull high for the instant before digitalWrite().
 inline void odLow(int pin) {
 #if defined(ARDUINO_ARCH_ESP32)
   pinMode(pin, OUTPUT_OPEN_DRAIN);
+  digitalWrite(pin, LOW);
 #else
+  digitalWrite(pin, LOW);
   pinMode(pin, OUTPUT);
 #endif
-  digitalWrite(pin, LOW);
 }
 inline void odRelease(int pin) { pinMode(pin, INPUT_PULLUP); }
 
