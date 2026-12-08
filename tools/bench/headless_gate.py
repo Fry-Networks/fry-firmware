@@ -57,12 +57,28 @@ def clean(raw):
 # ----------------------------------------------------------------------------------------------------------- marker regexes
 # src/main.cpp:242 / src/boards/main_boards.cpp:270 (keyForLog is NONE | FEM-PENDING | the masked key "FEM-<U+2026><last4>")
 BANNER = re.compile(r"FRY boot v(?P<ver>\S+) chip=(?P<chip>\S+) mac=(?P<mac>\S+) minerkey=(?P<key>\S+)")
+# ESP8266: the 74880-baud boot-ROM text lands on the SAME line as the first bytes of the banner, so the `FRY boot ` prefix can arrive garbled (bench capture,
+# test/fixtures/esp8266_ota_bench_0.4.34_to_0.4.35.log line 41: `...FD<noise> v0.4.35 chip=ESP8266 mac=<mac> minerkey=<masked>`). The tail alone is NOT evidence
+# of a boot (a ROM dump or a pasted log can hold a fragment), so a line whose tail matches BANNER_TAIL (semver, chip, a full mac, minerkey: every field intact)
+# counts as a banner ONLY when the very next line is the clean `[boot] reset_reason=N` line the firmware prints right after the banner
+# (src/main.cpp:242-244, src/boards/main_boards.cpp:270-271). banner_at() (a list of lines) and BootWatch (the live capture) implement the rule; the marker pins
+# check both formats against the firmware sources.
+BANNER_TAIL = re.compile(r"(?<![0-9A-Za-z.])v(?P<ver>\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?) chip=(?P<chip>[A-Za-z0-9_]+) "
+                         r"mac=(?P<mac>(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}) minerkey=(?P<key>\S+)")
+RESET_REASON = re.compile(r"^\[boot\] reset_reason=\d+(?: |$)")
 MASKED_KEY = re.compile(r"^(?:FEM|IOT)-(?:…|\.\.\.)[A-Za-z0-9]{4}$")
 # src/core/ota_client.cpp:1317 / :779 / :1030 / :295 and lib/fry_core/ota_boot_flow.cpp:92-106
 OTA_CHECK = re.compile(r"ota: manifest check cur=(?P<cur>\S+) latest=(?P<latest>\S+) action=(?P<action>\S+)")
 OTA_APPLIED = re.compile(r"ota: applied (?P<v>\S+) sha=ok")
 OTA_CONFIRMED = re.compile(r"ota: (?P<v>\d+\.\d+\.\d+\S*) confirmed\b")
 OTA_VALID = re.compile(r"ota: image (?P<v>\S+) marked valid after")
+# A REPEATED install attempt of the image under test (NVS keeps the record of an earlier pending boot of it: BENCH-OTA.md "START OVER") is not a first-OTA proof
+# (review B9 F4). ESP32 family: lib/fry_core/ota_boot_flow.cpp (three texts, all start like this); ESP8266 / boards: the boot counter in the `first boot` line.
+INSTALL_ATTEMPT = re.compile(r"ota: install attempt (?P<n>\d+) of (?P<v>\S+)")
+FIRST_BOOT_ATTEMPT = re.compile(r"ota: first boot (?P<v>\S+) - awaiting confirmation \((?P<n>\d+)/(?P<m>\d+) attempts\)")
+# These two lines are printed only when NVS already holds an install-attempt record of the running version (lib/fry_core/ota_boot_flow.cpp:49 `if (bi.record.n > 0)`):
+# in a capture with ONE boot of <to> that is an earlier attempt (a later probation boot of a confirmed image is a second boot of <to>, which the loop row fails already).
+RECORD_EVIDENCE = re.compile(r"ota: (?:crash evidence for|previous image keeps strikes for) (?P<v>[^\s:]+):")
 
 # Every serial line that says an update was rolled back, struck, refused or aborted (judged on the boots AFTER the apply). Case-insensitive:
 # the ESP8266 boot-fail-limit line is upper case (`ROLLBACK IMPOSSIBLE`). The list is derived from the `ota:` strings of
@@ -147,6 +163,8 @@ FW_FMT = {
     "banner": (("src/main.cpp", "src/boards/main_boards.cpp"), "FRY boot v%s chip=%s mac=%s minerkey=%s", BANNER),
     "serial_ready": (("src/core/serial_commands.cpp",), "[serial] ready", SERIAL_READY),
     "boot_ready": (("src/main.cpp", "src/boards/main_boards.cpp"), "[boot] ready", None),
+    "boot_reason8266": (("src/main.cpp",), "[boot] reset_reason=%u", RESET_REASON),
+    "boot_reason32": (("src/boards/main_boards.cpp",), "[boot] reset_reason=%u os=%s", RESET_REASON),
     "wifi32": (("src/esp32/wifi_connect.cpp",), "wifi connected ip=%s rssi=%d tx=%d", WIFI),
     "wifi8266": (("src/esp8266/wifi_connect.cpp",), "wifi connected ip=%s rssi=%d", WIFI),
     "api_ok": (("src/core/hardwareapi_client.cpp",), "api: registered install=%s token=%s", API),
@@ -163,19 +181,22 @@ FW_FMT = {
     "ota_check": (("src/core/ota_client.cpp",), "ota: manifest check cur=%s latest=%s action=%s", OTA_CHECK),
     "ota_download": (("src/core/ota_client.cpp",), "ota: downloading %u/%d KB", None),
     "ota_applied": (("src/core/ota_client.cpp",), "ota: applied %s sha=ok", OTA_APPLIED),
-    "ota_attempt": (("lib/fry_core/ota_boot_flow.cpp",), "ota: install attempt %u of %s (decision at attempt %u)", None),
+    "ota_attempt": (("lib/fry_core/ota_boot_flow.cpp",), "ota: install attempt %u of %s (decision at attempt %u)", INSTALL_ATTEMPT),
+    "ota_first_boot": (("src/core/ota_client.cpp", "src/boards/ota_boards.cpp"), "ota: first boot %s - awaiting confirmation (%u/%u attempts)", FIRST_BOOT_ATTEMPT),
+    "ota_crash_evidence": (("lib/fry_core/ota_boot_flow.cpp",), "ota: crash evidence for %s: %s", RECORD_EVIDENCE),
+    "ota_keeps_strikes": (("lib/fry_core/ota_boot_flow.cpp",), "ota: previous image keeps strikes for %s: %s, earlier attempt reached the API: %s", RECORD_EVIDENCE),
     "ota_confirmed": (("src/core/ota_client.cpp",), "ota: %s confirmed", OTA_CONFIRMED),
 }
 # sample arguments that instantiate each format (marker_pin_check renders them and the analyze regex must match the result)
 FW_SAMPLE = {
-    "banner": ("0.4.34", "ESP32", "02:00:00:00:00:01", "FEM-\u2026ABCD"), "serial_ready": (), "boot_ready": (), "wifi32": ("192.0.2.10", -55, 78), "wifi8266": ("192.0.2.10", -55),
+    "banner": ("0.4.34", "ESP32", "02:00:00:00:00:01", "FEM-\u2026ABCD"), "serial_ready": (), "boot_ready": (), "boot_reason8266": (4,), "boot_reason32": (12, "esp32_wroom32_lab"), "wifi32": ("192.0.2.10", -55, 78), "wifi8266": ("192.0.2.10", -55),
     "api_ok": ("abcd1234ef", "present"), "api_rejected": (404, 12, "registration refused by the server", "", 3600),
     "api_failed": ("abcd1234ef", 500, 3, "server error", 60), "poc": (3, 200, "true"), "wg": ("ab12cd34", "10.0.0.1", 51820),
     "socks5": ("10.77.1.1", 1080, "server:10.77.0.1/32,subnet:10.77.1.1/24", 4, 1, 1, 0, 500),
     "health": (30, 150000, 90000, -55, "up", 100),
     "ui_probe": (0, 0, "none", "none", 0, "none", 0, 4, ""), "ui_scope": ("I2cDefault", "21,22", "1", 0),
     "ui_none": ("NONE", "none", "none") + ("-",) * 14, "ui_off": (),
-    "ota_check": ("0.4.34", "0.4.35", "update"), "ota_download": (100, 1500), "ota_applied": ("0.4.35",), "ota_attempt": (1, "0.4.35", 3), "ota_confirmed": ("0.4.35",),
+    "ota_check": ("0.4.34", "0.4.35", "update"), "ota_download": (100, 1500), "ota_applied": ("0.4.35",), "ota_attempt": (1, "0.4.35", 3), "ota_first_boot": ("0.4.35", 1, 3), "ota_crash_evidence": ("0.4.35", "no"), "ota_keeps_strikes": ("0.4.35", "no", "yes"), "ota_confirmed": ("0.4.35",),
 }
 
 
@@ -259,6 +280,10 @@ def marker_pin_check(root, table=None):
                 continue
             if not rx.search(line):
                 probs.append("%s: the analyze regex does not match the firmware's own line %r" % (key, line[:80]))
+            elif key == "banner":
+                tail = BANNER_TAIL.search(line)
+                if tail is None or tail.groups() != rx.search(line).groups():
+                    probs.append("banner: BANNER_TAIL does not read the firmware's own line %r the same way as BANNER" % line[:80])
     return probs, dict(markers=len(table), literal_checks=n_files)
 
 
@@ -296,11 +321,41 @@ class Report:
         return [r for r in self.rows if r[1] == "FAIL"]
 
 
+def banner_at(lines, i):
+    """The boot banner carried by lines[i] as a Match of BANNER or BANNER_TAIL (same groups ver / chip / mac / key), or None. A line with the intact `FRY boot `
+    prefix is a banner; a line with only the tail (ESP8266 ROM noise in front of it) is a banner only when lines[i + 1] is the clean `[boot] reset_reason=N` line."""
+    m = BANNER.search(lines[i])
+    if m:
+        return m
+    m = BANNER_TAIL.search(lines[i])
+    if m and i + 1 < len(lines) and RESET_REASON.match(lines[i + 1]):
+        return m
+    return None
+
+
+class BootWatch:
+    """banner_at() for the live capture, one line at a time: feed(line) is True on the line that completes a boot banner (the banner itself, or - when the
+    prefix was garbled - the clean `[boot] reset_reason=` line after it). Empty lines are ignored, as analyze ignores them."""
+
+    def __init__(self):
+        self.pending = False
+
+    def feed(self, ln):
+        if not ln.strip():
+            return False
+        if BANNER.search(ln):
+            self.pending = False
+            return True
+        done = self.pending and RESET_REASON.match(ln) is not None
+        self.pending = BANNER_TAIL.search(ln) is not None
+        return done
+
+
 def split_segments(lines):
-    """Boot segments, each started by a `FRY boot v...` banner. Lines before the first banner form segment 0 with ver None."""
+    """Boot segments, each started by a boot banner (banner_at). Lines before the first banner form segment 0 with ver None."""
     segs = [dict(ver=None, chip=None, mac=None, key=None, lines=[], idx=0)]
-    for ln in lines:
-        m = BANNER.search(ln)
+    for i, ln in enumerate(lines):
+        m = banner_at(lines, i)
         if m:
             segs.append(dict(ver=m.group("ver"), chip=m.group("chip"), mac=m.group("mac"), key=m.group("key"), lines=[ln], idx=len(segs)))
         else:
@@ -338,17 +393,12 @@ def offending(bad):
     return "%d offending line(s); first: %s" % (len(bad), redact(bad[0]).strip()[:200]) if bad else "0 offending line(s)"
 
 
-WG1_ESP8266_REFUSAL = ("--bench-topology wg1 cannot be combined with --profile esp8266: the ESP8266 release gate (RELEASE-RUNBOOK step 3) needs a board that registers "
-                       "with the production hardwareapi; a refused register call (the wg1 bench topology) is not a way to pass it")
-
-
 def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolerance=2, lab_baseline=False, bench_topology=None):
     """texts: list of capture texts in time order. Returns Report.
     lab_baseline: the baseline image is a *_lab build, so its boot must show `[serial] ready` (also implied by a capture header with set_ota_url=yes). Not asked for the
     prod-like esp8266_test canary of RUNBOOK step 4. bench_topology="wg1": the bench boards register against the WG1 provisioning service (answers 404): the hwapi markers
-    become REPORTED-N/A and the register outcome must merely be the same before and after the OTA; NOT proof of hwapi registration."""
-    if bench_topology == "wg1" and profile == "esp8266":
-        raise ValueError(WG1_ESP8266_REFUSAL)
+    become REPORTED-N/A and the register outcome must merely be the same before and after the OTA; NOT proof of hwapi registration. Every profile, the
+    ESP8266 one included (its bench board uses the same WG1 apiBase: `api: register rejected http=404`, `poc: slot=99 put=404 lease=false`)."""
     rep = Report()
     prof = PROFILES[profile]
     raw_lines = []
@@ -365,6 +415,10 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
     segs = split_segments(lines)
     boots = [s for s in segs if s["ver"] is not None]
     rep.add("a boot banner is present", bool(boots), "no `FRY boot v...` line")
+    n_rr = [sum(1 for x in sg["lines"] if RESET_REASON.match(x)) for sg in segs]
+    hidden = sum(n for sg, n in zip(segs, n_rr) if sg["ver"] is None) + sum(max(0, n - 1) for sg, n in zip(segs, n_rr) if sg["ver"] is not None)
+    rep.add("every `[boot] reset_reason=` line has a boot banner of its own (a banner garbled beyond reading would hide a boot)", hidden == 0,
+            "%d `[boot] reset_reason=` line(s) without a recognised banner (before the first banner, or a second one in a boot): judge the capture by hand" % hidden)
     if not boots:
         return rep
     last = boots[-1]
@@ -417,6 +471,11 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
                 % ("%ds" % ups[-1] if ups else "none", SETTLE_HINT))
         bad = [x for s in boots[1:] for x in s["lines"] if OTA_BAD.search(x)]
         rep.add("no rollback / strike / abort line after the update (boot-fail limit, ROLLBACK IMPOSSIBLE, no other OTA slot, ...)", not bad, offending(bad))
+        again = [x for x in all_lines if any((m := rx.search(x)) and m.group("v") == ver_to and int(m.group("n")) >= 2 for rx in (INSTALL_ATTEMPT, FIRST_BOOT_ATTEMPT))
+                 or ((m := RECORD_EVIDENCE.search(x)) and m.group("v") == ver_to)]
+        rep.add("a FIRST install attempt of %s (no `install attempt N` / `first boot ... (N/M attempts)` with N >= 2, no `crash evidence for` / `keeps strikes for` line: "
+                "an earlier attempt left a record, and a repeated attempt is not a first-OTA proof)" % ver_to,
+                not again, "%s - NVS still holds the install-attempt record of an earlier run: BENCH-OTA.md 'START OVER' (it clears only after `ota: probation over`)" % offending(again))
     else:
         bad = [x for x in last["lines"] if OTA_BAD.search(x)]
         rep.add("no rollback / strike / abort line in the last boot", not bad, offending(bad))
@@ -482,7 +541,7 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
         else:
             rep.add("wg1 topology: the last boot shows a register outcome line (api: registered / register rejected http=N / registration failed http=N)", bool(new_out), "no `api:` register line")
     if mode == "ota" and wg1_mask:
-        rep.na("PoC before the OTA", "wg1 bench topology: no hwapi, no `poc:` lines")
+        rep.na("PoC before the OTA", "wg1 bench topology: no hwapi, so `poc:` lines (if any: put=404 lease=false) are not judged")
     elif mode == "ota":
         pre = [POC.search(x) for s in boots[:-1] for x in s["lines"] if POC.search(x)]
         if pre:
@@ -598,6 +657,7 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
     deadline = t0 + seconds
     last_progress = t0
     ready_seen = False
+    boot_watch = BootWatch()
     ack_ok = re.compile(r'\[serial\] \{"status":"ok","cmd":"set_ota_url"\}')
     ack_err = re.compile(r'\[serial\] \{"status":"error"')
     while now() < deadline:
@@ -607,7 +667,7 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
             ln = clean(raw.decode("utf-8", "replace"))
             outf.write(redact(ln) + "\n")
             stats["lines"] += 1
-            if BANNER.search(ln):
+            if boot_watch.feed(ln):
                 stats["boots"] += 1
                 stats["health"] = 0
                 stats["confirmed"] = False
@@ -713,10 +773,11 @@ def main_capture(a):
 KEYMASK = "FEM-…ABCD"
 
 
-def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2cDefault pins=21,22 idle=1 recover=0", ms_old=4, ms_new=4, lab=True, topology=None):
+def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2cDefault pins=21,22 idle=1 recover=0", ms_old=4, ms_new=4, lab=True, topology=None, reason=False):
     """A synthetic, healthy capture of an OTA from `frm` to `to`: no key material, but every marker line is the firmware's own printf format (FW_FMT).
     lab=False is a prod-like baseline (no `[serial] ready`, e.g. the esp8266_test canary); topology="wg1" is the bench topology where the register call is
-    answered with a 404 by the WG1 provisioning service (`api: register rejected http=404`, no `poc:` line)."""
+    answered with a 404 by the WG1 provisioning service (`api: register rejected http=404`, no `poc:` line). reason=True adds the `[boot] reset_reason=` line the
+    firmware prints right after the banner (the ESP8266 noisy-banner tests need it)."""
     L = []
     esp32 = profile in ("esp32", "esp32c3")
     ui = profile == "esp32"
@@ -726,6 +787,8 @@ def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2
         if esp32:
             L.append("%s,boot:0x13 (SPI_FAST_FLASH_BOOT)" % reset)
         L.append(fw_line("banner", ver, chip, "02:00:00:00:00:01", KEYMASK))
+        if reason:
+            L.append(fw_line("boot_reason32", 12, "esp32_wroom32_lab") if esp32 else fw_line("boot_reason8266", 4))
         if ver == frm and lab:
             L.append(fw_line("serial_ready"))  # the baseline is a *_lab image: fry_serial_init prints this (the capture waits for it before set_ota_url)
         L.append("[boot] ready")
@@ -1135,14 +1198,33 @@ def selftest(fw_root=None):
         report("control (wg1 topology): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
     r = verdict(golden("esp32c3", topology="wg1"), "esp32c3", bench_topology="wg1")
     report("wg1 topology: the esp32c3 profile passes a healthy 404-register capture", not r.failed and any(x[1] == "N/A" for x in r.rows), str([x[0][:50] for x in r.failed]))
-    # review B7 F4 / B6-3: the ESP8266 release gate is not a wg1 gate
-    try:
-        analyze_text([golden("esp8266", topology="wg1")], "esp8266", "ota", "0.4.34", "0.4.35", lab_baseline=True, bench_topology="wg1")
-        refused = None
-    except ValueError as ex:
-        refused = str(ex)
-    report("wg1 topology with --profile esp8266 is REFUSED (ValueError naming the profile and the production hardwareapi), not judged",
-           refused is not None and "esp8266" in refused and "production hardwareapi" in refused, refused)
+    # fix round 5: the ESP8266 bench board uses the same WG1 apiBase (`api: register rejected http=404`, `poc: slot=99 put=404 lease=false`), so wg1 applies to every profile
+    r = verdict(golden("esp8266", topology="wg1"), "esp8266", bench_topology="wg1")
+    na8 = [x[0] for x in r.rows if x[1] == "N/A"]
+    report("wg1 topology with --profile esp8266: a healthy 404-register capture passes; api: / poc: / PoC-before-the-OTA are REPORTED-N/A (never PASS), the outcome row is a PASS",
+           not r.failed and len(na8) == 3 and any(x.startswith("last boot: api") for x in na8) and any(x.startswith("last boot: poc") for x in na8)
+           and any(x == "PoC before the OTA" for x in na8) and any(x[1] == "PASS" and "register outcome is identical" in x[0] for x in r.rows)
+           and "NOT proof of hwapi registration" in (r.note or ""), str([x[0][:50] for x in r.failed] + na8))
+    r = verdict(golden("esp8266", topology="wg1"), "esp8266")
+    report("control (esp8266): the same 404 capture WITHOUT --bench-topology wg1 fails the api: and poc: rows (the flag is the only excuse)",
+           any(x[0].startswith("last boot: api") for x in r.failed) and any(x[0].startswith("last boot: poc") for x in r.failed), str([x[0][:50] for x in r.failed]))
+    for name, fn, expect in (
+            ("the new boot's register http code differs from the old boot's", lambda t: mutate_last(t, "api: register rejected http=404", "api: register rejected http=500"), "register outcome"),
+            ("the new boot prints no register outcome", lambda t: mutate_last(t, fw_line("api_rejected", 404, 12, "registration refused by the server", "", 3600) + "\n", ""), "register outcome"),
+            ("only 5 health lines", lambda t: golden("esp8266", health=5, topology="wg1"), "consecutive"),
+            ("the new image never confirmed", lambda t: mutate(t, fw_line("ota_confirmed", "0.4.35") + "\n", ""), "confirmed")):
+        r = verdict(fn(golden("esp8266", topology="wg1")), "esp8266", bench_topology="wg1")
+        report("control (esp8266, wg1 topology): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
+    reg8 = golden("esp8266")
+    r = verdict(reg8, "esp8266", bench_topology="wg1")
+    report("esp8266 + wg1 flag + a capture where the board registered: api: and poc: are judged like any capture (PASS rows, no N/A)",
+           not r.failed and not any(x[1] == "N/A" for x in r.rows) and any(x[1] == "PASS" and x[0].startswith("last boot: api") for x in r.rows)
+           and any(x[1] == "PASS" and x[0].startswith("last boot: poc") for x in r.rows) and "judged like any capture" in (r.note or ""), str([x[0][:50] for x in r.failed]))
+    for name, bad_reg, expect in (
+            ("token=absent on the new boot", mutate_last(reg8, "token=present", "token=absent"), "last boot: api"),
+            ("poc put=500 lease=false on the new boot", mutate_last(reg8, fw_line("poc", 3, 200, "true"), fw_line("poc", 3, 500, "false")), "last boot: poc")):
+        r = verdict(bad_reg, "esp8266", bench_topology="wg1")
+        report("control (esp8266, wg1 flag, board registers): %s -> FAIL on %r" % (name, expect), any(expect in x[0] for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
     r = verdict(golden("esp8266"), "esp8266")
     report("control: the esp8266 profile without the topology flag still passes a healthy registered capture", not r.failed, str([x[0][:50] for x in r.failed]))
     # review B7 F3: wg1 does not mask a token / PoC regression on a board that DOES register
@@ -1166,6 +1248,110 @@ def selftest(fw_root=None):
     report("wg1 flag, mixed captures (one boot registered, the other was rejected): no N/A rows (the hwapi rows are judged), and the outcome row fails",
            not any(x[1] == "N/A" for x in r_a.rows + r_b.rows) and any("register outcome" in x[0] for x in r_a.failed) and any("register outcome" in x[0] for x in r_b.failed)
            and any(x[0].startswith("last boot: api") for x in r_b.failed), str([x[0][:40] for x in r_a.failed + r_b.failed]))
+    # fix round 5: the ESP8266 boot-ROM noise garbles the `FRY boot ` prefix of a banner (real bench capture, test/fixtures/esp8266_ota_bench_*.log). The tail
+    # `v<semver> chip= mac= minerkey=` counts as a banner only when the clean `[boot] reset_reason=N` line follows; every control below must still FAIL.
+    NOISE = "rl\x0c\ufffd\ufffd\x1cb\ufffd`\ufffdFD\ufffd\ufffd\ufffd"
+    nb = fw_line("banner", "0.4.35", "ESP8266", "02:00:00:00:00:01", KEYMASK)
+    rr8 = fw_line("boot_reason8266", 4)
+    tail35 = " v0.4.35 chip=ESP8266 mac=02:00:00:00:00:01 minerkey=" + KEYMASK
+
+    def noisy(text, ver):
+        return mutate(text, "FRY boot v%s " % ver, NOISE + " v%s " % ver)
+    base8 = golden("esp8266", topology="wg1", reason=True)
+    r = verdict(base8, "esp8266", bench_topology="wg1")
+    report("esp8266 golden with a `[boot] reset_reason=` line after each banner passes (control for the noisy-banner cases)", not r.failed, str([x[0][:50] for x in r.failed]))
+    for what, text in (("the new image's banner", noisy(base8, "0.4.35")), ("the baseline's banner", noisy(base8, "0.4.34")), ("both banners", noisy(noisy(base8, "0.4.34"), "0.4.35"))):
+        r = verdict(text, "esp8266", bench_topology="wg1")
+        report("noisy banner: boot-ROM noise in front of %s (a clean reset_reason line follows) still counts as a boot: the capture passes" % what, not r.failed, str([x[0][:50] for x in r.failed]))
+    noisy_both = noisy(noisy(base8, "0.4.34"), "0.4.35")
+    sg = split_segments([x for x in noisy_both.splitlines() if x.strip()])
+    report("noisy banner: the boot segments are v0.4.34 then v0.4.35 and the tail fields are read (chip, mac, masked key)",
+           [x["ver"] for x in sg if x["ver"]] == ["0.4.34", "0.4.35"] and sg[-1]["chip"] == "ESP8266" and sg[-1]["mac"] == "02:00:00:00:00:01" and sg[-1]["key"] == KEYMASK, [(x["ver"], x["chip"]) for x in sg])
+    for name, text, expect in (
+            ("a garbled banner with no reset_reason line after it is not a boot", noisy(mutate_last(base8, rr8 + "\n", ""), "0.4.35"), "at least two boots"),
+            ("a garbled banner whose reset_reason line is itself noisy (not clean) is not a boot", noisy(mutate_last(base8, rr8 + "\n", NOISE + rr8 + "\n"), "0.4.35"), "at least two boots"),
+            ("a reset_reason line with no banner (banner line gone) is not a boot", mutate_last(base8, nb + "\n", ""), "at least two boots"),
+            ("a banner tail cut short (no minerkey) followed by reset_reason is not a boot", mutate_last(base8, nb, NOISE + " v0.4.35 chip=ESP8266 mac=02:00:00:00:00:01"), "at least two boots"),
+            ("a banner tail with a broken mac followed by reset_reason is not a boot", mutate_last(base8, nb, NOISE + " v0.4.35 chip=ESP8266 mac=02:00:00:00 minerkey=" + KEYMASK), "at least two boots"),
+            ("a banner tail glued to a word (`Xv0.4.35`) is not a boot", mutate_last(base8, nb, NOISE + "X" + tail35.strip()), "at least two boots"),
+            ("a banner tail whose version is not a semver is not a boot", mutate_last(base8, nb, NOISE + " v0.4 chip=ESP8266 mac=02:00:00:00:00:01 minerkey=" + KEYMASK), "at least two boots"),
+            ("the new image never booted, a ROM-dump line mid-boot holds a whole banner tail (next line is not reset_reason): still the old image",
+             mutate_last(mutate(base8, "FRY boot v0.4.35", "FRY boot v0.4.34"), "[boot] ready", NOISE + tail35 + "\n[boot] ready"), "last boot runs"),
+            ("the new image never booted, a cut-short banner tail followed by a clean reset_reason line: still the old image",
+             mutate_last(mutate(base8, "FRY boot v0.4.35", "FRY boot v0.4.34"), "[boot] ready", NOISE + " v0.4.35 chip=ESP8266 mac=\n" + rr8 + "\n[boot] ready"), "last boot runs"),
+            ("a second boot of the new image whose banner is noisy (boot loop)", base8 + NOISE + tail35 + "\n" + rr8 + "\n", "exactly once"),
+            ("two boots of the new image, both with noisy banners (boot loop)", noisy(base8, "0.4.35") + NOISE + tail35 + "\n" + rr8 + "\n", "exactly once"),
+            ("a noisy banner with another board's mac", mutate_last(noisy(base8, "0.4.35"), "mac=02:00:00:00:00:01", "mac=02:00:00:00:00:59"), "identical on every boot"),
+            ("a reset_reason line hidden in a boot (a second boot whose banner is unreadable)", mutate_last(base8, "[boot] ready", rr8 + "\n[boot] ready"), "reset_reason"),
+            ("a reset_reason line BEFORE the first banner (a boot whose banner is unreadable, at the start of the capture)", rr8 + "\n" + base8, "reset_reason")):
+        r = verdict(text, "esp8266", bench_topology="wg1")
+        report("control (noisy banner): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
+    bw = BootWatch()
+    seq = [("a clean banner is a boot at once", fw_line("banner", "0.4.35", "ESP8266", "02:00:00:00:00:01", KEYMASK), True),
+           ("the garbled tail alone is not yet a boot", NOISE + tail35, False), ("an empty line between is ignored", "", False), ("the clean reset_reason line completes it", rr8, True),
+           ("a reset_reason line alone is nothing", rr8, False), ("a garbled tail ...", NOISE + tail35, False), ("... followed by another line is dropped", "[boot] ready", False),
+           ("a reset_reason line after that is nothing", rr8, False), ("a garbled tail ...", NOISE + tail35, False), ("... followed by a noisy reset_reason is dropped", NOISE + rr8, False)]
+    got = [bw.feed(ln) for _name, ln, _want in seq]
+    report("BootWatch (the live capture) applies the same rule line by line: " + "; ".join(x[0] for x in seq[:4]), got == [x[2] for x in seq], got)
+    # the real bench capture of an ESP8266 OTA 0.4.34 -> 0.4.35 (test/fixtures, key / mac / LAN address redacted): the gate must read it
+    fx_path = os.path.join(fw_root or DEFAULT_FW_ROOT, "test", "fixtures", "esp8266_ota_bench_0.4.34_to_0.4.35.log")
+    try:
+        with open(fx_path, encoding="utf-8", errors="replace") as f_fx:
+            fx = f_fx.read()
+    except OSError as ex:
+        fx = None
+        report("the real ESP8266 bench capture fixture is readable", False, "%s: %s" % (fx_path, ex))
+    if fx is not None:
+        fxl = [clean(x) for x in fx.splitlines() if x.strip()]
+        strict_only = [x for x in fxl if BANNER.search(x)]
+        fvers = [x["ver"] for x in split_segments(fxl) if x["ver"]]
+        report("real capture: the intact-prefix rule alone sees ONE banner (the defect: the last boot looked like 0.4.34); banner_at sees v0.4.34 then v0.4.35", len(strict_only) == 1 and fvers == ["0.4.34", "0.4.35"], (len(strict_only), fvers))
+        macs = set(re.findall(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", fx))
+        report("real capture fixture is redacted: no miner key, only the placeholder mac, only the masked placeholder key", not FULL_KEY.search(fx) and macs == {"02:00:00:00:00:01"}
+               and set(re.findall(r"minerkey=(\S+)", fx)) == {KEYMASK}, (sorted(macs), set(re.findall(r"minerkey=(\S+)", fx))))
+        rf = analyze_text([fx], "esp8266", "ota", "0.4.34", "0.4.35", bench_topology="wg1")
+        nafx = [x[0] for x in rf.rows if x[1] == "N/A"]
+        report("real capture, wg1 topology: 0 failed checks; api: / poc: / PoC-before-the-OTA are REPORTED-N/A; the register outcome (rejected http=404) is the same on both boots",
+               not rf.failed and len(nafx) == 3 and any(x[1] == "PASS" and "register outcome is identical" in x[0] for x in rf.rows), str([x[0][:50] for x in rf.failed] + nafx))
+        r0 = analyze_text([fx], "esp8266", "ota", "0.4.34", "0.4.35")
+        report("real capture WITHOUT the topology flag: exactly the api: token and poc: rows fail (the banner rows pass; the flag is the only excuse)",
+               sorted(x[0][:14] for x in r0.failed) == ["last boot: api", "last boot: poc"], str([x[0][:50] for x in r0.failed]))
+        rr_lines = [x for x in fxl if x.startswith("[boot] reset_reason=")]
+        noisy_line = next(x for x in fx.splitlines() if " v0.4.35 chip=" in x)
+        for name, text, expect in (
+                ("the new boot's reset_reason line removed (its banner is only the noisy tail)", mutate(fx, rr_lines[-1] + "\n", ""), "at least two boots"),
+                ("the noisy banner of the new boot removed (its reset_reason line stays)", mutate(fx, noisy_line + "\n", ""), "at least two boots"),
+                ("the new boot twice (boot loop; both banners noisy)", mutate(fx, rr_lines[-1] + "\n", rr_lines[-1] + "\n" + NOISE + " " + noisy_line.strip() + "\n" + rr_lines[-1] + "\n"), "exactly once"),
+                ("the first boot line says (2/3 attempts): a repeated attempt is not a first-OTA proof", mutate(fx, "(1/3 attempts)", "(2/3 attempts)"), "FIRST install attempt"),
+                ("the confirmation removed", mutate(fx, "ota: 0.4.35 confirmed\n", ""), "confirmed"),
+                ("a rollback line after the apply", mutate(fx, "ota: 0.4.35 confirmed\n", "ota: 0.4.35 confirmed\nota: 0.4.34 was rolled back - running 0.4.34, strike 1/3 for 0.4.35\n"), "rollback / strike")):
+            r1 = analyze_text([text], "esp8266", "ota", "0.4.34", "0.4.35", bench_topology="wg1")
+            report("control (real capture): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r1.failed), "failed checks: %s" % ([x[0][:50] for x in r1.failed] or "NONE"))
+    # review B9 F4: a repeated install attempt of the image under test is not a first-OTA proof (the doc says so; the gate now agrees)
+    for prof, line, expect_fail in (
+            ("esp32", "ota: install attempt 2 of 0.4.35 (decision at attempt 3)", True),
+            ("esp32", "ota: install attempt 3 of 0.4.35 (decision at attempt 3)", True),
+            ("esp32", "ota: install attempt 2 of 0.4.35 - no crash evidence and an earlier attempt reached the API, confirmed at once", True),
+            ("esp8266", "ota: first boot 0.4.35 - awaiting confirmation (2/3 attempts)", True),
+            ("esp8266", "ota: install attempt 2 of 0.4.35 (decision at attempt 3)", True),
+            ("esp32", "ota: crash evidence for 0.4.35: no", True),
+            ("esp32", "ota: crash evidence for 0.4.35: unavailable", True),
+            ("esp32", "ota: previous image keeps strikes for 0.4.35: no, earlier attempt reached the API: yes", True),
+            ("esp8266", "ota: crash evidence for 0.4.35: no", True),
+            ("esp32", "ota: crash evidence for 0.4.34: no", False),  # the baseline image's own record: another version
+            ("esp32", "ota: install attempt 2 of 0.4.34 (decision at attempt 3)", False),  # another version: not the image under test
+            ("esp32", "ota: install attempt 1 of 0.4.35 (decision at attempt 3)", False),
+            ("esp8266", "ota: first boot 0.4.35 - awaiting confirmation (1/3 attempts)", False)):
+        r = verdict(mutate(golden(prof), "ota: 0.4.35 confirmed\n", line + "\nota: 0.4.35 confirmed\n"), prof)
+        row = [x for x in r.failed if x[0].startswith("a FIRST install attempt")]
+        report("%s: `%s` %s the `a FIRST install attempt` row" % (prof, line[:62], "FAILS" if expect_fail else "does not fail"), bool(row) == expect_fail,
+               str([x[0][:40] for x in r.failed]))
+    r = verdict(mutate(golden("esp32"), "ota: 0.4.35 confirmed\n", "ota: install attempt 2 of 0.4.35 (decision at attempt 3)\nota: 0.4.35 confirmed\n"), mode="boot")
+    report("(mode boot) there is no first-attempt row (a later boot is judged on its own markers)", not any(x[0].startswith("a FIRST install attempt") for x in r.rows), str([x[0][:40] for x in r.rows][:3]))
+    r = verdict(mutate(golden("esp32"), "ota: 0.4.35 confirmed\n", "ota: install attempt 2 of 0.4.35 (decision at attempt 3)\nota: 0.4.35 confirmed\n"))
+    arow = [x for x in r.failed if x[0].startswith("a FIRST install attempt")]
+    report("the first-attempt row names the offending line and the way out (BENCH-OTA START OVER, `ota: probation over`)",
+           bool(arow) and "install attempt 2 of 0.4.35" in arow[0][2] and "START OVER" in arow[0][2] and "probation over" in arow[0][2], str(arow)[:200])
     # review B6-2: the strike row prints the offending line
     strike = "ota: previous image keeps strikes for 0.4.35: yes, earlier attempt reached the API: no"
     confirmed_line = fw_line("ota_confirmed", "0.4.35") + "\n"
@@ -1257,6 +1443,13 @@ def selftest(fw_root=None):
     code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(1) + [bnr("0.4.35")] + hl(3), url)
     report("a reset after the confirmation (a new banner) restarts the confirmation and the health count: no stop",
            not early and not st_["confirmed"] and st_["boots"] == 3, (st_, early))
+    # the live capture: a noisy banner + reset_reason after the confirmation is a reset (restarts the confirmation and the health count); a noisy tail alone is not
+    noisy_b = NOISE.encode() + b" v0.4.35 chip=ESP32 mac=02:00:00:00:00:01 minerkey=" + KEYMASK.encode() + b"\r\n"
+    rr_b = b"[boot] reset_reason=4\r\n"
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(1) + [noisy_b, rr_b] + hl(3), url)
+    report("capture: a reset whose banner is noisy (clean reset_reason after it) restarts the confirmation and the health count: no stop", not early and not st_["confirmed"] and st_["boots"] == 3, (st_, early))
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(1) + [noisy_b] + hl(3), url)
+    report("capture: a noisy tail with no reset_reason line after it is not a reset (control: the confirmation stands, the capture stops)", early and st_["confirmed"] and st_["boots"] == 2, (st_, early))
     code_, st_, early = stop_case([bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(2), None)
     report("a capture that joined an OTA in flight (no --set-ota-url, no apply seen) stops on the confirmation of its boot", early and st_["confirmed"], (st_, early))
     report("capture's --seconds default covers the settle window (1500)", ('"--seconds", type=int, default=' + "1500") in src_self_text())
@@ -1302,9 +1495,11 @@ def selftest(fw_root=None):
         rc_a, _ = cli(td, "m.log", golden("esp32", ms_new=10), *o32)
         rc_b, out_b = cli(td, "m.log", golden("esp32", ms_new=10), *o32, "--ms-tolerance", "10")
         report("cli: --ms-tolerance reaches the analysis (a probe 6 ms slower fails at the default 2, passes at 10)", rc_a == 1 and rc_b == 0, (rc_a, rc_b, out_b[-200:]))
-        rc_a, out_a = cli(td, "e.log", golden("esp8266", topology="wg1"), *o8, "--lab-baseline", "--bench-topology", "wg1")
-        report("cli: --bench-topology wg1 with --profile esp8266 exits 2 with a REFUSED message and judges nothing (no RESULT line)",
-               rc_a == 2 and "REFUSED" in out_a and "production hardwareapi" in out_a and "RESULT" not in out_a, (rc_a, out_a[-200:]))
+        rc_a, out_a = cli(td, "e.log", golden("esp8266", topology="wg1"), *o8, "--lab-baseline")
+        rc_b, out_b = cli(td, "e.log", golden("esp8266", topology="wg1"), *o8, "--lab-baseline", "--bench-topology", "wg1")
+        report("cli: --bench-topology wg1 with --profile esp8266: the 404 capture fails by default (exit 1) and passes with the flag (exit 0, REPORTED-N/A, NOT proof of hwapi registration)",
+               rc_a == 1 and rc_b == 0 and "reported N/A" in out_b and "NOT proof of hwapi registration" in out_b and "REFUSED" not in out_b,
+               (rc_a, rc_b, out_b[-200:]))
         rc_a, out_a = cli(td, "n.log", golden("esp32"), "--profile", "esp32", "--mode", "ota", "--to", "0.4.35")
         report("cli: --mode ota without --from is refused (exit 2), nothing is judged", rc_a == 2 and "RESULT" not in out_a, (rc_a, out_a[-200:]))
     with open(os.path.realpath(__file__), encoding="utf-8") as me:
@@ -1366,11 +1561,7 @@ def main():
         except OSError as e:
             print("cannot read %s: %s" % (p, e))
             return 2
-    try:
-        rep = analyze_text(texts, a.profile, a.mode, a.ver_from, a.ver_to, a.min_health, a.ms_tolerance, a.lab_baseline, a.bench_topology)
-    except ValueError as ex:
-        print("REFUSED: %s" % ex)
-        return 2
+    rep = analyze_text(texts, a.profile, a.mode, a.ver_from, a.ver_to, a.min_health, a.ms_tolerance, a.lab_baseline, a.bench_topology)
     render(rep)
     return 1 if rep.failed else 0
 
