@@ -252,14 +252,17 @@
       <li class="board-card" data-board="esp32"><img src="img/esp32-wroom.webp" width="88" height="66" loading="lazy" alt="ESP32 WROOM development board shown sideways: USB-C port, BOOT and EN buttons, and a metal-shielded ESP32-WROOM module" /><span>ESP32 WROOM<small> &mdash; headless, OLED or CYD touchscreen, one firmware</small></span></li>
       <li class="board-card" data-board="esp32-s3"><img src="img/esp32-s3.svg" width="88" height="66" loading="lazy" alt="Illustration of an ESP32-S3 development board with an ESP32-S3 module, two USB-C ports, BOOT and RESET buttons and two rows of pin headers" /><span>ESP32-S3<small> &mdash; headless, TFT or capacitive touch, one firmware</small></span></li>
       <li class="board-card" data-board="esp32-c3"><img src="img/esp32c3-super-mini.webp" width="88" height="66" loading="lazy" alt="ESP32-C3 Super Mini board with a USB-C port, BOOT and reset buttons and two loose pin header strips" /><span>ESP32-C3 Super Mini</span></li>
-      <li class="board-card" data-board="esp8266"><img src="img/esp8266.webp" width="88" height="66" loading="lazy" alt="NodeMCU ESP8266 development board with a micro-USB port" /><span>ESP8266</span></li>
+      <li class="board-card" data-board="esp8266"><img src="img/esp8266.webp" width="88" height="66" loading="lazy" alt="NodeMCU ESP8266 development board with a micro-USB port" /><span>ESP8266<small> &mdash; installs 0.3.3 (0.4 is not out for this chip yet)</small></span></li>
       <li class="board-card" data-board="pico"><img src="img/pico-w.webp" width="88" height="66" loading="lazy" alt="Raspberry Pi Pico W board with a metal Wi-Fi module" /><span>Raspberry Pi Pico W / Pico 2 W</span></li>
       <li class="board-card" data-board="bk7231n"><img src="img/bk7231n.svg" width="88" height="66" loading="lazy" alt="Illustration of a BK7231N Wi-Fi module with generic castellated edge pads" /><span>BK7231N</span></li>
-      <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD (flash ESP32, then pick the CYD screen)</span></li>
+      <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD (flash ESP32, then pick the CYD screen)<small> &mdash; the screen chooser is on the all-boards button</small></span></li>
     </ul>
     <p class="note">The chip is detected automatically over USB/serial &mdash; there is no board menu.
-    After an ESP32 or ESP32-S3 install you pick the screen (none, OLED, CYD, TFT or touch) in the same
-    dialog; one firmware serves every screen variant.</p>
+    The screen chooser (ESP32: none, OLED or CYD; ESP32-S3: none, OLED, TFT or capacitive touch) appears
+    in the install dialog only with the <strong>Connect &amp; Flash (all boards)</strong> button. The other
+    two buttons install the same firmware without the chooser, and the board then detects its screen by
+    itself, as if you had picked &ldquo;No screen / auto-detect&rdquo;. One firmware serves every screen
+    variant.</p>
   </section>
 
   <!-- ESP Web Tools reads manifest.json itself, detects the chip over the serial connection and
@@ -276,8 +279,9 @@
   <!-- Firmware 0.4 is held back for ESP8266 until a real board has passed. Its 0.3.3 parts live in
        fw/hold/ with their own manifest (manifest-hold.json), which no release tooling ever
        rewrites; manifest.json above lists the same parts for that chip. -->
-  <p class="note"><strong>ESP8266?</strong> Firmware 0.4 is not out for this chip yet. This button
-  always installs its last release, 0.3.3.</p>
+  <p class="note"><strong>ESP8266?</strong> Firmware 0.4 is not out for this chip yet, so an ESP8266 gets
+  its last release, 0.3.3, from every button on this page &mdash; the 0.4.x version at the top of this
+  page is for the other boards. This button is the dedicated ESP8266 one and always installs 0.3.3.</p>
   <esp-web-install-button manifest="manifest-hold.json">
     <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash 0.3.3 (ESP8266)</button>
     <span slot="unsupported" class="unsupported-msg">Web Serial requires Chrome or Edge on desktop</span>
@@ -288,7 +292,8 @@
        manifest-fry.json, which lists the same ESP builds as manifest.json plus Raspberry Pi Pico W / Pico 2 W (WebUSB) and
        BK7231N (Web Serial). The two buttons above stay as the plain ESP Web Tools path. -->
   <p class="note"><strong>Pico W, Pico 2 W or BK7231N?</strong> Use this button to install in the browser
-  (Chrome or Edge on desktop). The manual steps below remain as a fallback.</p>
+  (Chrome or Edge on desktop). The manual steps below remain as a fallback. This is also the only button
+  that offers the screen chooser after an ESP32 or ESP32-S3 install.</p>
   <esp-web-install-button manifest="manifest-fry.json">
     <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash (all boards)</button>
     <span slot="unsupported" class="unsupported-msg">Web Serial requires Chrome or Edge on desktop</span>
@@ -303,11 +308,11 @@
 
   <section id="otherBoards">
     <h2>Other boards</h2>
-    <p>These boards are not flashed from the button above. The browser flasher only lists chips it
-    can install straight from this page; the boards below use their own tools. Firmware files for
-    them are published on the
-    <a href="https://github.com/Fry-Networks/fry-firmware/releases" target="_blank" rel="noopener noreferrer">releases page</a>
-    once they ship &mdash; this page holds no binaries for them yet.</p>
+    <p>The <strong>Connect &amp; Flash (all boards)</strong> button above installs these boards straight
+    from this page. The first two buttons do not: they list only ESP chips. The manual steps below are
+    the fallback if your browser cannot do it (no WebUSB or Web Serial) or you prefer your own tools. The
+    same firmware files are published on the
+    <a href="https://github.com/Fry-Networks/fry-firmware/releases" target="_blank" rel="noopener noreferrer">releases page</a>.</p>
 
     <h3 id="board-pico">Raspberry Pi Pico W / Pico 2 W (UF2 drag-and-drop)</h3>
     <p>Fallback for the in-browser install above.</p>
@@ -395,13 +400,28 @@ const els = {
 
 let manifest = null;
 
+// While manifest.json lists the ESP8266 parts from fw/hold/, every button installs the held release on that chip, so the
+// version line must not read as if an ESP8266 got manifest.version. Returns the held version, or "" once ESP8266 has moved.
+async function heldEsp8266Version() {
+  try {
+    const parts = manifest.builds.find((b) => b.chipFamily === "ESP8266")?.parts ?? [];
+    if (!parts.length || !parts.every((p) => p.path.startsWith("fw/hold/"))) return "";
+    const res = await fetch(new URL("manifest-hold.json", document.baseURI).toString(), { cache: "no-store" });
+    if (!res.ok) return "";
+    return String((await res.json()).version || "");
+  } catch {
+    return "";
+  }
+}
+
 async function loadManifest() {
   try {
     const res = await fetch(MANIFEST_URL, { cache: "no-store" });
     if (!res.ok) throw new Error(`manifest.json fetch returned HTTP ${res.status}`);
     manifest = await res.json();
+    const held = await heldEsp8266Version();
     els.manifestStatus.textContent =
-      `Fry firmware v${manifest.version} — plug the board in and press Connect & Flash.`;
+      `Fry firmware v${manifest.version}${held ? ` (ESP8266: v${held})` : ""} — plug the board in and press Connect & Flash.`;
   } catch (err) {
     els.manifestStatus.textContent =
       "Firmware release info unavailable — flashing may fail until manifest.json is published.";
