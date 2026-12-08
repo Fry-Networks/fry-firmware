@@ -1,0 +1,160 @@
+# Bench OTA of a candidate image (LAN) and the headless continuity gate
+
+Operator procedure for putting a pre-publish candidate on a bench board over the air, from a LAN server that serves exactly the bytes under
+test, and deciding PASS / FAIL from the board's own serial log. Used by `docs/RELEASE-RUNBOOK.md` section 1 step 3 (the ESP8266 gate on the
+DRAFT's own `firmware-esp8266.bin`, before `--latest`) and for any bench run of a candidate. Nothing here needs the network beyond the bench
+LAN, nothing is published, no GitHub, no token.
+
+Tools (all in `tools/bench/`, standard library plus `pyserial` for `capture`; each has an offline selftest that runs with
+`python3 tools/test_bench_tools.py` and in CI):
+
+| file | job | writes to a board? |
+|---|---|---|
+| `tools/bench/serve_manifest.py` | serves `/manifest.json` + `/firmware-<env>.bin` over plain http to the board IP(s) you name | no (it is a server) |
+| `tools/bench/headless_gate.py capture` | logs the serial port; optionally sends the ONE documented line `{"cmd":"set_ota_url","url":"..."}` | only that line, only with `--set-ota-url` |
+| `tools/bench/headless_gate.py analyze` | decides PASS/FAIL from the capture (markers the firmware itself prints) | no (reads files) |
+| `tools/bench/headless_gate.py control` | negative control: a CYD capture must show the SPI probe the gate greps for | no |
+| `tools/bench/fry_test_bench.py` | FRY_TEST button runner for the V2 touch UI (test builds only; see its docstring) | FRY_TEST commands only |
+
+Images: `pio run -e <env>` writes `.pio/build/<env>/firmware.bin`. A bench board needs a **lab** build as its starting image
+(`esp32_wroom32_lab`, `esp8266_lab`): only lab builds (`FRY_SERIAL_PROVISION`) understand the `set_ota_url` serial command that points the
+board at the LAN manifest, and only they can take it back (`set_ota_url ""`). The board's manifest key is `FRY_BUILD_ENV`: `esp32_wroom32_lab`
+looks up `builds.esp32`, `esp8266_lab` looks up `builds.esp8266` (platformio.ini), so the server is given `--image esp32=<file>` /
+`--image esp8266=<file>` whichever image it hands out (the candidate's lab build, or the draft's prod `firmware-<env>.bin` for the release gate).
+`<from>` below is the version the bench board runs before the OTA, `<to>` the version under test.
+
+## 0. Offline pre-flight (no board, no port)
+
+```
+python3 tools/test_bench_tools.py
+```
+It runs the three selftests (`serve_manifest.py --selftest`, `headless_gate.py selftest`, `fry_test_bench.py --selftest`) and a control that a
+broken tool makes it fail. `headless_gate.py selftest` also greps `src/core/ota_client.cpp` and `lib/fry_core/ota_boot_flow.cpp`: every
+`ota:` log string must be classified as a rollback / strike / abort line (fails the gate) or as benign, so a new message cannot slip through.
+
+## 1. Addresses (never typed from memory)
+
+1. Board IP: it is in the board's own log, `wifi connected ip=<board-ip> rssi=...` (the first capture below shows it). The bench subnets differ per board.
+2. This machine's address on that board's subnet, resolved in the same shell that starts the server:
+   `ip -4 route get <board-ip>` prints `... dev <if> src <bind-ip>`; use that `src` as `--bind`. If there is no route, or `dev` is a
+   tailscale / VPN interface, STOP: the LAN path does not exist.
+3. The server refuses `0.0.0.0` / `::` / hostnames and every PUBLIC address: it binds that one address only, and only a private one:
+   RFC1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10 (tailscale), link-local 169.254/16, loopback. There is no override flag.
+
+## 2. Baseline on the board (USB, APP-ONLY, never `erase_flash`: the miner key lives in NVS)
+
+ESP32 WROOM (headless, key present): read-only first, then the app region only:
+```
+esptool --chip esp32 --port <port> flash_id                                  # read-only
+esptool --chip esp32 --port <port> read_flash 0x9000 0x5000 <dir>/nvs-before.bin   # read-only, 0600, contains secrets: never print
+esptool --chip esp32 --port <port> --baud 460800 write_flash 0x10000 <from-lab-image>/firmware.bin
+```
+ESP8266 (one slot, no rollback): `flash_id` first (read-only, confirm 4 MB), then the whole image at 0 (its firmware.bin is a complete 0x0 image):
+```
+esptool --chip esp8266 --port <port> flash_id
+esptool --chip esp8266 --port <port> --baud 460800 write_flash 0x0 <from-lab-image>/firmware.bin
+```
+`<from-lab-image>` is the `esp32_wroom32_lab` / `esp8266_lab` build of the previous release (the `<from>` version). Rollback for an ESP8266 that
+ends up broken: the same `write_flash 0x0` of that image.
+Close esptool before step 4: one process per port. The fenced ports (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyACM1`) are refused by
+`headless_gate.py capture` and `fry_test_bench.py` unless `--allow-fenced-port` is added: that is the operator's decision per board.
+
+## 3. Start the server (foreground, own terminal; it ends by itself)
+
+```
+python3 -I tools/bench/serve_manifest.py \
+    --bind <bind-ip-from-step-1> --port 8765 \
+    --allow-client <board-ip> --allow-client <bind-ip-from-step-1> \
+    --version <to> --image esp32=<image under test>/firmware.bin \
+    --exit-after-download esp32 --max-seconds 1500
+```
+For the ESP8266 use `--image esp8266=<file> --exit-after-download esp8266` (the manifest stays under the 4096-byte cap; the image must carry the
+version as a NUL-delimited string, which every firmware image does: the server refuses otherwise, and `0.4.3` does not pass for `0.4.35`).
+Both images may be served by one process (`--allow-client` for both board IPs, two `--image`), one OTA at a time.
+
+Self-check from this machine (the second `--allow-client` is only for this): `curl -sS http://<bind-ip>:8765/manifest.json` must print
+`{"firmware_version":"<to>","channel":"prod","builds":{"esp32":{"url":"http://<bind-ip>:8765/firmware-esp32.bin","sha256":"<64 hex>"}}}`
+and the sha256 must equal `sha256sum <image under test>/firmware.bin`. `--print-manifest` shows the same JSON without listening.
+
+## 4. Capture and point the board at the LAN manifest (one continuous capture, opened BEFORE the OTA)
+
+```
+python3 -I tools/bench/headless_gate.py capture <port> <dir>/<board>-lan-a.log \
+    --set-ota-url http://<bind-ip>:8765/manifest.json --seconds 1500 --stop-after-health 8
+```
+What happens: opening the port usually resets a CH340 / CP2102 / native-USB board; the tool waits for the lab firmware's `[serial] ready`,
+sends the single `set_ota_url` line, and waits for `[serial] {"status":"ok","cmd":"set_ota_url"}` (exit 3 if that never comes: not a lab
+image, or the board did not reset on open). The board's first manifest check runs >= 20 s after boot (`ota_first_check.h`), so the very first
+check already uses the LAN URL; on the server terminal you see `GET /manifest.json` then `GET /firmware-<env>.bin`. The capture stops by
+itself 8 `[health]` lines after the new image confirms (or at `--seconds`).
+If the board did not reset on open and no check happened, close the capture, send `{"cmd":"ota_now"}` with
+`py -3 tools/provision.py --port <port> cmd --json "{\"cmd\":\"ota_now\"}"` (always pass `--port`: without it the tool auto-resolves
+by VID:PID), then start the capture again WITHOUT `--set-ota-url` (the override is already stored in the board's NVS).
+The capture file is created 0600 (an existing file is tightened to 0600) and redacted on ingest (miner key `FEM-` and `IOT-` families,
+WireGuard-style keys, psk/priv/password values; install id cut to 4 chars). `fry_test_bench.py` writes its out file and its `.trace` 0600 and
+redacts both key families as well. Never `cat` a capture into a report: use `analyze`.
+
+Expected lines, in order (from the code: `ota_client.cpp` manifest check / apply / confirm, `ota_boot_flow.cpp`):
+```
+ota: manifest check cur=<from> latest=<to> action=update
+ota: downloading ... KB
+ota: applied <to> sha=ok
+FRY boot v<to> chip=ESP32 mac=... minerkey=FEM-...<last4>
+ota: install attempt 1 of <to> ...  /  ota: probation for <to> ...
+ota: <to> confirmed      (or: ota: image <to> marked valid after <s>s ...)
+```
+ESP8266: same sequence, no rollback; a failure means `write_flash 0x0` of the `<from>` lab image (step 2). Before the check the `[health] blk=`
+lines must be >= 29808 (HEAP_GATE_OTA_MANIFEST_BLOCK; the plain-http lab path does not apply the gate, the number is still the
+fleet-relevant evidence).
+
+Coverage limit to state in the report: the LAN bench uses plain http and its own compact manifest (about 200 bytes). It exercises download, sha
+check, apply, reboot, version guard and confirm on the exact bytes, but not the HTTPS / BearSSL path, the GitHub redirect, or a real ESP8266
+reading the full prod manifest (that read is covered by the manifest size assertion in the workflows and by the heap-gate marker above).
+
+## 5. Decide (offline, reads the capture only; never prints a key, not even its tail)
+
+```
+python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp32   --mode ota --from <from> --to <to>
+python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp8266 --mode ota --from <from> --to <to>
+```
+`--from` and `--to` have no default (a stale default would judge the wrong release); `--mode boot` needs `--to` only. `--profile esp32c3`
+for the C3 (no display lines allowed). The gate also requires exactly one `ota: applied` line and exactly one boot of the new image after it,
+and any rollback / strike / abort line after the update fails (case-insensitive; the pattern list is derived from every `ota:` string of
+`ota_client.cpp` / `ota_boot_flow.cpp` and pinned by `headless_gate.py selftest`, which greps the sources). Several captures can be given in
+time order (`analyze before.log after.log`). Exit 0 = PASS, 1 = a check failed (the line says which), 2 = unreadable file or missing version.
+
+What PASS means for the headless WROOM (all from the firmware's own lines): OTA check/apply/confirm; identical chip, mac and
+masked key on every boot (the key is never printed); `wifi connected`, `api: registered ... token=present`, `poc: ... put=2xx lease=true`,
+`wg: handshake ok`, `socks5: listening :1080` after the OTA; >= 6 consecutive `[health]` lines with `vpn=up`, uptime rising, `relayed`
+non-decreasing; no panic / watchdog line and no reset other than the planned software restart; and for the display: one
+`[ui] probe stored_preset=0 mode=0 preset=none panel=none ...` line per boot, the `[ui] mode=NONE ... sda=- scl=- ...` line,
+`no display - UI off, zero polling`, NO `[ui] probe raw`, no preset-stored restart, a `scope=I2cDefault pins=21,22 idle=1 recover=0`
+(boots that still probe) or `scope=Off(cached) pins=- idle=- recover=0` (later boots) suffix, and a probe `ms=` no larger than before
+(+2 ms jitter). Limit to state in the report: there is no logic analyser on the bench, so "no new GPIO activity" rests on the host tests,
+the `scope=... recover=0` line and `ms=`. The ESP8266 profile has no display lines and no rollback; its crash banners are matched by text
+(`Soft WDT reset`, `Fatal exception`, `Exception (n):`, `wdt reset`), and the gate also fails on a second boot of the new image.
+
+## 6. Negative controls (a zero needs a control)
+
+* Detector control: capture the CYD (it has `dispMode=3`, no key, no OTA) across one boot, then
+  `python3 -I tools/bench/headless_gate.py control <cyd capture>`. It must print `RESULT PASS`: the `[ui] probe raw` line and
+  `sck=14 mosi=13 miso=12 cs=15 dc=2` are visible to the grep, so their absence on the WROOM means something.
+  (The CYD stays a USB app-only target: no miner key, so it never OTAs.)
+* Mutant control: a lab image built with the idle check removed (`lib/fry_ui/display_probe.cpp`, delete the `if (idle) return true;` line in
+  `i2cOpen`) and flashed app-only to the headless WROOM must show `recover=` above 0 in the scope line, and
+  `headless_gate.py analyze --mode boot` must then FAIL on `recover=0`. Never serve or ship such an image.
+  `headless_gate.py selftest` already proves the gate flips on `recover=3`, `idle=0`, `[ui] probe raw`, `stored_preset=4`, a SPI scope.
+
+## 7. Prod-parity step and clean-up (the lab board must not be left on a LAN URL)
+
+1. Restore the compiled default manifest URL (releases/latest/download/manifest.json) on the board:
+   `python3 -I tools/bench/headless_gate.py capture <port> <file> --set-ota-url "" --seconds 60`. This needs a LAB image on the board.
+   **After the release gate of RUNBOOK step 3 the board runs the draft's PROD image, which has no `set_ota_url`**: first re-flash the
+   `<from>` (or `<to>`) lab image (`write_flash 0x0 <lab image>/firmware.bin` for the ESP8266, app-only `0x10000` for the ESP32), then send
+   `set_ota_url ""` as above. Do not leave a bench board holding a plain-http LAN URL.
+2. App-only write of the exact PROD candidate, NVS untouched (an app-only write is NVS-equivalent to OTA: OTA touches only the app slot and
+   otadata): `esptool --chip esp32 --port <port> --baud 460800 write_flash 0x10000 <prod image>/firmware.bin`
+   (esp8266: `write_flash 0x0 <prod image>/firmware.bin`). Then `analyze ... --mode boot --to <to> --profile esp32`
+   on the capture of that boot; compare `esptool read_flash 0x9000 0x5000` before/after by namespace names and the `fry_ui` keys only
+   (headless: namespace absent before and after), never by value.
+3. Stop the server (Ctrl-C, or it ends at `--max-seconds` / after the download).

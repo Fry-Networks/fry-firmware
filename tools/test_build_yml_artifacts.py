@@ -17,9 +17,13 @@
 #
 # Exit 0 = all pass, 1 = a failure. The checker is first shown to catch each defect on built-in
 # samples, then run on the workflow file.
+import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import textwrap
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT = os.path.join(HERE, "..", ".github", "workflows", "build.yml")
@@ -560,14 +564,17 @@ def manifest_envs_problems(text):
             body = "\n".join(c for c in cmd if not c.strip().startswith("#"))  # comments may name the flag
             if "tools/make_manifest.py" not in body:
                 return ["the manifest step does not run tools/make_manifest.py"]
-            m = re.search(r"--envs\s+(\S+)", body)
-            if not m:
+            # --envs, its argparse abbreviation --env, and the --envs=LIST form; argparse keeps the LAST one, so more than one is refused
+            found = re.findall(r"--env(?:s)?(?:=|\s+)(\S+)", body)
+            if not found:
                 return ["the manifest step has no --envs list: esp8266 would enter the immediately published OTA manifest"]
-            envs = m.group(1).split(",")
+            if len(found) != 1:
+                return ["the manifest step repeats --envs (%s): argparse keeps the last one, so the first list proves nothing" % " | ".join(found)]
+            envs = found[0].split(",")
             if "esp8266" in envs:
-                return ["the manifest step lists esp8266 in --envs (%s): a v* tag run must not publish its OTA entry" % m.group(1)]
+                return ["the manifest step lists esp8266 in --envs (%s): a v* tag run must not publish its OTA entry" % found[0]]
             if not {"esp32", "esp32c3"} <= set(envs):
-                return ["the manifest step dropped esp32 / esp32c3 from --envs (%s)" % m.group(1)]
+                return ["the manifest step dropped esp32 / esp32c3 from --envs (%s)" % found[0]]
             return []
     return ["no 'Generate ota/manifest.json' step found"]
 
@@ -584,6 +591,126 @@ def selftest_manifest_envs():
     expect("manifest envs sample: dropping esp32c3 is caught",
            manifest_envs_problems(good.replace("esp32,esp32c3,esp32s3", "esp32,esp32s3")) != [])
     expect("manifest envs sample: a missing step is caught", manifest_envs_problems(good.replace("Generate ota/manifest.json", "Other")) != [])
+    rep = good.replace("--envs esp32,esp32c3,esp32s3 \\\n            --release-base x", "--envs esp32,esp32c3,esp32s3 \\\n            --envs esp32,esp32c3,esp8266 --release-base x")
+    expect("manifest envs sample: a REPEATED --envs (the last one wins) is caught", rep != good and manifest_envs_problems(rep) != [], str(manifest_envs_problems(rep)))
+    rep2 = good.replace("--envs esp32,esp32c3,esp32s3", "--envs esp32,esp32c3,esp32s3 --env esp32,esp32c3,esp8266")
+    expect("manifest envs sample: the abbreviation --env after --envs is caught", rep2 != good and manifest_envs_problems(rep2) != [], str(manifest_envs_problems(rep2)))
+    rep3 = good.replace("--envs esp32,esp32c3,esp32s3", "--envs=esp32,esp32c3,esp8266")
+    expect("manifest envs sample: the --envs=LIST form is read too (esp8266 in it is caught)", rep3 != good and manifest_envs_problems(rep3) != [], str(manifest_envs_problems(rep3)))
+    rep4 = good.replace("--envs esp32,esp32c3,esp32s3", "--envs=esp32,esp32c3,esp32s3")
+    expect("manifest envs sample: the --envs=LIST form without esp8266 has no problem", rep4 != good and manifest_envs_problems(rep4) == [], str(manifest_envs_problems(rep4)))
+
+
+# ---- the ESP8266 size gate (B4 F1) and the runtime assertion of the immediately published manifest (B4 F2) -------------------------------
+
+def step_block(text, name):
+    """The lines of the workflow step `- name: <name>` up to the next step, or None."""
+    lines = text.splitlines()
+    for i, l in enumerate(lines):
+        if l.strip() == "- name: " + name:
+            j = i + 1
+            while j < len(lines) and not re.match(r"^      - ", lines[j]):
+                j += 1
+            return lines[i:j]
+    return None
+
+
+SIZE_GATE_STEP = "ESP8266 image fits the irom0 limit and the OTA staging area"
+SIZE_GATE_RUN = "FRY_REQUIRE_BUILT=1 python3 tools/test_esp8266_image_size.py .pio/build/esp8266/firmware.bin"
+
+
+def size_gate_problems(text):
+    """Problems of the CI size gate of the prod esp8266 image (empty = fine): the step exists once, only for matrix.env == 'esp8266', runs the size
+    test on the BUILT image with FRY_REQUIRE_BUILT=1 (without it a missing image is a SKIP), and comes after the build step of the job."""
+    probs = []
+    if text.count("- name: " + SIZE_GATE_STEP) != 1:
+        return ["the step '%s' is not present exactly once" % SIZE_GATE_STEP]
+    blk = step_block(text, SIZE_GATE_STEP)
+    body = "\n".join(l for l in blk if not l.strip().startswith("#"))
+    if "if: matrix.env == 'esp8266'" not in body:
+        probs.append("the size-gate step is not limited to matrix.env == 'esp8266'")
+    if ("run: " + SIZE_GATE_RUN) not in body:
+        probs.append("the size-gate step does not run `%s` (FRY_REQUIRE_BUILT=1 makes a missing image a failure)" % SIZE_GATE_RUN)
+    lines = text.splitlines()
+    gate_at = next(i for i, l in enumerate(lines) if l.strip() == "- name: " + SIZE_GATE_STEP)
+    build_at = [i for i, l in enumerate(lines) if re.match(r"^\s+- name: Build \$\{\{ matrix\.env \}\}", l)]
+    if not any(b < gate_at for b in build_at):
+        probs.append("the size-gate step does not come after the `Build ${{ matrix.env }}` step")
+    return probs
+
+
+def selftest_size_gate():
+    good = ("jobs:\n  build:\n    steps:\n      - name: Build ${{ matrix.env }} (token-free)\n        run: pio run -e ${{ matrix.env }}\n\n"
+            "      - name: " + SIZE_GATE_STEP + "\n        # comment\n        if: matrix.env == 'esp8266'\n        run: " + SIZE_GATE_RUN + "\n\n"
+            "      - name: No token compiled in\n        run: python3 tools/check_no_token.py\n")
+    expect("size gate sample: the good step has no problem", size_gate_problems(good) == [], str(size_gate_problems(good)))
+    expect("size gate sample: the step removed is caught", size_gate_problems(good.replace("- name: " + SIZE_GATE_STEP, "- name: Other")) != [])
+    expect("size gate sample: the condition removed is caught", size_gate_problems(good.replace("        if: matrix.env == 'esp8266'\n", "")) != [])
+    expect("size gate sample: another env in the condition is caught", size_gate_problems(good.replace("matrix.env == 'esp8266'", "matrix.env == 'esp32'")) != [])
+    expect("size gate sample: FRY_REQUIRE_BUILT=1 dropped (a missing image would be a SKIP) is caught",
+           size_gate_problems(good.replace("FRY_REQUIRE_BUILT=1 ", "")) != [])
+    expect("size gate sample: a different image path is caught", size_gate_problems(good.replace(".pio/build/esp8266/firmware.bin", ".pio/build/esp8266_lab/firmware.bin")) != [])
+    expect("size gate sample: a commented-out run line is caught",
+           size_gate_problems(good.replace("        run: " + SIZE_GATE_RUN, "        # run: " + SIZE_GATE_RUN + "\n        run: true")) != [])
+    expect("size gate sample: the step before the build step is caught",
+           size_gate_problems("jobs:\n  build:\n    steps:\n      - name: " + SIZE_GATE_STEP + "\n        if: matrix.env == 'esp8266'\n        run: " + SIZE_GATE_RUN +
+                              "\n      - name: Build ${{ matrix.env }}\n        run: pio run\n") != [])
+    expect("size gate sample: the step twice is caught", size_gate_problems(good + good.split("jobs:\n  build:\n    steps:\n")[1]) != [])
+
+
+LEGACY_ASSERT_STEP = "Assert the published manifest has no esp8266 entry"
+
+
+def legacy_assertion(text):
+    """The python heredoc (dedented) of the legacy route's runtime assertion step, or None."""
+    blk = step_block(text, LEGACY_ASSERT_STEP)
+    if blk is None:
+        return None
+    for k, l in enumerate(blk):
+        if l.strip() == "python3 - <<'EOF'":
+            j = k + 1
+            while j < len(blk) and blk[j].strip() != "EOF":
+                j += 1
+            return textwrap.dedent("\n".join(blk[k + 1:j]))
+    return None
+
+
+def run_legacy_assertion(script, raw):
+    with tempfile.TemporaryDirectory(prefix="legacy-manifest-") as td:
+        os.makedirs(os.path.join(td, "ota"))
+        with open(os.path.join(td, "ota", "manifest.json"), "wb") as f:
+            f.write(raw)
+        proc = subprocess.run([sys.executable, "-I", "-c", script], cwd=td, capture_output=True, text=True)
+        return proc.returncode, proc.stdout + proc.stderr
+
+
+def legacy_manifest(builds=("esp32", "esp32c3"), channel="prod", pad=0, sha="a" * 64):
+    doc = {"firmware_version": "0.4.35", "channel": channel,
+           "builds": {e: {"url": "https://example.invalid/firmware-%s.bin" % e, "sha256": sha} for e in builds}}
+    if pad:
+        doc["pad"] = "x" * pad
+    return json.dumps(doc, indent=2).encode()
+
+
+def selftest_legacy_assertion(text):
+    script = legacy_assertion(text)
+    expect("legacy route: the post-generation assertion step exists and carries a python heredoc", script is not None)
+    if script is None:
+        return
+    rc, out = run_legacy_assertion(script, legacy_manifest())
+    expect("legacy assertion: passes the esp32 + esp32c3 manifest the route publishes", rc == 0, out)
+    rc, out = run_legacy_assertion(script, legacy_manifest(("esp32", "esp32c3", "esp32s3")))
+    expect("legacy assertion: passes the manifest with esp32s3 added later", rc == 0, out)
+    for label, raw in (("an esp8266 entry (a repeated --envs, or a changed config)", legacy_manifest(("esp32", "esp32c3", "esp8266"))),
+                       ("only esp8266 and esp32", legacy_manifest(("esp32", "esp8266"))),
+                       ("esp32c3 missing", legacy_manifest(("esp32",))),
+                       ("an unknown chip", legacy_manifest(("esp32", "esp32c3", "esp32s2"))),
+                       ("channel test", legacy_manifest(channel="test")),
+                       ("a short sha256", legacy_manifest(sha="ab")),
+                       ("a body over the ESP8266 read cap (more than 4096 bytes)", legacy_manifest(pad=4200))):
+        assert label != "a body over the ESP8266 read cap (more than 4096 bytes)" or len(raw) > 4096
+        rc, out = run_legacy_assertion(script, raw)
+        expect("legacy assertion FAILS: %s" % label, rc != 0 and "AssertionError" in out, (rc, out))
 
 
 def main():
@@ -616,6 +743,11 @@ def main():
            word_problems == [], "\n      " + "\n      ".join(word_problems))
     selftest_letter_case()
     selftest_manifest_envs()
+    selftest_size_gate()
+    size_problems = size_gate_problems(text)
+    expect("workflow file: the ESP8266 image size gate runs on the built image (FRY_REQUIRE_BUILT=1, esp8266 only, after the build)",
+           size_problems == [], "\n      " + "\n      ".join(size_problems))
+    selftest_legacy_assertion(text)
     env_problems = manifest_envs_problems(text)
     expect("workflow file: the immediately published v* manifest leaves esp8266 out (its OTA entry comes from release-fw.yml)",
            env_problems == [], "\n      " + "\n      ".join(env_problems))

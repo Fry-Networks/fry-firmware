@@ -1,0 +1,142 @@
+# Runs the offline selftests of the bench tools in tools/bench/ (they are part of the repository since fix round 2 of 0.4.35) and proves the
+# runner is not vacuous:
+#
+#   * serve_manifest.py --selftest      (LAN OTA server: private-bind only, allow-list routes, NUL-delimited version check, manifest parity
+#                                        with tools/make_manifest.py via a fixture the test writes with the real tool)
+#   * headless_gate.py selftest         (headless continuity gate: golden captures pass, every mutated capture fails on the right check,
+#                                        every `ota:` string of the firmware sources is classified)
+#   * fry_test_bench.py --selftest      (FRY_TEST button runner against an in-process simulator)
+#
+# Each must exit 0, print `selftest OK`, have no line starting with FAIL and at least its known number of PASS lines (a selftest that
+# silently stopped early would otherwise look green). CONTROLS: a copy of each tool with ONE mutation must make its selftest FAIL.
+# Also pinned: the workflows run this test, the runbook / BENCH-OTA.md name only tools that exist in the repository, and nothing under
+# tools/bench or docs/BENCH-OTA.md depends on a run directory.
+#
+#   python3 tools/test_bench_tools.py [<repo-root>]
+# Exit 0 = all pass, 1 = a failure. Dependency-free.
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import test_make_manifest_envs as E  # noqa: E402  (helpers: build_tree)
+
+BENCH = os.path.join(ROOT, "tools", "bench")
+passed = 0
+failed = 0
+
+# tool -> (argv builder given the tool path, minimum PASS lines the real selftest prints today, (needle, replacement) for the control)
+TOOLS = {
+    "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 60,
+                          ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 150,
+                         ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
+    "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 20,
+                          ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
+}
+
+
+def check(name, ok, detail=""):
+    global passed, failed
+    if ok:
+        passed += 1
+        print("  PASS  %s" % name)
+    else:
+        failed += 1
+        print("  FAIL  %s  %s" % (name, detail))
+
+
+def run(argv, env_tmp):
+    env = dict(os.environ, TMPDIR=env_tmp, FRY_BENCH_QUIET="1")
+    proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=env_tmp)
+    out = proc.stdout + proc.stderr
+    lines = out.splitlines()
+    return proc.returncode, out, sum(1 for ln in lines if ln.startswith("PASS")), [ln for ln in lines if ln.lstrip().startswith("FAIL")]
+
+
+def fixture_manifest(tmp):
+    """A real prod manifest written by tools/make_manifest.py (what serve_manifest.py's parity check compares its own shape against)."""
+    build = os.path.join(tmp, "build")
+    E.build_tree(build, ("esp32", "esp32c3", "esp8266"))
+    out = os.path.join(tmp, "fixture", "manifest.json")
+    cmd = [sys.executable, os.path.join(ROOT, "tools", "make_manifest.py"), "--version", "0.4.35", "--channel", "prod", "--no-factory",
+           "--envs", "esp32,esp32c3,esp8266", "--release-base", "https://example.invalid/releases/download/fw-v0.4.35",
+           "--build-dir", build, "--out", out, "--dist", os.path.join(tmp, "dist"),
+           "--channels-config", os.path.join(ROOT, "tools", "ota_channels.json")]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    return out if proc.returncode == 0 and os.path.exists(out) else None
+
+
+def main():
+    scratch = tempfile.TemporaryDirectory(prefix="bench-tools-")
+    tmp = scratch.name
+    try:
+        print("the tools are in the repository:")
+        for name in list(TOOLS) + []:
+            check("tools/bench/%s exists" % name, os.path.isfile(os.path.join(BENCH, name)))
+        check("docs/BENCH-OTA.md exists", os.path.isfile(os.path.join(ROOT, "docs", "BENCH-OTA.md")))
+        fx = fixture_manifest(tmp)
+        check("the fixture manifest was written by the real make_manifest.py", fx is not None)
+        if fx is None:
+            return 1
+
+        print("selftests (the real tools):")
+        for name, (argv, min_pass, _) in TOOLS.items():
+            rc, out, npass, fails = run(argv(os.path.join(BENCH, name), fx), tmp)
+            check("%s selftest exits 0 and its last line is `selftest OK` (%d PASS lines)" % (name, npass),
+                  rc == 0 and bool(out.strip()) and out.strip().splitlines()[-1] == "selftest OK", (rc, out[-300:]))
+            check("%s selftest has no FAIL line and at least %d PASS lines" % (name, min_pass), not fails and npass >= min_pass, (npass, fails[:2]))
+
+        print("controls (one mutation each must make the selftest FAIL):")
+        for name, (argv, _, (needle, repl)) in TOOLS.items():
+            with open(os.path.join(BENCH, name), encoding="utf-8") as f:
+                text = f.read()
+            check("%s control: the needle is in the tool exactly once" % name, text.count(needle) == 1, text.count(needle))
+            if text.count(needle) != 1:
+                continue
+            mdir = os.path.join(tmp, "mut-" + name.replace(".", "-"))
+            os.makedirs(mdir)
+            mpath = os.path.join(mdir, name)
+            with open(mpath, "w", encoding="utf-8") as f:
+                f.write(text.replace(needle, repl, 1))
+            rc, out, npass, fails = run(argv(mpath, fx), tmp)
+            check("%s control: the mutated copy FAILS its selftest" % name, rc != 0 and bool(fails), (rc, out[-200:]))
+
+        print("wiring and portability:")
+        with open(os.path.join(ROOT, ".github", "workflows", "release-fw.yml"), encoding="utf-8") as f:
+            check("release-fw.yml runs tools/test_bench_tools.py", "python3 tools/test_bench_tools.py" in f.read())
+        with open(os.path.join(ROOT, ".github", "workflows", "build.yml"), encoding="utf-8") as f:
+            loop = re.search(r"for t in (.*?); do", f.read(), re.S)  # the PR tool-test loop: `python3 "tools/$t.py"` per name
+            check("build.yml's PR tool-test loop runs test_bench_tools", bool(loop) and "test_bench_tools" in loop.group(1).replace("\\", " ").split())
+        with open(os.path.join(ROOT, "docs", "RELEASE-RUNBOOK.md"), encoding="utf-8") as f:
+            runbook = f.read()
+        with open(os.path.join(ROOT, "docs", "BENCH-OTA.md"), encoding="utf-8") as f:
+            bench_doc = f.read()
+        named = set(re.findall(r"tools/bench/[A-Za-z0-9_]+\.py", runbook + bench_doc))
+        check("every tools/bench/*.py named in the runbook / BENCH-OTA.md exists", bool(named) and all(os.path.isfile(os.path.join(ROOT, n)) for n in named), sorted(named))
+        check("the runbook points at docs/BENCH-OTA.md", "docs/BENCH-OTA.md" in runbook)
+        leaks = []
+        for rel in ["docs/BENCH-OTA.md"] + ["tools/bench/" + n for n in TOOLS]:
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                body = f.read()
+            for bad in ("tests/track-b", "$RUN", "cc-runs", "/mnt/storage", "wt-fw", "oneshot-overnight"):
+                if bad in body:
+                    leaks.append((rel, bad))
+        check("nothing in tools/bench or docs/BENCH-OTA.md depends on a run directory", not leaks, leaks)
+        with open(os.path.join(BENCH, "headless_gate.py"), encoding="utf-8") as f:
+            gate = f.read()
+        check("headless_gate analyze has no hard-coded release versions (--from / --to are parameters)",
+              'default="0.4.34"' not in gate and 'default="0.4.35"' not in gate and "ver_from" in gate)
+    finally:
+        scratch.cleanup()
+
+    print("%d passed, %d failed" % (passed, failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

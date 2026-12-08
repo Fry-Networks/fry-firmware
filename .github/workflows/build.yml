@@ -100,7 +100,8 @@ jobs:
           for t in test_make_manifest_exclude test_make_manifest_envs test_manifest_esp8266_compat \
                    test_make_manifest_include_env test_release_fw_esp32s3 test_check_no_token \
                    test_check_prod_channel test_ble_key_write_security test_check_no_token_unreadable_members \
-                   test_check_no_token_tar_members test_scan_identity_needle_strip test_esp8266_image_size; do
+                   test_check_no_token_tar_members test_scan_identity_needle_strip test_esp8266_image_size \
+                   test_release_esp8266_gates test_bench_tools; do
             echo "TOOLTEST START tools/$t.py"
             python3 "tools/$t.py"
             echo "TOOLTEST PASS tools/$t.py"
@@ -173,6 +174,24 @@ jobs:
           python3 tools/make_manifest.py --version "$VERSION" --envs esp32,esp32c3,esp32s3 \
             --release-base "https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}" \
             --build-dir manifest_input --out ota/manifest.json --dist release
+
+      - name: Assert the published manifest has no esp8266 entry
+        # The --envs list above is a text pin (tools/test_build_yml_artifacts.py); this is the runtime check of what is about to be published
+        # at once: a repeated or abbreviated --envs (argparse keeps the last) or a changed config must not put esp8266 into it.
+        run: |
+          set -eu
+          python3 - <<'EOF'
+          import json
+          raw = open("ota/manifest.json", "rb").read()
+          assert len(raw) <= 4096, len(raw)  # the ESP8266 reads at most kManifestMaxBytes (lib/fry_core/ota_manifest_read.h)
+          m = json.load(open("ota/manifest.json"))
+          assert m["channel"] == "prod", m
+          assert "esp8266" not in m["builds"], sorted(m["builds"])
+          assert {"esp32", "esp32c3"} <= set(m["builds"]) <= {"esp32", "esp32c3", "esp32s3"}, sorted(m["builds"])
+          for env, b in m["builds"].items():
+              assert b["url"] and len(b["sha256"]) == 64, (env, b)
+          print("legacy manifest builds:", sorted(m["builds"]), "bytes:", len(raw))
+          EOF
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

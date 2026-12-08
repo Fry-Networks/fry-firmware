@@ -134,6 +134,7 @@ jobs:
           python3 tools/test_make_manifest_include_env.py
           python3 tools/test_release_fw_esp32s3.py
           python3 tools/test_release_esp8266_gates.py
+          python3 tools/test_bench_tools.py
           python3 tools/test_esp8266_image_size.py
           python3 tools/test_check_no_token.py
           python3 tools/test_check_prod_channel.py

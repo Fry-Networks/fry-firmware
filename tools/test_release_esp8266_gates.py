@@ -2,7 +2,9 @@
 #
 #   (2) test-channel.yml builds, manifests and uploads esp8266_test next to esp32_test / esp32c3_test, the real tool produces what its
 #       upload line names, and docs/RELEASE-RUNBOOK.md has a numbered step BEFORE `--latest` that benches the draft's own
-#       firmware-esp8266.bin (sha256 against the draft manifest, size bound, serve_manifest.py, headless_gate.py PASS);
+#       firmware-esp8266.bin (sha256 against the draft manifest, size bound, tools/bench/serve_manifest.py, headless_gate.py PASS,
+#       lab builds only, versions as --from/--to parameters, restore of the bench board), and the publish step records latest_tag first;
+#       the CI size gate of the prod esp8266 image is pinned in release-fw.yml (the one of build.yml is pinned by test_build_yml_artifacts.py);
 #   (3) the manifest the workflows publish is at most kManifestMaxBytes (the ESP8266 read cap, lib/fry_core/ota_manifest_read.h): both
 #       release-fw.yml manifest steps and the test-channel step assert it, the literal in the workflows is pinned to the header, and each
 #       assertion (the python heredoc, extracted and EXECUTED here) fails a manifest one byte over the cap;
@@ -214,13 +216,41 @@ def main():
                   "['builds']['esp8266']['sha256']" in runbook and "sha256sum firmware-esp8266.bin" in runbook)
             check("its size bound is the irom0 limit minus the CI margin (%d)" % bound,
                   ("$((1044464 - 65536))" in runbook and irom - 65536 == bound and str(bound) in runbook), (irom, bound))
-            check("it serves those exact bytes (serve_manifest.py --image esp8266=<file>) to a bench ESP8266 on 0.4.34",
-                  "serve_manifest.py --bind <LAN-IP> --allow-client <board-IP> --version X.Y.Z --image esp8266=draft-assets/firmware-esp8266.bin" in runbook
-                  and "0.4.34" in runbook[gate:publish])
-            check("it requires headless_gate.py analyze --profile esp8266 PASS and records sha256 + result in the release notes",
-                  "headless_gate.py analyze --profile esp8266" in runbook[gate:publish] and "Record the image sha256 and the PASS line" in runbook)
+            step3 = runbook[gate:publish]
+            check("it serves those exact bytes (tools/bench/serve_manifest.py --image esp8266=<file>) to a bench ESP8266",
+                  "python3 tools/bench/serve_manifest.py --bind <LAN-IP> --allow-client <board-IP> --version X.Y.Z --image esp8266=draft-assets/firmware-esp8266.bin" in step3)
+            check("the bench board is an esp8266_lab build (only lab builds have set_ota_url): no prod board, and `<from>` is a parameter, no hard-coded version",
+                  "`esp8266_lab` build" in step3 and "a prod board cannot be pointed" in step3 and "or a prod board" not in step3
+                  and "0.4.34" not in step3 and "<from>" in step3)
+            check("it requires headless_gate.py analyze --profile esp8266 --mode ota --from <from> --to X.Y.Z PASS and records sha256 + result in the release notes",
+                  "tools/bench/headless_gate.py analyze <log> --profile esp8266 --mode ota --from <from> --to X.Y.Z" in step3 and "Record the image sha256, the PASS line" in step3)
+            check("it restores the bench board: lab image re-flashed, then set_ota_url \"\" (the draft's prod image has no set_ota_url)",
+                  "Restore the bench board" in step3 and '--set-ota-url ""' in step3 and "write_flash 0x0" in step3 and "Never leave a bench board on a LAN URL" in step3)
+            check("it names the bench procedure in the repository, not a file next to a run directory",
+                  "docs/BENCH-OTA.md" in step3 and "lan_ota_server.md" not in runbook and os.path.isfile(os.path.join(ROOT, "docs", "BENCH-OTA.md")))
+            canary = runbook[runbook.find("4. **Canary.**"):publish]
+            check("step 4 states the ESP8266 canary journey (the only one that exists for a one-slot chip)",
+                  "esp8266_test" in canary and "--profile esp8266 --mode ota --from <older> --to X.Y.Z" in canary, canary[-400:])
+            check("step 5 records latest_tag BEFORE the publish command and names the 0.3.x exposure",
+                  re.search(r"First capture `latest_tag`.*?0\.3\.x ESP8266\s+board.*?`gh release edit fw-vX\.Y\.Z --repo \$REPO --draft=false --latest`", runbook, re.S) is not None)
             check("every 'step N' reference in the runbook points at the renumbered publish step (5), none at the old 4",
                   "nothing ships until step 5" in runbook and "until step 4" not in runbook and re.search(r"^5\. \*\*Publish\.\*\*", runbook, re.M) is not None)
+
+            print("(B4 F1) the CI size gate of the prod esp8266 image in release-fw.yml:")
+            gate_step = re.search(r"      - name: ESP8266 image fits the irom0 limit and the OTA staging area\n(?:        #.*\n)*(.*\n)(.*\n)", rel)
+            build_step_at = rel.find("      - name: Build ${{ matrix.env }} (token-free)")
+            check("the step exists once, after the build step, limited to matrix.env == 'esp8266' and run with FRY_REQUIRE_BUILT=1 on the built image",
+                  rel.count("- name: ESP8266 image fits the irom0 limit and the OTA staging area") == 1 and gate_step is not None
+                  and gate_step.group(1).strip() == "if: matrix.env == 'esp8266'"
+                  and gate_step.group(2).strip() == "run: FRY_REQUIRE_BUILT=1 python3 tools/test_esp8266_image_size.py .pio/build/esp8266/firmware.bin"
+                  and 0 < build_step_at < rel.find("- name: ESP8266 image fits the irom0 limit"),
+                  gate_step and gate_step.groups())
+            for label, mutated in (("the condition removed", rel.replace("        if: matrix.env == 'esp8266'\n", "", 1)),
+                                   ("FRY_REQUIRE_BUILT=1 dropped", rel.replace("run: FRY_REQUIRE_BUILT=1 python3 tools/test_esp8266_image_size.py", "run: python3 tools/test_esp8266_image_size.py", 1))):
+                g = re.search(r"      - name: ESP8266 image fits the irom0 limit and the OTA staging area\n(?:        #.*\n)*(.*\n)(.*\n)", mutated)
+                still = (g is not None and g.group(1).strip() == "if: matrix.env == 'esp8266'"
+                         and g.group(2).strip() == "run: FRY_REQUIRE_BUILT=1 python3 tools/test_esp8266_image_size.py .pio/build/esp8266/firmware.bin")
+                check("control: the same pin FAILS with %s" % label, mutated != rel and not still)
 
             print("(5) stale comments and the regeneration hint:")
             check("release-fw.yml no longer says the held chips are not even built", "not even built" not in rel)
@@ -242,6 +272,14 @@ def main():
 
             print("(this test) wired into the release tool tests:")
             check("release-fw.yml runs this test", "python3 tools/test_release_esp8266_gates.py" in rel)
+            bld = read(".github", "workflows", "build.yml")
+            loop = re.search(r"for t in (.*?); do", bld, re.S)
+            names = loop.group(1).replace("\\", " ").split() if loop else []
+            check("build.yml's PR tool-test loop runs this test and the bench tools test (B4 F3)",
+                  "test_release_esp8266_gates" in names and "test_bench_tools" in names, names)
+            check("every name in build.yml's PR tool-test loop is a tool test that exists",
+                  bool(names) and all(os.path.isfile(os.path.join(ROOT, "tools", n + ".py")) for n in names), names)
+            check("release-fw.yml runs the bench tools test", "python3 tools/test_bench_tools.py" in rel)
     finally:
         scratch.cleanup()
 
