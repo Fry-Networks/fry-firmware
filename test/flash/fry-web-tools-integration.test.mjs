@@ -67,6 +67,8 @@ function buildInfo() {
 test("BUILD-INFO.txt names the upstream repo, commit, version and licence", () => {
   const { text } = buildInfo();
   for (const needle of ["Fry-Networks/fry-web-tools", "f77c64f", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
+  // the chooser change on top of f77c64f is named, with the fork commit and the src tree it was built from
+  assert.match(text, /^Commit: f77c64f \+ the screen-chooser change \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch, commit [0-9a-f]{7}, src tree [0-9a-f]{12}\)/m);
 });
 
 test("every vendored file is listed in BUILD-INFO.txt with a matching sha256, and nothing else is listed", () => {
@@ -81,11 +83,33 @@ test("the 10.5.2 shim resolves to the vendored install-button.js (the built fry-
   const target = path.resolve(path.join(flashDir, "vendor/esp-web-tools-10.5.2"), "../fry-web-tools/install-button.js");
   assert.equal(target, path.join(vendorDir, "install-button.js"));
   assert.ok(existsSync(target));
-  assert.equal(sha(target), "fa81ff99bc911d87bd63607b0a8a7885674f8e9b8e9ecfefe116d8c07c4768c4");
+  assert.equal(sha(target), "b2c033b4a9942196dd1320b366fc1401406d0d594cc0d1181375dd50228562bb");
 });
 
 test("the vendored bundle imports no code from a URL", () => {
   for (const f of walk(vendorDir).filter((x) => x.endsWith(".js"))) {
     assert.ok(!/\bimport\s*(?:\(|[^;]*?from\s*)["']https?:/.test(read(f)), `${f} imports code from a URL`);
   }
+});
+
+test("the vendored dialog is the one with the keep-current chooser: first option sends nothing, label without 'auto-detect' promise", () => {
+  const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  assert.equal(dialog.length, 1, dialog.join(","));
+  const code = read(path.join(vendorDir, dialog[0]));
+  for (const s of ["Keep current screen setting", "No screen (OLED auto-detect only)", "The first option sends nothing"]) assert.ok(code.includes(s), s);
+  assert.ok(!code.includes("No screen / auto-detect"));
+  // the entry names the dialog chunk: install-button.js loads exactly the vendored chunk
+  assert.ok(read(path.join(vendorDir, "install-button.js")).includes(dialog[0]), "install-button.js does not load the vendored dialog chunk");
+});
+
+test("every relative import in the vendored bundle resolves to a vendored file", () => {
+  const present = new Set(readdirSync(vendorDir));
+  let checked = 0;
+  for (const f of walk(vendorDir).filter((x) => x.endsWith(".js"))) {
+    for (const m of read(f).matchAll(/(?:from\s*|import\s*\(?\s*|import\s*)["']\.\/([^"']+)["']/g)) {
+      checked++;
+      assert.ok(present.has(m[1]), `${path.basename(f)} imports ./${m[1]}, which is not vendored`);
+    }
+  }
+  assert.ok(checked >= 20, `only ${checked} relative imports found`);
 });
