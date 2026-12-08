@@ -67,8 +67,8 @@ function buildInfo() {
 test("BUILD-INFO.txt names the upstream repo, commit, version and licence", () => {
   const { text } = buildInfo();
   for (const needle of ["Fry-Networks/fry-web-tools", "f77c64f", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
-  // the chooser change on top of f77c64f is named, with the fork commit and the src tree it was built from
-  assert.match(text, /^Commit: f77c64f \+ the screen-chooser change \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch, commit [0-9a-f]{7}, src tree [0-9a-f]{12}\)/m);
+  // the two fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
+  assert.match(text, /^Commit: f77c64f \+ two fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
 });
 
 test("every vendored file is listed in BUILD-INFO.txt with a matching sha256, and nothing else is listed", () => {
@@ -83,7 +83,7 @@ test("the 10.5.2 shim resolves to the vendored install-button.js (the built fry-
   const target = path.resolve(path.join(flashDir, "vendor/esp-web-tools-10.5.2"), "../fry-web-tools/install-button.js");
   assert.equal(target, path.join(vendorDir, "install-button.js"));
   assert.ok(existsSync(target));
-  assert.equal(sha(target), "b2c033b4a9942196dd1320b366fc1401406d0d594cc0d1181375dd50228562bb");
+  assert.equal(sha(target), "50133b9de52cd2b3038c0639d5d1f97b47650ebbe3720b49e05dbf515e60f65c");
 });
 
 test("the vendored bundle imports no code from a URL", () => {
@@ -112,4 +112,17 @@ test("every relative import in the vendored bundle resolves to a vendored file",
     }
   }
   assert.ok(checked >= 20, `only ${checked} relative imports found`);
+});
+
+test("the vendored dialog knows a build's own version: the same-version check and the update prompt both use it (C8 F2)", () => {
+  const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  const code = read(path.join(vendorDir, dialog[0]));
+  // src/install-dialog.ts: _isSameVersion compares with _targetVersion (util/target-version.ts), the prompt prints it
+  assert.ok(code.includes("this._info.version===this._targetVersion"), "same-version check does not use the build's version");
+  assert.ok(code.includes("get _targetVersion()"), "no _targetVersion getter");
+  assert.ok((code.match(/this\._targetVersion/g) ?? []).length >= 2, "the update prompt does not print _targetVersion");
+  assert.ok(!/this\._info\.version===this\._manifest\.version/.test(code), "the old same-version check is back");
+  // the lookup is by the device's chip family and ignores empty / non-string versions
+  assert.ok(/builds\.find\(\(\w+=>\w+\.chipFamily===\w+\)\)/.test(code), "no per-chip build lookup");
+  assert.ok(/"string"==typeof \w+&&""!==\w+\?\w+:\w+\.version/.test(code), "empty / non-string build version is not ignored");
 });

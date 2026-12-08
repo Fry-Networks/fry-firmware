@@ -196,6 +196,7 @@ into the commit message.
    for b in main["builds"]:
        if b["chipFamily"] in held:
            assert b["parts"] == held[b["chipFamily"]], b["chipFamily"]
+           assert b.get("version") == hold["version"], b["chipFamily"]
    for parts in held.values():
        for p in parts:
            assert p["path"].startswith("fw/hold/"), p["path"]
@@ -208,5 +209,7 @@ into the commit message.
    ```
    Expected: `check_flasher_assets: OK - flasher serves X.Y.Z, ...` and
    `held: ['ESP8266'] at 0.3.3 - served: X.Y.Z - fw/ builds: ['esp32', 'esp32c3', 'esp32s3']`.
-4. Known cosmetic residual: the ESP Web Tools manifest `version` becomes X.Y.Z for all chips, so an
-   ESP8266 already on 0.3.3 is offered "Update" and re-flashes its 0.3.3 parts. Say so in the guide.
+4. The ESP Web Tools manifest `version` becomes X.Y.Z for all chips, but the held ESP8266 build keeps its own
+   `"version": "0.3.3"` (it lives in `manifest-hold.json`; `--ewt-merge` carries the build over unchanged). The install dialog
+   uses a build's version for a device of that chip: an ESP8266 is asked "update to Fry Firmware 0.3.3", and one already on 0.3.3
+   gets no Install / Update item. The gate above fails when the held build lost the field.
