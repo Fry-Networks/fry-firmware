@@ -77,6 +77,7 @@ test("README, the page note and the runbook say what the dialog does for the hel
   assert.ok(readme.includes(`an ESP8266 that already runs ${v} is re-flashed with the same ${v}`), "README: the honest residual for a board that does not answer");
   // C12 F1: the main buttons never downgrade, for any chip; C12 F2: the dedicated button is the way back and says Downgrade
   assert.ok(readme.includes("The main buttons (`manifest.json`, `manifest-fry.json`) never downgrade, for any chip: a board that answers Improv with a version NEWER than the one the manifest installs for its chip"), "README: general no-downgrade rule");
+  assert.ok(readme.includes("gets no Install / Update / Erase User Data item, only \"This page holds ESP8266 at 0.3.3\" or \"This page installs 0.4.34\" and \"Your board runs 0.4.35, which is newer, so nothing is offered\"."), "README: what such a board is shown instead of an offer");
   assert.ok(readme.includes(`The dedicated ${v} button is the way back and DOES downgrade, on purpose: \`manifest-hold.json\` says \`"allow_downgrade": true\`, so a board on a newer version is offered "Downgrade to ${v}", the confirm page asks "Do you want to downgrade to Fry Firmware ${v}?", says ${v} is OLDER than what the board runs, and writes ${v} (also over firmware newer than the page)`), "README: the way back");
   assert.ok(readme.includes('A board that answered Improv with a chip a manifest has no build for (an ESP32 on the 0.3.3 button, a Pico W on the plain button) is offered nothing and told "This button has no firmware for <chip>"'), "README: no-build chips");
   assert.ok(readme.includes("`tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over with the held build"), "README: merge");
@@ -94,4 +95,7 @@ test("README, the page note and the runbook say what the dialog does for the hel
   assert.ok(!/an ESP8266 on 0\.3\.1 is asked/.test(runbook), "runbook: a 0.3.1 board cannot be asked anything");
   assert.ok(runbook.includes("For ANY chip a board on a version newer than the one a main button installs for it gets no Install / Update / Erase User Data item"), "runbook: general no-downgrade rule (C12 F1)");
   assert.ok(runbook.includes('The dedicated 0.3.3 button (`manifest-hold.json` carries `"allow_downgrade": true`) is the way back and does downgrade: "Downgrade to 0.3.3" / "Do you want to downgrade to Fry Firmware 0.3.3?"'), "runbook: the way back (C12 F2)");
+  // the runbook's superset gate block checks both directions of allow_downgrade, like release-fw.yml's job does
+  assert.ok(runbook.includes('assert hold.get("allow_downgrade") is True, "manifest-hold.json lost allow_downgrade"'), "runbook gate: the hold manifest must keep allow_downgrade");
+  assert.ok(runbook.includes('assert "allow_downgrade" not in json.load(open("docs/flash/" + name)), name'), "runbook gate: a main manifest must not carry allow_downgrade");
 });
