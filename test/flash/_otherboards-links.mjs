@@ -27,19 +27,29 @@ export const pinnedBoardFiles = (flashDir) => {
   return out;
 };
 
+/** Every URL-bearing attribute of every tag in the section, any element (a, area, link, source, img, script, iframe ...), any quoting. */
+const urlAttributes = (sectionHtml) => {
+  const found = [];
+  for (const m of sectionHtml.matchAll(/<[a-z][a-z0-9-]*\b[^>]*>/gi)) {
+    const tag = m[0];
+    for (const am of tag.matchAll(/\s(?:href|src|srcset|data|poster|action|formaction|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+      found.push({ tag, href: am[1] ?? am[2] ?? am[3] });
+    }
+    if (/\sdownload(\s|=|\/|>)/i.test(tag) && !/\s(?:href|src)\s*=/i.test(tag)) found.push({ tag, href: "" });
+  }
+  return found;
+};
+
 /** Problems with the links of an #otherBoards section (empty = fine). */
 export const linkProblems = (sectionHtml, flashDir) => {
   const pinned = pinnedBoardFiles(flashDir);
   const problems = [];
-  for (const m of sectionHtml.matchAll(/<a\b[^>]*>/gi)) {
-    const tag = m[0];
-    const href = /\shref="([^"]*)"/i.exec(tag)?.[1];
-    if (href === undefined) continue;
-    const clean = href.split("#")[0].split("?")[0];
+  for (const { tag, href } of urlAttributes(sectionHtml)) {
+    const clean = href.split("#")[0].split("?")[0].trim();
     const external = /^[a-z][a-z0-9+.-]*:|^\/\//i.test(clean);
     const intoHosted = /^(\.\/)?(boards|fw|vendor)\//i.test(clean);
     const binary = DOWNLOAD_EXT.test(clean);
-    if (/\sdownload(\s|=|>)/i.test(tag) && !(clean in pinned)) problems.push(`download attribute on ${href}`);
+    if (/\sdownload(\s|=|\/|>)/i.test(tag) && !(clean in pinned)) problems.push(`download attribute on ${href || tag}`);
     if (!binary && !intoHosted) continue;
     if (external) { problems.push(`external binary link ${href}`); continue; }
     if (!(clean in pinned)) { problems.push(`link to ${href}, which is not one of the pinned catalog files ${Object.keys(pinned).join(", ")}`); continue; }

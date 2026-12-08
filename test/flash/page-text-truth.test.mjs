@@ -7,7 +7,7 @@
 //  - the BK7231N pictures are illustrations, and no unsupported chip (CH32V003) is implied anywhere.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,33 +40,108 @@ test("the chooser note names the all-boards button as the only place the chooser
 });
 
 const readmeText = readFileSync(path.join(flashDir, "README.md"), "utf8");
+const readme = readmeText.replace(/\s+/g, " ");
+const root = path.resolve(flashDir, "../..");
+const decodeNote = (id) => decode(new RegExp(`<p class="note" id="${id}">([\\s\\S]*?)</p>`).exec(html)?.[1] ?? "");
+const screenChangeNote = decodeNote("screenChangeNote");
+const screenWiringNote = decodeNote("screenWiringNote");
+const vendorDir = path.join(flashDir, "vendor/fry-web-tools");
+const dialogBundle = readFileSync(path.join(vendorDir, readdirSync(vendorDir).find((n) => /^install-dialog-.*\.js$/.test(n))), "utf8");
 
-test("the note says what a board with no screen chosen really does: it only looks for an I2C OLED", () => {
-  // lib/fry_ui/display_presets.h/.cpp probeScope(): no preset + display_mode Auto = I2cDefault, only the bounded I2C probe on the default
-  // pins; SPI / TFT / touch pins are driven only for a stored preset. FRY+DISPLAY=none stores exactly that (lib/fry_ui/display_cmd.h).
-  assert.ok(chooserNote.includes("an ESP32 or ESP32-S3 installed with them gets the same firmware, with no screen chosen"), chooserNote);
-  assert.ok(chooserNote.includes("A board with no screen chosen only looks for an I2C OLED on its default pins"), chooserNote);
-  assert.ok(chooserNote.includes("only looks for an I2C OLED on its default pins; picking the chooser's first (no-screen) option does exactly the same"), chooserNote);
-  // the label itself comes from the vendored fork (src/flashers/display-preset.ts): this repo's page and README do not quote it
-  assert.ok(!/No screen \/ auto-detect/.test(html), "index.html quotes the vendored chooser label");
-  assert.ok(!/No screen \/ auto-detect/.test(readmeText), "README quotes the vendored chooser label");
-  assert.ok(chooserNote.includes("A CYD, an ESP32-S3 TFT or an ESP32-S3 capacitive-touch screen stays dark until you pick it in the chooser (install once with the all-boards button)"), chooserNote);
+// The fork's chooser (wt-webtools src/flashers/display-preset.ts, vendored as vendor/fry-web-tools/install-dialog-*.js): the labels on the
+// page are the labels the user sees in the dialog, taken from the shipped bundle, not typed twice.
+const KEEP_LABEL = "Keep current screen setting";
+const NONE_LABEL = "No screen (OLED auto-detect only)";
+
+test("the chooser labels the page quotes are the labels in the vendored dialog", () => {
+  for (const label of [KEEP_LABEL, NONE_LABEL]) assert.ok(dialogBundle.includes(label), `the vendored dialog has no "${label}"`);
+  assert.ok(!dialogBundle.includes("No screen / auto-detect"), "the vendored dialog still shows the old first option");
+  assert.ok(dialogBundle.includes("The first option sends nothing"), "the vendored dialog does not explain the first option");
+  for (const label of [KEEP_LABEL, NONE_LABEL]) assert.ok(chooserNote.includes(label), `#chooserNote does not name "${label}"`);
+  assert.ok(readme.includes(`"${KEEP_LABEL}"`) && readme.includes(`"${NONE_LABEL}"`), "README does not name both labels");
+});
+
+test("the note says what the chooser does to a stored screen: Keep sends nothing, any other pick replaces it", () => {
+  // wt-webtools src/flashers/display-preset.ts: the chooser starts on "keep" (no FRY+DISPLAY line). Firmware lib/fry_ui/display_cmd.h:
+  // every FRY+DISPLAY=<name> overwrites dispMode + dispPreset, "none" included (preset 0 + Auto = I2C OLED probe only).
+  assert.ok(chooserNote.includes("It starts on Keep current screen setting, which sends nothing: a board keeps the screen it already has stored"), chooserNote);
+  assert.ok(chooserNote.includes("a board with none stored only looks for an I2C OLED on its default pins"), chooserNote);
+  assert.ok(chooserNote.includes("Any other pick replaces the stored screen, and No screen (OLED auto-detect only) clears it"), chooserNote);
+  assert.ok(chooserNote.includes("The other buttons show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware and keeps its stored screen"), chooserNote);
+  assert.ok(chooserNote.includes("A reinstall keeps the stored screen unless you pick another one in the chooser or erase the board"), chooserNote);
+  assert.ok(chooserNote.includes("A CYD, an ESP32-S3 TFT or an ESP32-S3 capacitive-touch screen stays dark until you pick it in the chooser or set it over USB serial"), chooserNote);
   // the serial route names exactly the stored presets that need a pick (everything except none/oled), taken from the manifest
   const needPick = [...new Set(Object.values(fry.screen_presets).flat())].filter((n) => !["none", "oled"].includes(n));
   assert.deepEqual(needPick.sort(), ["cyd", "s3cap", "s3tft"]);
-  for (const n of needPick) assert.ok(chooserNote.includes(`FRY+DISPLAY=${n}`), `serial command for ${n} missing`);
-  // a stored choice survives an update unless Erase is ticked (the parts never touch the config partition)
-  assert.ok(chooserNote.includes("A board that already has a stored screen choice keeps it, unless you tick Erase in the install dialog"), chooserNote);
-  // the old, false promises must not come back anywhere
-  for (const bad of [/detects its screen by itself/, /auto-detects its screen/, /as if you had picked/, /then detects its screen/]) {
-    assert.ok(!bad.test(html.replace(/\s+/g, " ")), `false claim is back in index.html: ${bad}`);
+  for (const n of needPick) {
+    assert.ok(chooserNote.includes(`FRY+DISPLAY=${n}`), `serial command for ${n} missing`);
+    assert.ok(readme.includes(`FRY+DISPLAY=${n}`), `README lacks the serial command for ${n}`);
   }
-  const readme = readmeText.replace(/\s+/g, " ");
-  for (const bad of [/detects its screen by itself/, /auto-detects its screen/, /then auto-detects/]) assert.ok(!bad.test(readme), `false claim is back in README: ${bad}`);
-  assert.ok(readme.includes("A board with no screen chosen only looks for an I2C OLED on its default pins"), "README");
-  assert.ok(readme.includes("picking the chooser's first (no-screen) option does exactly the same"), "README");
-  assert.ok(readme.includes("A board that already has a stored screen choice keeps it"), "README must say the stored choice survives");
-  for (const n of needPick) assert.ok(readme.includes(`FRY+DISPLAY=${n}`), `README lacks the serial command for ${n}`);
+  // README says the same things
+  assert.ok(readme.includes('The chooser starts on "Keep current screen setting", which sends nothing to the board'), "README: keep");
+  assert.ok(readme.includes("every other pick sends `FRY+DISPLAY=<preset>` and replaces the stored screen"), "README: other picks replace");
+  assert.ok(readme.includes("A board with no screen chosen only looks for an I2C OLED on its default pins"), "README: OLED limit");
+  assert.ok(readme.includes("A reinstall keeps the stored screen unless you pick another one in the chooser or erase the board"), "README: reinstall");
+  assert.ok(readme.includes("The other buttons show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware and keeps its stored screen"), "README: other buttons");
+});
+
+test("the old promises are gone: no 'detects its screen by itself', no 'unless you tick Erase', no quoted vendored label, no 'install once'", () => {
+  const flat = html.replace(/\s+/g, " ");
+  for (const bad of [/detects its screen by itself/, /auto-detects its screen/, /as if you had picked/, /then detects its screen/, /then auto-detects/, /No screen \/ auto-detect/, /unless you tick/i, /install once with the all-boards button/, /picking the chooser.s first \(no-screen\) option does exactly the same/]) {
+    assert.ok(!bad.test(flat), `stale text is back in index.html: ${bad}`);
+    assert.ok(!bad.test(readme), `stale text is back in README: ${bad}`);
+  }
+});
+
+test("a board that already runs this version: the dashboard has no Install or Update, the serial route keeps the key (what the dialog really offers)", () => {
+  // wt-webtools src/install-dialog.ts: Install / Update are hidden when the device's firmware name and version equal the manifest's
+  // (_isSameVersion); what remains is Visit Device, Wi-Fi, Logs & Console, and "Erase User Data" (_startInstall(true): erases, installs,
+  // then the screen step). The Update item (older version, same firmware) calls _startInstall(false): no Erase tick.
+  assert.ok(screenChangeNote.includes("Changing the screen of a board that already runs this version? Its dialog then has no Install or Update item"), screenChangeNote);
+  assert.ok(screenChangeNote.includes("what is left is Visit Device, Wi-Fi, Logs & Console and Erase User Data, which erases the key and Wi-Fi settings, installs again and then shows the chooser"), screenChangeNote);
+  assert.ok(screenChangeNote.includes("To keep the key, send the preset over USB serial instead (115200 baud)"), screenChangeNote);
+  assert.ok(screenChangeNote.includes("the board answers FRY+OK DISPLAY= and restarts"), screenChangeNote);
+  assert.ok(screenChangeNote.includes("A board on an older version offers Update, which reinstalls and then shows the chooser; Update has no Erase tick, so Keep current screen setting is how it keeps the screen"), screenChangeNote);
+  for (const name of ["cyd", "oled", "s3tft", "s3cap", "none"]) assert.ok(screenChangeNote.includes(name), `serial preset ${name} not named`);
+  // the README says it too
+  assert.ok(readme.includes("A board that already runs this version gets no Install or Update item in the dialog"), "README");
+  assert.ok(readme.includes("change its screen over USB serial"), "README");
+  assert.ok(readme.includes("The dialog's Update (an older version) has no Erase tick"), "README");
+  // and the serial protocol it names is the firmware's: request, OK reply, restart (lib/fry_ui/display_cmd.h)
+  const cmd = readFileSync(path.join(root, "lib/fry_ui/display_cmd.h"), "utf8");
+  assert.ok(cmd.includes("FRY+DISPLAY=<none|oled|cyd|s3tft|s3cap>") && cmd.includes("FRY+OK DISPLAY=<name>") && cmd.includes("115200"), "firmware protocol drifted");
+  // the fork's dialog source facts this paragraph relies on are visible in the shipped bundle: the Erase User Data item and the Update item
+  for (const word of ["Erase User Data", "Update", "Logs & Console", "Visit Device"]) assert.ok(dialogBundle.includes(word), `vendored dialog has no "${word}"`);
+});
+
+test("the wiring the S3 TFT, touch, OLED and CYD presets assume is on the page, and equals the firmware's pin table", () => {
+  const src = readFileSync(path.join(root, "lib/fry_ui/display_presets.cpp"), "utf8");
+  const assigns = (from, to) => Object.fromEntries([...src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from))).matchAll(/p\.(\w+) = (\d+);/g)].map((m) => [m[1], Number(m[2])]));
+  const tft = assigns("case PRESET_ESP32S3_TFT:", "if (preset == PRESET_ESP32S3_CAPTOUCH)");
+  const cap = assigns("if (preset == PRESET_ESP32S3_CAPTOUCH) {", "p.forbidden");
+  const oled = assigns("case PRESET_ESP32_OLED:", "p.forbidden");
+  const oledS3 = assigns("case PRESET_ESP32S3_OLED:", "p.forbidden");
+  assert.deepEqual(tft, { spiSck: 12, spiMosi: 11, spiMiso: 13, tftCs: 10, tftDc: 9, tftRst: 8, tftBl: 14 }, "firmware TFT pins drifted: update the page");
+  assert.deepEqual(cap, { touchSda: 4, touchScl: 5, touchRst: 6, touchIrq: 7 }, "firmware touch pins drifted: update the page");
+  assert.deepEqual([oled.sda, oled.scl, oledS3.sda, oledS3.scl], [21, 22, 8, 9]);
+  const w = screenWiringNote;
+  assert.ok(w.includes("Each screen preset assumes one wiring; a board wired differently shows nothing, so do not pick a preset for it"), w);
+  assert.ok(w.includes(`ESP32-S3 TFT: an ST7789 240x240 on SPI with SCK ${tft.spiSck}, MOSI ${tft.spiMosi}, MISO ${tft.spiMiso}, CS ${tft.tftCs}, DC ${tft.tftDc}, RST ${tft.tftRst} and backlight ${tft.tftBl}`), w);
+  assert.ok(w.includes(`ESP32-S3 capacitive touch: the same ST7789 plus a CST816S, FT6236 or GT911 touch controller on I2C SDA ${cap.touchSda}, SCL ${cap.touchScl}, RST ${cap.touchRst}, IRQ ${cap.touchIrq}`), w);
+  assert.ok(w.includes(`OLED: an SSD1306 128x64 on I2C pins ${oled.sda} and ${oled.scl} (ESP32) or ${oledS3.sda} and ${oledS3.scl} (ESP32-S3)`), w);
+  assert.ok(w.includes("CYD: the ESP32-2432S028R board (ILI9341 240x320 with an XPT2046 touch panel)"), w);
+  assert.ok(/PRESET_ESP32_CYD = 4,\s*\/\/ ESP32-2432S028R: ILI9341 240x320 \+ XPT2046/.test(readFileSync(path.join(root, "lib/fry_ui/display_presets.h"), "utf8")), "firmware CYD comment drifted");
+  assert.ok(src.includes("CST816S") && src.includes("FT6236") && src.includes("GT911"), "touch controller list drifted");
+  // README has the same table
+  const r = readme;
+  assert.ok(r.includes(`ESP32-S3 TFT = ST7789 240x240 on SPI SCK ${tft.spiSck}, MOSI ${tft.spiMosi}, MISO ${tft.spiMiso}, CS ${tft.tftCs}, DC ${tft.tftDc}, RST ${tft.tftRst}, backlight ${tft.tftBl}`), "README TFT wiring");
+  assert.ok(r.includes(`touch = the same ST7789 plus I2C touch SDA ${cap.touchSda}, SCL ${cap.touchScl}, RST ${cap.touchRst}, IRQ ${cap.touchIrq}`), "README touch wiring");
+});
+
+test("the meta description makes no browser-flash promise for a blank Pico", () => {
+  const d = /<meta name="description" content="([^"]*)"/.exec(html)?.[1] ?? "";
+  assert.ok(d.includes("a Raspberry Pi Pico W / Pico 2 W that already runs firmware (a blank Pico W / Pico 2 W takes a BOOTSEL drag-and-drop)"), d);
+  assert.ok(!/ESP8266, Raspberry Pi Pico W/.test(d), "the Pico is listed with the boards that flash straight from the browser");
 });
 
 test("the preset names printed on the page are exactly the ones manifest-fry.json offers, per chip", () => {

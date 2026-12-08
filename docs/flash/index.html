@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Fry Firmware Flasher</title>
-<meta name="description" content="Flash Fry Networks firmware to an ESP32, ESP32-S3, ESP32-C3, ESP8266, Raspberry Pi Pico W / Pico 2 W or BK7231N board directly from Chrome or Edge — no installs required." />
+<meta name="description" content="Flash Fry Networks firmware from Chrome or Edge to an ESP32, ESP32-S3, ESP32-C3, ESP8266 or BK7231N board, or to a Raspberry Pi Pico W / Pico 2 W that already runs firmware (a blank Pico W / Pico 2 W takes a BOOTSEL drag-and-drop) — no installs required." />
 <style>
   :root {
     --bg: #09090B;
@@ -290,8 +290,9 @@
        BK7231N (Web Serial). All three buttons load the Fry web flasher (through the shim in vendor/esp-web-tools-10.5.2/); this is
        the only one whose manifest has screen_presets, so it is the only one with the screen chooser. -->
   <p class="note"><strong>Pico W, Pico 2 W or BK7231N?</strong> Use this button to install in the browser
-  (Chrome or Edge on desktop). It finds a Pico W / Pico 2 W only if the board already runs Fry firmware; a
-  new, blank Pico needs the BOOTSEL steps below. The manual steps below remain as a fallback. This is also
+  (Chrome or Edge on desktop). It finds a Pico W / Pico 2 W only through a USB serial port the board already has
+  (in practice a Pico running firmware with USB serial, such as Fry firmware); a new, blank Pico needs the
+  BOOTSEL steps below. The manual steps below remain as a fallback. This is also
   the only button that offers the screen chooser after an ESP32 or ESP32-S3 install.</p>
   <esp-web-install-button manifest="manifest-fry.json">
     <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash (all boards)</button>
@@ -301,15 +302,32 @@
 
   <!-- Kept below the buttons on purpose: above the first one every line pushes Connect & Flash out of a 620px-tall iframe. -->
   <p class="note" id="chooserNote">The chip is detected automatically over USB/serial &mdash; there is no board menu.
-  The screen chooser (ESP32: none, OLED or CYD; ESP32-S3: none, OLED, TFT or capacitive touch) appears
-  in the install dialog only with the <strong>Connect &amp; Flash (all boards)</strong> button. The other
-  buttons show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware, with no screen
-  chosen. A board with no screen chosen only looks for an I2C OLED on its default pins; picking the chooser&rsquo;s first
-  (no-screen) option does exactly the same. A CYD, an ESP32-S3 TFT or an ESP32-S3
-  capacitive-touch screen stays dark until you pick it in the chooser (install once with the all-boards button)
-  or set it over USB serial with <code>FRY+DISPLAY=cyd</code>, <code>FRY+DISPLAY=s3tft</code> or
-  <code>FRY+DISPLAY=s3cap</code>. A board that already has a stored screen choice keeps it, unless you tick
-  <strong>Erase</strong> in the install dialog. One firmware serves every screen variant.</p>
+  The screen chooser appears in the install dialog only with the <strong>Connect &amp; Flash (all boards)</strong>
+  button, after an ESP32 or ESP32-S3 install (ESP32: none, OLED or CYD; ESP32-S3: none, OLED, TFT or capacitive
+  touch). It starts on <strong>Keep current screen setting</strong>, which sends nothing: a board keeps the screen it
+  already has stored, and a board with none stored only looks for an I2C OLED on its default pins. Any other pick
+  replaces the stored screen, and <strong>No screen (OLED auto-detect only)</strong> clears it. A CYD, an ESP32-S3 TFT
+  or an ESP32-S3 capacitive-touch screen stays dark until you pick it in the chooser or set it over USB serial with
+  <code>FRY+DISPLAY=cyd</code>, <code>FRY+DISPLAY=s3tft</code> or <code>FRY+DISPLAY=s3cap</code>. The other buttons
+  show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware and keeps its stored screen. A
+  reinstall keeps the stored screen unless you pick another one in the chooser or erase the board. One firmware
+  serves every screen variant.</p>
+
+  <p class="note" id="screenChangeNote">Changing the screen of a board that already runs this version? Its dialog
+  then has no Install or Update item; what is left is Visit Device, Wi-Fi, Logs &amp; Console and
+  <strong>Erase User Data</strong>, which erases the key and Wi-Fi settings, installs again and then shows the
+  chooser. To keep the key, send the preset over USB serial instead (115200 baud): <code>FRY+DISPLAY=cyd</code>,
+  <code>oled</code>, <code>s3tft</code>, <code>s3cap</code> or <code>none</code> after <code>FRY+DISPLAY=</code>;
+  the board answers <code>FRY+OK DISPLAY=</code> and restarts. A board on an older version offers
+  <strong>Update</strong>, which reinstalls and then shows the chooser; Update has no Erase tick, so
+  <strong>Keep current screen setting</strong> is how it keeps the screen.</p>
+
+  <p class="note" id="screenWiringNote">Each screen preset assumes one wiring; a board wired differently shows
+  nothing, so do not pick a preset for it. <strong>CYD</strong>: the ESP32-2432S028R board (ILI9341 240x320 with an
+  XPT2046 touch panel). <strong>ESP32-S3 TFT</strong>: an ST7789 240x240 on SPI with SCK 12, MOSI 11, MISO 13, CS 10,
+  DC 9, RST 8 and backlight 14. <strong>ESP32-S3 capacitive touch</strong>: the same ST7789 plus a CST816S, FT6236
+  or GT911 touch controller on I2C SDA 4, SCL 5, RST 6, IRQ 7. <strong>OLED</strong>: an SSD1306 128x64 on I2C
+  pins 21 and 22 (ESP32) or 8 and 9 (ESP32-S3).</p>
 
   <p class="note">No Android? After flashing choose <strong>Connect to Wi-Fi</strong>, then
   <strong>Visit Device</strong> to register your miner key.</p>
@@ -320,12 +338,12 @@
   <section id="otherBoards">
     <h2>Other boards</h2>
     <p>The <strong>Connect &amp; Flash (all boards)</strong> button above installs these boards from this
-    page, with one limit: it reaches a Pico W / Pico 2 W only if the board already runs Fry firmware (the
-    page uses that firmware&rsquo;s USB serial port to put the Pico into BOOTSEL). A new, blank Pico has no
-    USB serial port, never shows up in the browser&rsquo;s port list, and needs the BOOTSEL + <code>.uf2</code>
-    steps below. The first two buttons do not install these boards: they list only ESP chips. The manual
-    steps below are also the fallback if your browser cannot do it (no WebUSB or Web Serial) or you prefer
-    your own tools. The files they need are linked in the steps; they are the exact files the button
+    page, with one limit: it reaches a Pico W / Pico 2 W only through a USB serial port with vendor id 0x2e8a,
+    which in practice means a Pico that already runs firmware with USB serial, such as Fry firmware (the page
+    uses that port to put the Pico into BOOTSEL). A new, blank Pico has no USB serial port, never shows up
+    in the browser&rsquo;s port list, and needs the BOOTSEL + <code>.uf2</code> steps below. The first two
+    buttons do not install these boards: they list only ESP chips. The manual steps below are also the
+    fallback if your browser cannot do it (no WebUSB or Web Serial) or you prefer your own tools. The files they need are linked in the steps; they are the exact files the button
     installs, served from this site&rsquo;s <code>boards/</code> folder. The
     <a href="https://github.com/Fry-Networks/fry-firmware/releases" target="_blank" rel="noopener noreferrer">releases page</a>
     is for the ESP firmware.</p>
