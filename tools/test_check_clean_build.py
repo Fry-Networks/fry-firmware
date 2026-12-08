@@ -50,7 +50,7 @@ const char* scope(int i) { return i ? "Off(cached)" : "I2cDefault(spi-tried)"; }
 const char* scope2() { return "I2cDefault(spi-store-failed)"; }  // the newest literal
 // "not a literal at all, a comment"
 const char* fmt() { return " scope=%s pins=%s idle=%s recover=%d"; }
-const char* dash() { return "-"; }  // too short to be a stamp
+const char* dash() { return "?!"; }  // too short to be a stamp
 '''
 
 
@@ -213,7 +213,7 @@ def main():
         with open(patch, "w", encoding="utf-8") as f:
             f.write("--- a/lib/fry_ui/display_boot_policy.cpp\n+++ b/lib/fry_ui/display_boot_policy.cpp\n@@ -4,3 +4,4 @@\n // \"not a literal at all, a comment\"\n"
                     " const char* fmt() { return \" scope=%s pins=%s idle=%s recover=%d\"; }\n"
-                    " const char* dash() { return \"-\"; }  // too short to be a stamp\n+const char* extra() { return \"a patched literal\"; }\n")
+                    " const char* dash() { return \"?!\"; }  // too short to be a stamp\n+const char* extra() { return \"a patched literal\"; }\n")
         rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-patch"), "--out", os.path.join(base, "out-patch"), "--envs", "esp32", "--patch", patch])
         prov_p = open(os.path.join(base, "out-patch", "PROVENANCE.txt"), encoding="utf-8").read() if rc == 0 else ""
         check("build --patch applies the patch to the fresh tree and records its sha256 and that it is not a release image", rc == 0 and re.search(r"^patch sha256 [0-9a-f]{64} ", prov_p, re.M) is not None

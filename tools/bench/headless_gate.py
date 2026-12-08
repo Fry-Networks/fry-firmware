@@ -1043,11 +1043,11 @@ def selftest(fw_root=None):
     for bad_args in (("x", "y"), ()):  # one argument too many, one too few
         try:
             render_args("a %s", bad_args)
-            raised.append(False)
-        except ValueError:
-            raised.append(True)
+            raised.append("no error")
+        except Exception as ex:  # noqa: BLE001 - the type is what is checked
+            raised.append(type(ex).__name__)
     report("render_args: a wrong argument count raises (too many and too few), and C length modifiers / %06X are rendered",
-           raised == [True, True] and render_args("n=%lu %06X %s %d", (5, 255, "z", -3)) == "n=5 0000FF z -3", (raised, render_args("n=%lu %06X %s %d", (5, 255, "z", -3))))
+           raised == ["ValueError", "ValueError"] and render_args("n=%lu %06X %s %d", (5, 255, "z", -3)) == "n=5 0000FF z -3", (raised, render_args("n=%lu %06X %s %d", (5, 255, "z", -3))))
     if mst["markers"]:
         second = dict(FW_FMT)
         second["wg"] = (("src/esp32/vpn_wireguard.cpp", "src/core/ota_client.cpp"), FW_FMT["wg"][1], WG)  # the SECOND file lacks the literal
