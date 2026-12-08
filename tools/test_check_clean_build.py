@@ -203,6 +203,25 @@ def main():
             f.write("".join(ln for ln in prov.splitlines(True) if not ln.startswith("file esp8266/")))
         rc, text = tool(["verify", "--provenance", trunc, "--bin", out1])
         check("verify flags an env the build asked for that the record does not hold (a truncated record): NOT IN PROVENANCE, exit 1", rc == 1 and "NOT IN PROVENANCE esp8266" in text, (rc, text[-300:]))
+        bundle2 = os.path.join(base, "bundle-no8266")  # (review B8 F4) a bundle that does not ship the env either: NOT IN PROVENANCE alone must carry the exit code
+        for e in ("esp32", "esp32c3"):
+            os.makedirs(os.path.join(bundle2, e))
+            for name in os.listdir(os.path.join(out1, e)):
+                with open(os.path.join(out1, e, name), "rb") as f_in, open(os.path.join(bundle2, e, name), "wb") as f_out:
+                    f_out.write(f_in.read())
+        rc, text = tool(["verify", "--provenance", trunc, "--bin", bundle2])
+        check("verify: a truncated record and a bundle without that env: NOT IN PROVENANCE alone makes it exit 1 (no UNCOVERED to carry it) and it never says ALL MATCH",
+              rc == 1 and "NOT IN PROVENANCE esp8266" in text and "UNCOVERED" not in text and "ALL MATCH" not in text, (rc, text[-300:]))
+        bundle3 = os.path.join(base, "bundle-prefixed-flat-copy")  # (review B9 F3) the prefixed asset is MISSING and a stale matching copy sits flat next to the bundle
+        for d in ("0.9-esp32", "esp8266"):
+            os.makedirs(os.path.join(bundle3, d))
+            src_env = "esp32" if d == "0.9-esp32" else "esp8266"
+            for name in os.listdir(os.path.join(out1, src_env)):
+                with open(os.path.join(out1, src_env, name), "rb") as f_in, open(os.path.join(bundle3, d, name), "wb") as f_out:
+                    f_out.write(f_in.read())
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", bundle3, "--prefix", "0.9-", "--envs", "esp32,esp8266"])
+        check("verify: a missing PREFIXED shipped asset is MISSING (exit 1) even when a matching flat copy sits next to the bundle: no flat fallback, never ALL MATCH",
+              rc == 1 and "MISSING  esp8266/firmware.bin" in text and "OK       esp8266/" not in text and "OK       esp32/firmware.bin" in text and "ALL MATCH" not in text, (rc, text[-400:]))
         rc, text = tool(["verify", "--provenance", prov1, "--bin", out1, "--envs", "esp32,esp9999"])
         check("verify --envs naming an env the provenance does not cover is flagged (exit 1), the others are still judged", rc == 1 and "NOT IN PROVENANCE esp9999" in text and "OK       esp32/firmware.bin" in text, (rc, text[-300:]))
         os.makedirs(os.path.join(shipped, "9.9.9-esp32s3"))
