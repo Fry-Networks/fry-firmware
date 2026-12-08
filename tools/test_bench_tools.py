@@ -35,11 +35,11 @@ failed = 0
 TOOLS = {
     "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 70,
                           ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
-    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 311,
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 316,
                          ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
     "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 23,
                           ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
-    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 47,
+    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 54,
                     ('idx = ((best["seq"] - 1) & 0xFFFFFFFF) % len(apps)', 'idx = best["seq"] % len(apps)')),
 }
 
@@ -190,8 +190,10 @@ def main():
               and "every [boot] reset_reason= line has a boot banner of its own" in bd_n and "test/fixtures/esp8266_ota_bench_0.4.34_to_0.4.35.log" in bd_n)
         check("BENCH-OTA.md says a refusal of ota_slot.py prints nothing on stdout, and names the corrupt-otadata refusal", "a refusal prints nothing on stdout" in bd_n and "is NOT blank but holds no valid entry" in bd_n)
         check("BENCH-OTA.md names the bootloader tie-break and the unsigned slot index of ota_slot.py (review B9 F5)",
-              "EQUAL seqs pick sector 1" in bd_n and "32-bit signed difference `seq0 - seq1` is positive" in bd_n and "((seq - 1) mod 2^32) % <number of ota_N partitions>" in bd_n
-              and "seq 0 with three slots is ota_0" in bd_n)
+              "EQUAL seqs pick sector 0" in bd_n and "compared as UNSIGNED 32-bit numbers" in bd_n and "Arduino-ESP32 2.0.17" in bd_n
+              and "((seq - 1) mod 2^32) % <number of ota_N partitions>" in bd_n and "seq 0 with three slots is ota_0" in bd_n
+              and "EQUAL seqs pick sector 1" not in bd_n and "32-bit signed difference" not in bd_n
+              and "skips an entry whose state is INVALID or ABORTED" in bd_n and "REFUSES when it wins" in bd_n)
         bench_an = re.findall(r"^python3 -I tools/bench/headless_gate\.py analyze [^\n]*--mode ota[^\n]*$", bench_doc, re.M)
         check("BENCH-OTA.md: all three ota-mode analyze lines (esp32, esp8266, the wg1 example) ask for --lab-baseline", len(bench_an) == 3 and all("--lab-baseline" in x for x in bench_an), bench_an)
         check("BENCH-OTA.md: the canary exception, and the wg1 topology (N/A rows, same register outcome, NOT proof of hwapi registration)",

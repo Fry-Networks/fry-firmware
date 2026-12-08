@@ -17,10 +17,12 @@ Never erase or write otadata (0xE000) or NVS (0x9000): the miner key lives in NV
 How the active slot is derived (ESP-IDF bootloader rules, from the partition table and the two 4 KiB otadata sectors):
   * an otadata entry is {u32 seq, u8 label[20], u32 state, u32 crc}; it counts only if seq != 0xFFFFFFFF and
     crc == crc32(seq, init 0xFFFFFFFF) (zlib.crc32 of the 4 seq bytes with start value 0xFFFFFFFF, the form esp-idf and otatool use);
-  * of the entries that count, the NEWER one wins exactly as the bootloader decides it (esp-idf bootloader_common_get_active_otadata): with both sectors
-    counting, sector 0 wins only if (int32)(seq0 - seq1) > 0, so EQUAL seqs pick sector 1 and a wrapped counter still orders; the slot is
-    ((seq - 1) mod 2^32) % number of ota_N partitions, taken from the table (C unsigned arithmetic: seq 0 with 3 slots is ota_0, not ota_2).
-    The IDF sources are not in this repository: the selftest pins this rule, it does not prove it against the bootloader;
+  * of the entries that count, the higher seq wins, compared as UNSIGNED 32-bit numbers, and an EQUAL seq picks sector 0: the rule of the bootloader that
+    SHIPS in the esp32 release images (Arduino-ESP32 2.0.17 / ESP-IDF v4.4.7, bootloader.bin sha256 3d234a74...), `bootloader_common_select_otadata(max=true)`:
+    `minu` / `maxu` of the two seqs, sector 0 iff seq0 == max(seq0, seq1) (review B10 F1, read off the disassembly of bootloader_dio_40m.elf, not newer IDF
+    semantics). The slot is ((seq - 1) mod 2^32) % number of ota_N partitions, taken from the table (`remu`, unsigned: seq 0 with 3 slots is ota_0, not ota_2).
+    The selftest pins this rule; the bootloader sources / ELF are not in this repository. The bootloader also SKIPS an entry whose seq is 0xFFFFFFFF or
+    whose state is INVALID or ABORTED and boots the other one; this tool counts such an entry like any other and REFUSES when it wins (fail-closed);
   * both sectors blank (the board never OTA'd): the bootloader boots the factory app if the table has one, else ota_0 (basis=default);
   * otadata that is NOT blank but has no entry with a valid CRC (corrupt, or a bad read): the boot state is unknown, so REFUSE (exit 3),
     never "ota_0" - a board in that state may not even boot, and the owner restores otadata, never the bench;
@@ -123,9 +125,8 @@ def active_slot(table, otadata, otadata_offset=OTADATA_OFFSET):
         return pick(target, "corrupt-otadata", refuse="otadata is not blank but no entry has a valid CRC (corrupt, or a bad read): the boot state is unknown, so no slot is "
                     "named. Power-cycle and read the dumps again; if it stays like this the owner restores otadata - never erase or write it from the bench")
     best, sector = counted[0]
-    if len(counted) == 2:  # the bootloader's rule: sector 0 only when the 32-bit difference seq0 - seq1 is positive as a signed number; equal seqs pick sector 1
-        diff = (counted[0][0]["seq"] - counted[1][0]["seq"]) & 0xFFFFFFFF
-        best, sector = counted[0] if 0 < diff < 0x80000000 else counted[1]
+    if len(counted) == 2 and counted[1][0]["seq"] > counted[0][0]["seq"]:  # bootloader_common_select_otadata(max) of the shipped 2.0.17 bootloader: UNSIGNED max, a tie keeps sector 0
+        best, sector = counted[1]
     idx = ((best["seq"] - 1) & 0xFFFFFFFF) % len(apps)
     part = apps[idx]
     state = STATES.get(best["state"], "0x%x" % best["state"])
@@ -158,7 +159,8 @@ def run(a):
     if r["refuse"]:
         print("ota_slot: REFUSE: %s" % r["refuse"], file=sys.stderr)
         print("ota_slot: facts: slot=%s seq=%s state=%s otadata_sector=%s basis=%s (no offset is printed on a refusal)"
-              % (r["slot"], "-" if r["seq"] is None else r["seq"], r["state"] or "-", "-" if r["sector"] is None else r["sector"], r["basis"]), file=sys.stderr)
+              % ("?" if r["basis"] == "corrupt-otadata" else r["slot"], "-" if r["seq"] is None else r["seq"], r["state"] or "-", "-" if r["sector"] is None else r["sector"],
+                 r["basis"]), file=sys.stderr)  # corrupt otadata: "no slot is named" means no slot= either
         return 3
     if r["note"]:
         print("ota_slot: note: %s" % r["note"], file=sys.stderr)
@@ -257,23 +259,45 @@ def selftest():
     report("three ota slots: seq 3 -> a2 0x210000", (r["offset"], r["slot"]) == (0x210000, "ota_2"), r)
     r = slot(THREE, sector(None), sector(4))
     report("three ota slots: seq 4 wraps to a0 0x10000", (r["offset"], r["slot"]) == (0x10000, "ota_0"), r)
-    # the bootloader's C semantics (review B9 F5): equal seqs pick sector 1, the 32-bit signed difference orders a wrapped counter, (seq - 1) is unsigned
-    r = slot(MIN_SPIFFS, sector(2, state=0), sector(2, state=2))
-    report("equal seq in both sectors: sector 1 wins (the bootloader's (int32)(seq0 - seq1) > 0 is false) -> its state VALID is judged, writable, app1",
-           (r["sector"], r["state"], r["offset"], r["refuse"]) == (1, "VALID", 0x1F0000, None), r)
-    r = slot(MIN_SPIFFS, sector(2, state=2), sector(2, state=0))
-    report("equal seq, sector 0 VALID and sector 1 NEW: sector 1 wins, its state NEW is judged -> REFUSE (the tie-break decides the writable question)",
-           (r["sector"], r["state"], r["offset"]) == (1, "NEW", 0x1F0000) and r["refuse"] is not None and "NEW" in r["refuse"], r)
-    r = slot(MIN_SPIFFS, sector(1), sector(0xFFFFFFFE))
-    report("a wrapped counter: seq 1 in sector 0 is NEWER than seq 0xFFFFFFFE in sector 1 ((int32)(1 - 0xFFFFFFFE) = 3 > 0) -> sector 0, app0",
-           (r["sector"], r["seq"], r["offset"]) == (0, 1, 0x10000), r)
-    r = slot(MIN_SPIFFS, sector(0xFFFFFFFE), sector(1))
-    report("a wrapped counter, mirrored: sector 1 (seq 1) is newer than sector 0 (seq 0xFFFFFFFE) -> sector 1, app0",
-           (r["sector"], r["seq"], r["offset"]) == (1, 1, 0x10000), r)
+    # the SHIPPED bootloader's rule (review B10 F1): Arduino-ESP32 2.0.17 / ESP-IDF v4.4.7 bootloader_common_select_otadata(max=true), read off the disassembly
+    # of bootloader_dio_40m.elf (minu / maxu / sub / movnez): sector 0 iff seq0 == maxu(seq0, seq1), so an UNSIGNED compare and a tie picks sector 0;
+    # slot = remu(seq - 1, number of ota_N), unsigned. The eight cases are B10's table (bootloader column), the rule is NOT the newer IDF signed difference.
+    for what, a, b, want_sector, want_label, want_state, want_refuse in (
+            ("normal: sector 0 seq 2, sector 1 seq 3", (2, 2), (3, 2), 1, "app0", "VALID", False),
+            ("EQUAL seq 5: sector 0 VALID, sector 1 NEW", (5, 2), (5, 0), 0, "app0", "VALID", False),
+            ("EQUAL seq 5: sector 0 NEW, sector 1 VALID", (5, 0), (5, 2), 0, "app0", "NEW", True),
+            ("EQUAL seq 6, both VALID", (6, 2), (6, 2), 0, "app1", "VALID", False),
+            ("wrapped counter: sector 0 seq 1, sector 1 seq 0xFFFFFFFE", (1, 2), (0xFFFFFFFE, 2), 1, "app1", "VALID", False),
+            ("far apart: sector 0 seq 0x80000000, sector 1 seq 0", (0x80000000, 2), (0, 2), 0, "app1", "VALID", False),
+            ("far apart: sector 0 seq 0x80000001, sector 1 seq 1", (0x80000001, 2), (1, 2), 0, "app0", "VALID", False),
+            ("one sector blank, the other seq 4", (None, 2), (4, 2), 1, "app1", "VALID", False)):
+        r = slot(MIN_SPIFFS, sector(*a) if a[0] is not None else sector(None), sector(*b))
+        report("shipped bootloader (unsigned max, tie -> sector 0): %s -> sector %d, %s, state %s%s" % (what, want_sector, want_label, want_state, ", REFUSE" if want_refuse else ""),
+               (r["sector"], r["label"], r["state"], r["refuse"] is not None) == (want_sector, want_label, want_state, want_refuse), r)
+
+    def boot_pick(seq0, seq1):
+        """The disassembly, instruction by instruction: a3 = maxu(a2 = seq0, a8 = seq1); a2 = seq0 - a3; result = 1 if a2 != 0 else 0 (movnez)."""
+        a3 = max(seq0, seq1)
+        return 1 if ((seq0 - a3) & 0xFFFFFFFF) != 0 else 0
+    grid = [1, 2, 3, 4, 7, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFD, 0xFFFFFFFE]
+    for label, tab, napps in (("2 apps", MIN_SPIFFS, 2), ("3 apps", THREE, 3)):
+        diffs = []
+        for x in grid:
+            for y in grid:
+                r = slot(tab, sector(x), sector(y))
+                want_sec = boot_pick(x, y)
+                want_seq = y if want_sec else x
+                want_idx = ((want_seq - 1) & 0xFFFFFFFF) % napps
+                if (r["sector"], r["seq"], r["slot"]) != (want_sec, want_seq, "ota_%d" % want_idx):
+                    diffs.append((x, y, r["sector"], r["slot"]))
+        report("%s: all %d seq pairs of the grid (ties, 2^31 apart, wrapped) name the sector and slot the shipped bootloader picks" % (label, len(grid) ** 2), not diffs, diffs[:3])
     r = slot(THREE, sector(0), sector(None))
     report("three ota slots, seq 0 (valid CRC): ((0 - 1) mod 2^32) % 3 = 0 in C -> a0 0x10000 (a Python (0 - 1) % 3 would say a2)", (r["offset"], r["slot"]) == (0x10000, "ota_0"), r)
     r = slot(MIN_SPIFFS, sector(0), sector(None))
     report("two ota slots, seq 0: 0xFFFFFFFF % 2 = 1 -> app1 0x1f0000", r["offset"] == 0x1F0000, r)
+    r = slot(MIN_SPIFFS, sector(7, state=3), sector(6, state=2))
+    report("an INVALID entry that wins (the bootloader would skip it and boot the older one): the tool names the winner's slot and REFUSES (fail-closed)",
+           (r["sector"], r["state"]) == (0, "INVALID") and r["refuse"] is not None, r)
     r = slot(NO_OTADATA, sector(None), sector(None))
     report("a table without an otadata partition -> the factory app, basis=no-otadata", (r["offset"], r["basis"]) == (0x10000, "no-otadata"), r)
 
@@ -322,7 +346,8 @@ def selftest():
         report("cli: a REFUSE without --offset-only exits 3 and prints NOTHING on stdout (no active_offset= line to parse); the reason and the facts are on stderr",
                code == 3 and out == "" and "active_offset" not in out and "REFUSE" in err and "state=PENDING_VERIFY" in err and "0x1f0000" not in err, (code, out, err))
         code, out, err = cli("--table", tp, "--otadata", put("od-garbage.bin", b"\x00" * OTADATA_LEN))
-        report("cli: corrupt (non-blank, all invalid) otadata exits 3, nothing on stdout, the reason says corrupt", code == 3 and out == "" and "not blank" in err and "no entry has a valid CRC" in err, (code, out, err))
+        report("cli: corrupt (non-blank, all invalid) otadata exits 3, nothing on stdout, the reason says corrupt and NO slot is named in the facts (slot=?; review B8-F7 / B10 F3)", code == 3 and out == "" and "not blank" in err and "no entry has a valid CRC" in err
+               and "slot=?" in err and "slot=ota_" not in err and "slot=factory" not in err, (code, out, err))
         code, out, err = cli("--table", tp, "--otadata", put("od-garbage2.bin", b"\x00" * OTADATA_LEN), "--offset-only")
         report("cli: ... also with --offset-only (nothing to capture into a write command)", code == 3 and out == "", (code, out, err))
         code, out, err = cli("--table", tp, "--otadata", put("od-short.bin", sector(1)))
