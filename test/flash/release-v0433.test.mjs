@@ -15,7 +15,7 @@ const root = path.resolve(here, "../..");
 const flashDir = path.join(root, "docs/flash");
 const read = (p) => readFileSync(p, "utf8");
 
-const VERSION = "0.4.34";
+const VERSION = "0.4.35";
 const defineRe = /-DFRY_FIRMWARE_VERSION='"([^"]*)"'/g;
 const versionsIn = (file) => [...read(path.join(root, file)).matchAll(defineRe)].map((m) => m[1]);
 
