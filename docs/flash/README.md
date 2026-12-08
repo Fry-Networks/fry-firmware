@@ -59,6 +59,16 @@ to downgrade to Fry Firmware 0.3.3?", says 0.3.3 is OLDER than what the board ru
 than the page). A board that answered Improv with a chip a manifest has no build for (an ESP32 on the 0.3.3 button, a Pico W on
 the plain button) is offered nothing and told "This button has no firmware for <chip>".
 
+Those decisions are made from the board that answered when the dialog opened, and made again before anything is written: when you
+press Install / Update / Erase User Data the dialog asks the board once more (firmware name, version, chip). When the answer differs
+(another board plugged into the same adapter), is missing, or the board answered twice with different answers, the dialog goes back to
+the dashboard with a "The board changed" line, rebuilt for the board that answers now, and writes nothing. The flash step refuses too
+when the chip esptool finds is not the chip the Improv answer named. The name test ("is this Fry firmware") ignores case and
+surrounding spaces, and a board that names no chip is treated like one with no usable version (nothing is offered), because the chip
+decides which build would be written. A part with a `"sha256"` in the manifest is hashed in the browser before anything is written
+and refused on a mismatch; the release gates (`tools/check_flasher_assets.py`, the `flasher-assets` job) require that hash for every
+part. A late Improv answer (after the 1.5 s window) is still ignored, as above.
+
 ## Boards that are not flashed from the ESP buttons
 
 The third button installs these (`boards/` files, listed in `manifest-fry.json`), with one limit: it reaches a Pico W /
