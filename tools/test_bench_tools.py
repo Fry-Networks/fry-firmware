@@ -6,6 +6,8 @@
 #   * headless_gate.py selftest         (headless continuity gate: golden captures pass, every mutated capture fails on the right check,
 #                                        every `ota:` string of the firmware sources is classified)
 #   * fry_test_bench.py --selftest      (FRY_TEST button runner against an in-process simulator)
+#   * ota_slot.py --selftest            (which app slot an ESP32 boots, from fixture dumps of the partition table and otadata: seq 1 / 2 / blank /
+#                                        bad CRC / unconfirmed states; an app-only write at 0x10000 on a board that boots app1 is the bench incident)
 #
 # Each must exit 0, print `selftest OK`, have no line starting with FAIL and at least its known number of PASS lines (a selftest that
 # silently stopped early would otherwise look green). CONTROLS: a copy of each tool with ONE mutation must make its selftest FAIL.
@@ -33,10 +35,12 @@ failed = 0
 TOOLS = {
     "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 60,
                           ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
-    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 150,
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 185,
                          ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
     "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 20,
                           ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
+    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 33,
+                    ('idx = (best["seq"] - 1) % len(apps)', 'idx = best["seq"] % len(apps)')),
 }
 
 
@@ -129,6 +133,16 @@ def main():
         check("nothing in tools/bench or docs/BENCH-OTA.md depends on a run directory", not leaks, leaks)
         with open(os.path.join(BENCH, "headless_gate.py"), encoding="utf-8") as f:
             gate = f.read()
+        # B: the app-only write goes to the ACTIVE slot (an ESP32 that has OTA'd before boots app1; a write at 0x10000 hits the inactive one)
+        check("BENCH-OTA.md reads the partition table and otadata read-only and runs ota_slot.py before an app-only write",
+              "read_flash 0x8000 0xC00" in bench_doc and "read_flash 0xE000 0x2000" in bench_doc and "tools/bench/ota_slot.py --table" in bench_doc)
+        esp32_writes = [ln for ln in (bench_doc + runbook).splitlines() if "write_flash" in ln and "--chip esp32 " in ln]
+        check("every ESP32 write_flash in BENCH-OTA.md / the runbook targets <active_offset>, never a literal 0x10000",
+              bool(esp32_writes) and all("<active_offset>" in ln for ln in esp32_writes), esp32_writes)
+        check("no document tells the operator to `write_flash 0x10000`", "write_flash 0x10000" not in bench_doc + runbook)
+        check("BENCH-OTA.md says never to erase or write otadata / NVS", "Never erase or write otadata" in bench_doc)
+        with open(os.path.join(ROOT, "platformio.ini"), encoding="utf-8") as f:
+            check("platformio.ini still uses min_spiffs.csv (the two-slot layout ota_slot.py's fixtures and the doc quote)", "board_build.partitions = min_spiffs.csv" in f.read())
         check("headless_gate analyze has no hard-coded release versions (--from / --to are parameters)",
               'default="0.4.34"' not in gate and 'default="0.4.35"' not in gate and "ver_from" in gate)
     finally:
