@@ -34,7 +34,7 @@ const list = (names) => { const w = names.map((n) => PRESET_WORDS[n]); return w.
 test("the chooser note names the all-boards button as the only place the chooser appears", () => {
   assert.ok(/detected automatically over USB\/serial/.test(stripNote), stripNote);
   assert.ok(stripNote.includes("appears in the install dialog only with the Connect & Flash (all boards) button"), stripNote);
-  assert.ok(/The other two buttons install the same firmware without the chooser/.test(stripNote), stripNote);
+  assert.ok(/The other buttons show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware/.test(stripNote), stripNote);
   assert.ok(stripNote.includes('"No screen / auto-detect"'), "says what the board does without the chooser");
   assert.ok(!/After an ESP32 or ESP32-S3 install you pick the screen/.test(html), "stale claim: the chooser follows every ESP32 / ESP32-S3 install");
 });
