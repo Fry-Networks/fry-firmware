@@ -29,7 +29,7 @@ const section = (id) => {
 // key -> expected kind: photo (WebP, needs attribution) or svg
 const BOARDS = [
   { key: "esp32", label: "ESP32", kind: "photo" },
-  { key: "esp32-s3", label: "ESP32-S3", kind: "any" },
+  { key: "esp32-s3", label: "ESP32-S3", kind: "svg" },
   { key: "esp32-c3", label: "ESP32-C3", kind: "photo" },
   { key: "esp8266", label: "ESP8266", kind: "photo" },
   { key: "pico", label: "Pico", kind: "photo" },
