@@ -1,14 +1,22 @@
 // Boot-probe memory and the write rules around it (fleet-safety policy; host-testable, no Arduino include).
 //
-// What the boot probe may do to a board it knows nothing about, and what it may remember:
+// What the boot probe may do to a board it knows nothing about, and what it may remember (all of it bounded, none of it permanent
+// on a single observation):
 //
 //   * NO stored preset, display_mode=Auto (the shipped default, flasher "none"): only the bounded I2C OLED probe on the chip's default
-//     I2C pins (ESP32 21/22, S3 8/9), read-only idle check first, no recovery clocks and no reserved-address probe on an idle bus. When
-//     that probe finds nothing on an idle bus it remembers it (NVS "fry_ui"/dispI2cNone=1) and the board never touches those pins
-//     again until the owner stores a display choice (FRY+DISPLAY=..., on-screen settings: saveDisplayMode / storeDisplaySetting).
-//   * NO stored preset, display_mode=Screen/Touch (explicit opt-in, also what FRY+DISPLAY=auto stores): the SPI candidate sweep runs
-//     ONCE (dispSpiTried=1 is written before the first SPI candidate is driven). A match is pinned as the stored preset (write-once,
-//     only while dispPreset is still 0) so later boots use that preset's pins only; no match means later boots skip the SPI sweep.
+//     I2C pins (ESP32 21/22, S3 8/9), read-only idle check first, no recovery clocks and no reserved-address probe on an idle bus.
+//     Auto NEVER drives an SPI / TFT / touch pin. When that probe finds nothing on an idle bus on kI2cMissLimit (3) CONSECUTIVE boots,
+//     it remembers it (NVS "fry_ui"/dispI2cNone=1) and the board never touches those pins again until the owner stores a display
+//     choice (FRY+DISPLAY=... over USB serial / the web flasher: saveDisplayMode / storeDisplaySetting). The streak counter
+//     (dispI2cMiss) is written only on a miss, cleared on a hit, and cleared by the owner's choice; a busy bus neither counts nor resets.
+//   * NO stored preset, display_mode=Screen/Touch (the owner's explicit opt-in, also what FRY+DISPLAY=auto stores; the ONLY path that
+//     can drive HSPI pins without a preset): the SPI candidate sweep runs at most kSpiSweepLimit (3) times in the board's life. The
+//     attempt counter (dispSpiTried) is written BEFORE the first SPI candidate is driven, and if that write fails no SPI pin is driven
+//     on that boot (fail closed: the probe falls back to the I2C-only scope). A match is pinned as the stored preset (write-once, only
+//     while dispPreset is still 0), after which later boots use that preset's pins only. When the sweeps are spent the board is probed
+//     like an Auto board (I2C only, with the same negative cache).
+//   * Once the state is settled (a preset is stored, or the negative cache is set, or the sweeps are spent and the cache is set) a boot
+//     writes nothing to NVS.
 //   * A stored preset (dispPreset != 0) is NEVER cleared or overwritten by any boot, OTA or probe path. The only writer of dispPreset
 //     other than the owner's saveDisplayMode is writePresetOnce(), which refuses when a non-zero value is stored.
 //
@@ -24,16 +32,22 @@
 namespace fry {
 namespace disp {
 
-// Key names in NVS namespace "fry_ui". dispMode / dispPreset predate this file; the other two are new.
+// Key names in NVS namespace "fry_ui". dispMode / dispPreset predate this file; the other three are new (all uint8, 11-12 chars).
 #define FRY_UI_KEY_MODE "dispMode"
 #define FRY_UI_KEY_PRESET "dispPreset"
-#define FRY_UI_KEY_I2C_NONE "dispI2cNone"
-#define FRY_UI_KEY_SPI_TRIED "dispSpiTried"
+#define FRY_UI_KEY_I2C_NONE "dispI2cNone"  // 1 = the negative cache is set
+#define FRY_UI_KEY_I2C_MISS "dispI2cMiss"  // 0..2 = consecutive idle-bus empty boots so far
+#define FRY_UI_KEY_SPI_TRIED "dispSpiTried"  // 0..3 = explicit-mode SPI sweeps started so far
+
+constexpr uint8_t kI2cMissLimit = 3;   // consecutive idle-bus empty boots before dispI2cNone is set
+constexpr uint8_t kSpiSweepLimit = 3;  // explicit-mode SPI sweeps ever (until the owner stores a display choice)
 
 // Persistence the boot flow needs; the device implements it over KvStore("fry_ui"), native tests over a fake.
+// Every call returns false when the value could not be persisted.
 struct ProbeStore {
   virtual bool markI2cNone() = 0;                    // dispI2cNone = 1
-  virtual bool markSpiTried() = 0;                   // dispSpiTried = 1
+  virtual bool setI2cMisses(uint8_t n) = 0;          // dispI2cMiss = n (0 ends the streak)
+  virtual bool setSpiTries(uint8_t n) = 0;           // dispSpiTried = n; its failure forbids the SPI sweep on this boot
   virtual bool writePresetOnce(uint8_t preset) = 0;  // dispPreset = preset ONLY if the stored value is still 0 (re-read inside); never clears
   virtual ~ProbeStore() {}
 };
@@ -42,8 +56,9 @@ struct ProbeStore {
 struct BootPrefs {
   uint8_t mode = 0;     // cfg::DisplayMode: 0 Auto, 1 None, 2 Screen, 3 Touch
   uint8_t preset = 0;   // dispPreset exactly as stored (it may be invalid for this chip: effPreset below ignores it, nothing erases it)
-  bool i2cNone = false;   // dispI2cNone
-  bool spiTried = false;  // dispSpiTried
+  bool i2cNone = false;     // dispI2cNone
+  uint8_t i2cMisses = 0;    // dispI2cMiss
+  uint8_t spiTries = 0;     // dispSpiTried (how many sweeps were started)
 };
 
 struct BootPlan {
@@ -57,14 +72,15 @@ struct BootPlan {
 struct BootOutcome {
   ProbeScope scope = ProbeScope::Off;  // the scope that actually ran (I2cDefault also for a cached / degraded boot)
   bool cached = false;                 // I2cDefault skipped entirely by dispI2cNone: zero bus calls
-  bool sweepDone = false;              // Candidates degraded to the I2C-only probe because dispSpiTried is set
+  bool sweepDone = false;              // Candidates degraded to the I2C-only probe: the kSpiSweepLimit sweeps are spent
+  bool spiStoreFailed = false;         // Candidates degraded to the I2C-only probe: the attempt counter could not be persisted (fail closed)
   uint8_t chosen = 0;
   Info best;
   BoardPins pins;
   bool havePins = false;
   int idle = -1;       // -1 the idle check never ran, 0 a line read low, 1 every check read idle
   int recovers = 0;    // i2cRecover() calls made through the bus
-  bool wroteI2cNone = false, wroteSpiTried = false, wrotePreset = false;
+  bool wroteI2cNone = false, wroteI2cMiss = false, wroteSpiTries = false, wrotePreset = false;
   int pinList[24];     // pins the scope may drive (what `pins=` prints)
   int nPins = 0;
 };
@@ -90,14 +106,15 @@ inline BootPrefs readBootPrefs(Kv& kv) {
   p.mode = m <= 3 ? m : (uint8_t)0;
   p.preset = kv.getUChar(FRY_UI_KEY_PRESET, 0);
   p.i2cNone = kv.getUChar(FRY_UI_KEY_I2C_NONE, 0) != 0;
-  p.spiTried = kv.getUChar(FRY_UI_KEY_SPI_TRIED, 0) != 0;
+  p.i2cMisses = kv.getUChar(FRY_UI_KEY_I2C_MISS, 0);
+  p.spiTries = kv.getUChar(FRY_UI_KEY_SPI_TRIED, 0);
   return p;
 }
 
-// Sets one of the two NEW probe-memory flags. They are the only keys the boot flow ever writes besides the write-once preset.
+// Sets one of the three NEW probe-memory bytes. They are the only keys the boot flow ever writes besides the write-once preset.
 template <class Kv>
-inline bool putProbeFlag(Kv& kv, const char* key) {
-  return kv.putUChar(key, 1) > 0;
+inline bool putProbeByte(Kv& kv, const char* key, uint8_t value) {
+  return kv.putUChar(key, value) > 0;
 }
 
 // dispPreset = preset ONLY while the stored value is still 0 (re-read here, not trusted from an earlier read). A non-zero stored preset,
@@ -114,11 +131,12 @@ inline bool writePresetOnceKv(Kv& kv, uint8_t preset) {
 template <class Kv>
 inline void clearProbeMemory(Kv& kv) {
   if (kv.getUChar(FRY_UI_KEY_I2C_NONE, 0)) kv.putUChar(FRY_UI_KEY_I2C_NONE, 0);
+  if (kv.getUChar(FRY_UI_KEY_I2C_MISS, 0)) kv.putUChar(FRY_UI_KEY_I2C_MISS, 0);
   if (kv.getUChar(FRY_UI_KEY_SPI_TRIED, 0)) kv.putUChar(FRY_UI_KEY_SPI_TRIED, 0);
 }
 
-// The owner's display choice (FRY+DISPLAY, on-screen settings): the one writer of dispMode / dispPreset besides writePresetOnce(), and
-// it re-arms the probe memory. `kv` is an open read-write "fry_ui" store (KvStore, or a fake in tests). true = both values written.
+// The owner's display choice (FRY+DISPLAY=... over USB serial, i.e. the web flasher; no on-device screen calls it): the one writer of
+// dispMode / dispPreset besides writePresetOnce(), and it re-arms the probe memory. `kv` is an open read-write "fry_ui" store (KvStore, or a fake in tests). true = both values written.
 template <class Kv>
 inline bool storeDisplaySetting(Kv& kv, uint8_t mode, uint8_t preset) {
   const bool a = kv.putUChar(FRY_UI_KEY_MODE, mode) > 0;

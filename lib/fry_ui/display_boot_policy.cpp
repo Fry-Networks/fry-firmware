@@ -124,26 +124,37 @@ uint8_t runBootProbe(const BootPrefs& prefs, const BootPlan& plan, BusOps& bus, 
   ProbeScope scope = probeScope(plan.effPreset, prefs.mode);
   uint8_t mode = prefs.mode;
 
-  // Negative cache: an earlier boot found nothing on an idle I2C bus. No preset, display_mode=Auto: no GPIO is touched at all.
+  // The SPI candidate sweep is bounded (kSpiSweepLimit sweeps ever): once they are spent the board is probed like an Auto board.
+  if (scope == ProbeScope::Candidates && prefs.spiTries >= kSpiSweepLimit) {
+    scope = ProbeScope::I2cDefault;
+    mode = 0;  // Auto: bootProbe's I2cDefault scope (the owner's real mode is still passed to resolve() by the caller)
+    o.sweepDone = true;
+  }
+  // The attempt is persisted BEFORE the first SPI candidate is driven, so even a sweep that hangs or resets the board is counted. FAIL
+  // CLOSED: if the counter cannot be persisted this boot, no SPI pin is driven at all (the unbounded alternative is a sweep that could
+  // repeat forever on a board whose NVS is broken).
+  if (scope == ProbeScope::Candidates && anySpiCandidate(plan.cands, plan.nCands)) {
+    o.wroteSpiTries = store.setSpiTries((uint8_t)(prefs.spiTries + 1));
+    if (!o.wroteSpiTries) {
+      scope = ProbeScope::I2cDefault;
+      mode = 0;
+      o.spiStoreFailed = true;
+    }
+  }
+  const bool degraded = o.sweepDone || o.spiStoreFailed;
+
+  // Negative cache: earlier boots found nothing on an idle I2C bus kI2cMissLimit times in a row. No preset, no SPI sweep to run: no
+  // GPIO is touched at all. (A Candidates boot with sweeps left never reads it: the owner asked for the sweep.)
   if (scope == ProbeScope::I2cDefault && prefs.i2cNone) {
     o.scope = ProbeScope::I2cDefault;
     o.cached = true;
     return 0;
   }
-  // The SPI candidate sweep is one-shot: once it has run without pinning a preset, later boots fall back to the I2C-only probe.
-  if (scope == ProbeScope::Candidates && prefs.spiTried) {
-    scope = ProbeScope::I2cDefault;
-    mode = 0;  // Auto: bootProbe's I2cDefault scope (the owner's real mode is still passed to resolve() by the caller)
-    o.sweepDone = true;
-  }
   o.scope = scope;
   o.nPins = (int)scopePins(scope, plan.effPreset, plan.defaultI2c, plan.cands, plan.nCands, o.pinList);
 
-  // Written BEFORE the first SPI candidate is driven, so even a sweep that hangs or resets the board is never repeated.
-  if (scope == ProbeScope::Candidates && anySpiCandidate(plan.cands, plan.nCands)) o.wroteSpiTried = store.markSpiTried();
-
   CountingBus cb(bus);
-  const uint8_t preset = o.sweepDone ? (uint8_t)0 : plan.effPreset;
+  const uint8_t preset = degraded ? (uint8_t)0 : plan.effPreset;
   const uint8_t chosen = bootProbe(preset, mode, plan.defaultI2c, plan.cands, plan.nCands, cb, hook, plan.budgetMs, o.best, o.pins,
                                    o.havePins);
   o.chosen = chosen;
@@ -154,9 +165,19 @@ uint8_t runBootProbe(const BootPrefs& prefs, const BootPlan& plan, BusOps& bus, 
     // A match pins the board: write-once, and only while nothing is stored (a non-zero stored value, valid for this chip or not,
     // is never replaced; the store re-reads it before writing).
     if (chosen != 0 && prefs.preset == 0) o.wrotePreset = store.writePresetOnce(chosen);
-  } else if (scope == ProbeScope::I2cDefault && !o.sweepDone) {
-    // Nothing answered at 0x3C / 0x3D on a bus that read idle: remember it, so this board never touches those pins again.
-    if (o.best.mode == FRY_DISP_NONE && o.idle == 1 && cb.addrProbes >= 2) o.wroteI2cNone = store.markI2cNone();
+  } else if (scope == ProbeScope::I2cDefault) {
+    // The I2C-only probe (Auto boards, and Candidates boards whose sweeps are spent or could not be counted).
+    // A miss = nothing answered at 0x3C / 0x3D on a bus that read idle. The first kI2cMissLimit-1 misses only bump the streak counter;
+    // the kI2cMissLimit-th sets the negative cache. A hit ends the streak (a write only if a streak was running). A busy bus, a
+    // probe that ran out of budget or a refused pin proves nothing either way: it neither counts nor resets.
+    const bool miss = o.best.mode == FRY_DISP_NONE && o.idle == 1 && cb.addrProbes >= 2;
+    if (miss) {
+      const uint8_t next = (uint8_t)(prefs.i2cMisses + 1);
+      if (next >= kI2cMissLimit) o.wroteI2cNone = store.markI2cNone();
+      else o.wroteI2cMiss = store.setI2cMisses(next);
+    } else if (o.best.mode != FRY_DISP_NONE && prefs.i2cMisses != 0) {
+      o.wroteI2cMiss = store.setI2cMisses(0);
+    }
   }
   return chosen;
 }
@@ -168,7 +189,8 @@ size_t formatScopeSuffix(char* out, size_t cap, const BootOutcome& o) {
   pins[0] = 0;
   for (int i = 0; i < o.nPins && w + 5 < sizeof(pins); i++) w += (size_t)snprintf(pins + w, sizeof(pins) - w, i ? ",%d" : "%d", o.pinList[i]);
   if (!w) snprintf(pins, sizeof(pins), "-");
-  const char* name = o.cached ? "Off(cached)" : (o.sweepDone ? "I2cDefault(spi-tried)" : scopeName(o.scope));
+  const char* name = o.cached ? "Off(cached)"
+                             : (o.sweepDone ? "I2cDefault(spi-tried)" : (o.spiStoreFailed ? "I2cDefault(spi-store-failed)" : scopeName(o.scope)));
   char idle[3] = {'-', 0, 0};
   if (!o.cached && o.idle >= 0) idle[0] = o.idle ? '1' : '0';
   const int n = snprintf(out, cap, " scope=%s pins=%s idle=%s recover=%d", name, pins, idle, o.recovers);
