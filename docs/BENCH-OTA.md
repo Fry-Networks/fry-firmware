@@ -17,7 +17,14 @@ Tools (all in `tools/bench/`, standard library plus `pyserial` for `capture`; ea
 | `tools/bench/headless_gate.py control` | negative control: a CYD capture must show the SPI probe the gate greps for | no |
 | `tools/bench/fry_test_bench.py` | FRY_TEST button runner for the V2 touch UI (test builds only; see its docstring) | FRY_TEST commands only |
 
-Images: `pio run -e <env>` writes `.pio/build/<env>/firmware.bin`. A bench board needs a **lab** build as its starting image
+Images: `pio run -e <env>` writes `.pio/build/<env>/firmware.bin`. **Build a bench or release-bundle image in a tree that has never been built before**:
+an incremental `.pio` tree can keep a stale object (the display wrapper files include their library code through a macro, which the dependency scanner
+does not see, and `pio run -t clean` did not remove the old object), and the image then differs from the source it claims. `tools/check_clean_build.py build
+--rev <commit> --work <new dir> --out <new dir>` builds from a fresh `git worktree` with no `.pio`, no build cache and none of your `PLATFORMIO_*` / `FRY_*`
+variables, writes `PROVENANCE.txt` (commit, pio version, sha256 + size of every file) and refuses a work directory that exists; build a second time into
+another pair of directories and `tools/check_clean_build.py verify --provenance <first>/PROVENANCE.txt --bin <second>` shows the build is reproducible;
+`verify --bin <bundle dir> --prefix <version>-` shows the images you ship or flash are those bytes. Never in a tree that has been built before: copy nothing
+from a long-lived `.pio` into a bundle. A bench board needs a **lab** build as its starting image
 (`esp32_wroom32_lab`, `esp8266_lab`): only lab builds (`FRY_SERIAL_PROVISION`) understand the `set_ota_url` serial command that points the
 board at the LAN manifest, and only they can take it back (`set_ota_url ""`). The board's manifest key is `FRY_BUILD_ENV`: `esp32_wroom32_lab`
 looks up `builds.esp32`, `esp8266_lab` looks up `builds.esp8266` (platformio.ini), so the server is given `--image esp32=<file>` /

@@ -31,15 +31,15 @@ BENCH = os.path.join(ROOT, "tools", "bench")
 passed = 0
 failed = 0
 
-# tool -> (argv builder given the tool path, minimum PASS lines the real selftest prints today, (needle, replacement) for the control)
+# tool -> (argv builder given the tool path, the PASS lines the real selftest prints today (a floor: a check that vanishes fails here; raise it when checks are added), (needle, replacement) for the control)
 TOOLS = {
-    "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 60,
+    "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 68,
                           ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
-    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 200,
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 236,
                          ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
-    "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 20,
+    "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 23,
                           ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
-    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 33,
+    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 35,
                     ('idx = (best["seq"] - 1) % len(apps)', 'idx = best["seq"] % len(apps)')),
 }
 
