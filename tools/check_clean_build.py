@@ -234,24 +234,65 @@ def cmd_build(a):
     return 1 if failed else 0
 
 
+# Every line of a record the tool wrote, by its first word(s) -> (the pattern the WHOLE line must match, may it appear once only). A line that is none of these, a line of a
+# known kind that does not match its pattern (an upper-case sha, a double space, a hash cut short by a truncated copy) and a repeated single-valued line are all refused
+# (review B11 F7): a line the parser cannot read must never be a file that is silently not checked.
+HEX = r"[0-9a-f]"
+PROV_LINES = (
+    ("fry clean-build provenance v", re.compile(r"fry clean-build provenance v(?P<v>\d+)$"), True),
+    ("commit ", re.compile(r"commit (?P<commit>%s{40}|%s{64})$" % (HEX, HEX)), True),
+    ("tree ", re.compile(r"tree (?:%s{40}|%s{64})$" % (HEX, HEX)), True),
+    ("pio ", re.compile(r"pio \S.*$"), True),
+    ("build_cache ", re.compile(r"build_cache \S.*$"), True),
+    ("work_tree ", re.compile(r"work_tree \S.*$"), True),
+    ("dropped_env ", re.compile(r"dropped_env \S.*$"), True),
+    ("stamps ", re.compile(r"stamps \S.*$"), True),
+    ("api_token ", re.compile(r"api_token \S.*$"), True),
+    ("envs ", re.compile(r"envs (?P<envs>[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+)*)$"), True),
+    ("patch sha256 ", re.compile(r"patch sha256 (?P<patch>%s{64})(?: .*)?$" % HEX), True),
+    ("status ", re.compile(r"status (?P<status>checks PASS|checks FAILED \(\d+ problem\(s\)\))$"), True),
+    ("file ", re.compile(r"file (?P<env>[A-Za-z0-9_.-]+)/(?P<name>[A-Za-z0-9_.-]+) sha256 (?P<sha>%s{64}) size (?P<size>\d+)$" % HEX), False),
+)
+
+
 def parse_provenance(path):
-    """{"commit", "version", "status", "patch", "envs", "files": [(env, name, sha, size)]}"""
-    info = {"commit": None, "version": 1, "status": None, "patch": None, "envs": None, "files": []}
+    """{"commit", "version", "status", "patch", "envs", "files": [(env, name, sha, size)], "problems": [str]}. problems: every line that is unknown, malformed or repeated."""
+    info = {"commit": None, "version": 1, "status": None, "patch": None, "envs": None, "files": [], "problems": []}
+    seen = set()
     with open(path, encoding="utf-8") as f:
-        for ln in f:
-            m = re.match(r"file (\S+?)/(\S+) sha256 ([0-9a-f]{64}) size (\d+)$", ln.strip())
-            if m:
-                info["files"].append((m.group(1), m.group(2), m.group(3), int(m.group(4))))
-            elif ln.startswith("commit "):
-                info["commit"] = ln.split()[1]
-            elif ln.startswith("fry clean-build provenance v"):
-                info["version"] = int(re.sub(r"\D", "", ln.rsplit("v", 1)[1]) or 0)
-            elif ln.startswith("status "):
-                info["status"] = ln[len("status "):].strip()
-            elif ln.startswith("patch sha256 "):
-                info["patch"] = ln.split()[2]
-            elif ln.startswith("envs "):
-                info["envs"] = [e for e in ln[len("envs "):].strip().split(",") if e]
+        for n, ln in enumerate(f, 1):
+            ln = ln.rstrip("\r\n")  # CRLF is fine; leading or trailing blanks are not
+            if not ln:
+                continue
+            for key, rx, once in PROV_LINES:
+                if ln.startswith(key):
+                    break
+            else:
+                info["problems"].append("line %d is not a line this tool writes: %r" % (n, ln[:60]))
+                continue
+            m = rx.match(ln)
+            if m is None:
+                info["problems"].append("line %d starts like a `%s` line but does not match its format (a truncated or hand-edited record?): %r" % (n, key.strip(), ln[:70]))
+                continue
+            if once and key in seen:
+                info["problems"].append("line %d repeats the single-valued `%s` line" % (n, key.strip()))
+                continue
+            seen.add(key)
+            if key == "file ":
+                if m.group("env") in (".", "..") or m.group("name") in (".", ".."):
+                    info["problems"].append("line %d names a path component %r" % (n, ln[:60]))
+                    continue
+                info["files"].append((m.group("env"), m.group("name"), m.group("sha"), int(m.group("size"))))
+            elif key == "commit ":
+                info["commit"] = m.group("commit")
+            elif key == "fry clean-build provenance v":
+                info["version"] = int(m.group("v"))
+            elif key == "status ":
+                info["status"] = m.group("status")
+            elif key == "patch sha256 ":
+                info["patch"] = m.group("patch")
+            elif key == "envs ":
+                info["envs"] = m.group("envs").split(",")
     return info
 
 
@@ -260,6 +301,12 @@ def cmd_verify(a):
         info = parse_provenance(a.provenance)
     except OSError as ex:
         print("REFUSED: cannot read the provenance: %s" % ex)
+        return 2
+    if info["problems"]:
+        for p_ in info["problems"][:8]:
+            print("REFUSED: %s: %s" % (a.provenance, p_))
+        print("REFUSED: %d unreadable line(s) in %s: every line must be one this tool wrote, in its exact format (a line that is skipped is a file that is not checked)"
+              % (len(info["problems"]), a.provenance))
         return 2
     if not info["files"]:
         print("REFUSED: %s lists no files" % a.provenance)
@@ -286,10 +333,11 @@ def cmd_verify(a):
     for e in sorted((only or set()) - set(info["envs"]) - recorded):
         print("NOT IN PROVENANCE %s: named by --envs, but the build did not cover it" % e)
         bad += 1
-    shipped = sorted(d[len(a.prefix):] for d in os.listdir(a.bin) if d.startswith(a.prefix) and os.path.isfile(os.path.join(a.bin, d, "firmware.bin"))) if os.path.isdir(a.bin) else []
+    shipped = sorted(d[len(a.prefix):] for d in os.listdir(a.bin) if d.startswith(a.prefix) and any(os.path.isfile(os.path.join(a.bin, d, n_)) for n_ in FILES)) if os.path.isdir(a.bin) else []
     for e in shipped:
         if (only is None or e in only) and e not in recorded:
-            print("UNCOVERED %s: %s%s/firmware.bin is shipped, but the provenance does not cover that env" % (e, a.prefix, e))
+            held = next(n_ for n_ in FILES if os.path.isfile(os.path.join(a.bin, a.prefix + e, n_)))
+            print("UNCOVERED %s: %s%s/%s is shipped, but the provenance does not cover that env" % (e, a.prefix, e, held))
             bad += 1
     for env, name, sha, size in info["files"]:
         if only is not None and env not in only:

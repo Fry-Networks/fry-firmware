@@ -158,6 +158,60 @@ def main():
         prov1 = os.path.join(out1, "PROVENANCE.txt")
         rc, text = tool(["verify", "--provenance", prov1, "--bin", out2])
         check("verify: the second build equals the first provenance (reproducible) and says ALL MATCH", rc == 0 and "ALL MATCH" in text, (rc, text[-300:]))
+        # review B11 F7: a line the parser cannot read must never be a file that is silently not checked (every case below ships a file that DIFFERS from the record it names)
+        boot_line = next(ln for ln in prov.splitlines() if ln.startswith("file esp32/bootloader.bin "))
+        part_line = next(ln for ln in prov.splitlines() if ln.startswith("file esp8266/firmware.bin "))
+        sha_b = boot_line.split()[3]
+        tampered = os.path.join(base, "bundle-tampered")
+        for e in ("esp32", "esp8266", "esp32c3"):
+            os.makedirs(os.path.join(tampered, e))
+            for name in os.listdir(os.path.join(out2, e)):
+                with open(os.path.join(out2, e, name), "rb") as f_in, open(os.path.join(tampered, e, name), "wb") as f_out:
+                    f_out.write(f_in.read() if not ((e, name) in (("esp32", "bootloader.bin"), ("esp8266", "firmware.bin"))) else b"TAMPERED" * 20)
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", tampered])
+        check("verify (control for the B11 F7 cases): the intact record against a tampered esp32 bootloader / esp8266 firmware is MISMATCH, exit 1",
+              rc == 1 and "MISMATCH esp32/bootloader.bin" in text and "MISMATCH esp8266/firmware.bin" in text and "ALL MATCH" not in text, (rc, text[-300:]))
+        crlf = os.path.join(base, "PROVENANCE-crlf.txt")
+        with open(crlf, "w", encoding="utf-8", newline="") as f:
+            f.write(prov.replace("\n", "\r\n"))
+        rc, text = tool(["verify", "--provenance", crlf, "--bin", out2])
+        check("verify reads a CRLF record (B11 C12): ALL MATCH, exit 0", rc == 0 and "ALL MATCH" in text, (rc, text[-200:]))
+        for name, newprov, want in (
+                ("C03: an UPPER-CASE sha on the bootloader line", prov.replace(boot_line, boot_line.replace(sha_b, sha_b.upper())), "does not match its format"),
+                ("C04: a double space after sha256 on the esp8266 firmware line", prov.replace(part_line, part_line.replace("sha256 ", "sha256  ")), "does not match its format"),
+                ("a hash cut short by a truncated copy (40 hex digits)", prov.replace(boot_line, boot_line.replace(sha_b, sha_b[:40])), "does not match its format"),
+                ("a size that is not a number", prov.replace(boot_line, re.sub(r"size \d+$", "size 12x", boot_line)), "does not match its format"),
+                ("a file line with a leading space", prov.replace(boot_line, " " + boot_line), "is not a line this tool writes"),
+                ("a file line with a trailing space", prov.replace(boot_line, boot_line + " "), "does not match its format"),
+                ("`FILE` in capitals", prov.replace(boot_line, "FILE" + boot_line[4:]), "is not a line this tool writes"),
+                ("an unknown line (`files` for `file`)", prov.replace(boot_line, "files" + boot_line[4:]), "is not a line this tool writes"),
+                ("a comment line", prov + "# checked by hand\n", "is not a line this tool writes"),
+                ("a repeated `status` line (C05: a later PASS must not override an earlier FAILED)", prov + "status checks PASS\n", "repeats the single-valued `status` line"),
+                ("a repeated `commit` line", prov + "commit " + "a" * 40 + "\n", "repeats the single-valued `commit` line"),
+                ("a commit that is not a full hash", re.sub(r"^commit [0-9a-f]+$", "commit abc123", prov, flags=re.M), "does not match its format"),
+                ("a `status` line that says neither PASS nor FAILED", prov.replace("status checks PASS", "status ok"), "does not match its format"),
+                ("an `envs` line with an empty entry", re.sub(r"^envs .*$", "envs esp32,,esp8266", prov, flags=re.M), "does not match its format"),
+                ("a file line whose env is `..`", prov + "file ../x sha256 " + "0" * 64 + " size 1\n", "names a path component")):
+            bad_prov = os.path.join(base, "PROVENANCE-bad.txt")
+            with open(bad_prov, "w", encoding="utf-8", newline="") as f:
+                f.write(newprov)
+            rc, text = tool(["verify", "--provenance", bad_prov, "--bin", tampered])
+            check("verify REFUSES (exit 2) a record with %s: the tampered files are not waved through" % name,
+                  rc == 2 and want in text and "unreadable line(s)" in text and "ALL MATCH" not in text and "MISMATCH" not in text, (rc, text[-300:]))
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", out2, "--envs", "esp32"])
+        check("verify --envs still works on the intact record (the strict parser does not change the judgement)", rc == 0 and "ALL MATCH" in text, (rc, text[-200:]))
+        bundle4 = os.path.join(base, "bundle-partitions-only")  # (B11 C11) an env directory with only partitions.bin is a shipped env the record does not cover
+        for e in ("esp32", "esp8266", "esp32c3"):
+            os.makedirs(os.path.join(bundle4, e))
+            for name in os.listdir(os.path.join(out2, e)):
+                with open(os.path.join(out2, e, name), "rb") as f_in, open(os.path.join(bundle4, e, name), "wb") as f_out:
+                    f_out.write(f_in.read())
+        os.makedirs(os.path.join(bundle4, "esp32s3"))
+        with open(os.path.join(bundle4, "esp32s3", "partitions.bin"), "wb") as f:
+            f.write(b"a table nobody recorded")
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", bundle4])
+        check("verify flags an env directory that holds only partitions.bin (B11 C11): UNCOVERED esp32s3, exit 1, never ALL MATCH",
+              rc == 1 and "UNCOVERED esp32s3: esp32s3/partitions.bin is shipped" in text and "ALL MATCH" not in text, (rc, text[-300:]))
         shipped = os.path.join(base, "shipped")
         for e in ("esp32", "esp8266", "esp32c3"):
             os.makedirs(os.path.join(shipped, "9.9.9-" + e))
