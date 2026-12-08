@@ -67,12 +67,14 @@ function buildInfo() {
 test("BUILD-INFO.txt names the upstream repo, commit, version and licence", () => {
   const { text } = buildInfo();
   for (const needle of ["Fry-Networks/fry-web-tools", "f77c64f", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
-  // the seven fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
-  assert.match(text, /^Commit: f77c64f \+ seven fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}, honest-offer commit [0-9a-f]{7}, screen-step commit [0-9a-f]{7}, no-downgrade commit [0-9a-f]{7}, no-build-notice commit [0-9a-f]{7}, unreadable-version commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
+  // the eight fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
+  assert.match(text, /^Commit: f77c64f \+ eight fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}, honest-offer commit [0-9a-f]{7}, screen-step commit [0-9a-f]{7}, no-downgrade commit [0-9a-f]{7}, no-build-notice commit [0-9a-f]{7}, unreadable-version commit [0-9a-f]{7}, board-guard commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
   // and says what the last two do (C12 F1, F2, F3, F6)
   for (const needle of ["NEWER version than the one the manifest installs on its chip", '"allow_downgrade": true', "Downgrade to <version>", "no build for", "does not offer \"Keep current screen setting\"",
     // C14 F2, F3, F4, F5
-    "fails closed: nothing is offered and a line says so", "semver precedence", "a board that does not answer Improv in time gets a line that the page cannot check that it is not newer", "linked only when it is http(s)"]) assert.ok(text.includes(needle), needle);
+    "fails closed: nothing is offered and a line says so", "semver precedence", "a board that does not answer Improv in time gets a line that the page cannot check that it is not newer", "linked only when it is http(s)",
+    // C16 (round 8)
+    "asks the board again", "returns to the dashboard with a \"The board changed\" line", "flash.ts refuses when the chip esptool finds is not the chip the Improv answer named", "is hashed in the browser and refused on a mismatch", "ignoring case and spaces", "names no chip is \"version unknown\""]) assert.ok(text.includes(needle), needle);
 });
 
 test("every vendored file is listed in BUILD-INFO.txt with a matching sha256, and nothing else is listed", () => {
@@ -87,7 +89,7 @@ test("the 10.5.2 shim resolves to the vendored install-button.js (the built fry-
   const target = path.resolve(path.join(flashDir, "vendor/esp-web-tools-10.5.2"), "../fry-web-tools/install-button.js");
   assert.equal(target, path.join(vendorDir, "install-button.js"));
   assert.ok(existsSync(target));
-  assert.equal(sha(target), "0931cc4f7cdd044c6adce6002d9d71644e596fd3763cb44990344bee5d6ca5dc");
+  assert.equal(sha(target), "a579793a28f0e6d66e7cf6de5a614a4779e5b2927eebebc2091928bb4980e687");
 });
 
 test("the vendored bundle imports no code from a URL", () => {
@@ -175,9 +177,9 @@ test("the vendored dialog fails closed on a version it cannot read, says so when
   assert.ok(/"string"==typeof \w+\?\w+\.exec\(\w+\):null/.test(code), "the parser does not check that the version is a string");
   assert.ok(code.includes('get _reportedVersion(){') && code.includes('"(version unknown)"'), "no _reportedVersion / '(version unknown)' fallback");
   // F3: what cannot be read is neither offered nor called newer: _isVersionUnknown needs both the board's and the target's version to parse
-  assert.ok(/get _isVersionUnknown\(\)\{return this\._isSameFirmware&&!this\._hasNoBuild&&!this\._isSameVersion&&\((\w+)=this\._manifest,(\w+)=this\._info\.chipFamily,(\w+)=this\._info\.version,![\w$]+\(\3\)\|\|![\w$]+\([\w$]+\(\1,\2\)\)\)/.test(code), "_isVersionUnknown is not 'same firmware, a build, not the same version, and the board or the target does not parse'");
+  assert.ok(/get _isVersionUnknown\(\)\{(?:var [\w,$]+;)?return this\._isSameFirmware&&!this\._hasNoBuild&&!this\._isSameVersion&&\(!!\(null===\(\w+=this\._client\)\|\|void 0===\w+\?void 0:\w+\.conflict\)\|\|\((\w+)=this\._manifest,(\w+)=this\._info\.chipFamily,(\w+)=this\._info\.version,[\w$]+\(\2\)\|\|![\w$]+\(\3\)\|\|![\w$]+\([\w$]+\(\1,\2\)\)\)\)/.test(code), "_isVersionUnknown is not 'same firmware, a build, not the same version, and (the board answered twice differently, or names no chip, or the board or the target does not parse)'");
   assert.ok(flat.includes("This page cannot tell which version your board runs"), "no 'cannot tell which version' headline");
-  assert.ok(flat.includes('Your board reported ${void 0===this._reportedVersion?"no version":`"${this._reportedVersion}"`}, which this page cannot compare with the ${this._targetVersion} it installs here, so nothing is offered: it could not tell whether that would be a downgrade.'), "the unknown-version line is not the honest one");
+  assert.ok(/Your board reported \$\{void 0===this\._reportedVersion\?"no version":`"\$\{this\._reportedVersion\}"`\}\$\{[\w$]+\(this\._info\.chipFamily\)\?" and did not say which chip it is":""\}, which this page cannot compare with the \$\{this\._targetVersion\} it installs here, so nothing is offered: it could not tell whether that would be a downgrade\./.test(flat), "the unknown-version line is not the honest one");
   // F4: no Improv answer in time -> its own line on the dashboard and again on the confirm page
   const notice = "Your board did not say which version it runs (a blank board never does), so this page cannot check that it is not newer than this one. Install replaces whatever is on the board.";
   assert.ok(code.includes(notice), "no notice text");
@@ -205,4 +207,51 @@ test("the vendored screen step ends on the dashboard, not on the confirm page of
   // src/install-dialog.ts _renderScreen finish(): state DASHBOARD, then _initialize(true); INSTALL would reset the confirm step
   assert.ok(/async\(\)=>\{this\._state="DASHBOARD",await this\._initialize\(!0\),this\.requestUpdate\(\)\}/.test(code), "the screen step's finish() no longer ends on DASHBOARD");
   assert.ok(!/async\(\)=>\{this\._state="INSTALL",await this\._initialize\(!0\)/.test(code), "the screen step ends on INSTALL again");
+});
+
+// Review C16 (round 8): the dialog decides once, when it opens, and decided for the board that answered then. The vendored code re-asks the
+// board before it writes, and flash.ts refuses a chip other than the one the dashboard was built for; a part with a sha256 is hashed
+// in the browser; the name guard ignores case and spaces; a board with no chip is "version unknown"; funding_url goes through httpUrl.
+test("the vendored dialog re-reads the board before it writes, passes the chip it was built for to flash.ts, and refuses a changed board (C16-01)", () => {
+  const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  const code = read(path.join(vendorDir, dialog[0]));
+  const flat = code.replace(/\s+/g, " ");
+  // _confirmInstall asks first, and goes back to the dashboard with the line when the board is not the one shown; nothing closes before
+  assert.ok(/async _confirmInstall\(\)\{(?:var \w+;)?const (\w+)=await this\._boardChange\(\);if\(\1\)return this\._boardChanged=\1,this\._installConfirmed=!1,void\(this\._state="DASHBOARD"\);this\._boardChanged=void 0;const (\w+)=this\._client\?null===\((\w+)=this\._info\)\|\|void 0===\3\?void 0:\3\.chipFamily:void 0;/.test(code), "_confirmInstall does not ask _boardChange first and read the chip before closing the client");
+  assert.ok(/await t\.requestInfo\(1500\)\}catch\{return t\.error=0,"It did not answer when this page asked again/.test(code), "_boardChange does not ask the board again (or does not fail closed when it does not answer)");
+  assert.ok(/\(null==\w+\?void 0:\w+\.firmware\)!==\w+\.firmware\|\|\(null==\w+\?void 0:\w+\.version\)!==\w+\.version\|\|\(null==\w+\?void 0:\w+\.chipFamily\)!==\w+\.chipFamily/.test(code), "_boardChange does not compare firmware, version and chip");
+  assert.ok(flat.includes('<div slot="headline">The board changed</div> <div slot="supporting-text">${this._boardChanged}</div>'), "the dashboard has no 'The board changed' item");
+  // the chip goes to flash.ts, which refuses on a mismatch (the ESP, the Pico and the Beken probe)
+  assert.ok(/chooseBootsel:this\._chooseBootsel,expectChip:\w+\}/.test(code), "the dialog does not pass expectChip to flash()");
+  assert.ok(code.includes('error:"board_changed"') && /The board changed: the dialog was built for \$\{\w+\} and \$\{\w+\} is connected now\. Nothing was written\./.test(code), "flash.ts has no board_changed error");
+  assert.ok(/\(null==\w+\?void 0:\w+\.expectChip\)&&\w+\.expectChip!==\w+\)return await \w+\(\w+,\w+\),await \w+\.disconnect\(\),void \w+\(\w+\(\w+\.expectChip,\w+\)\)/.test(code), "flash.ts does not compare expectChip with the chip esptool found, release the port, and report board_changed");
+  assert.ok(/"BK7231N"===\w+\.expectChip/.test(code), "the Beken probe is not limited to a board that answered Improv as BK7231N (or did not answer)");
+  // the Improv client is the watching one: every device-info answer is recorded, and a disagreement is a conflict
+  assert.ok(/class \w+ extends \w+\{constructor\(\w+,\w+\)\{super\(\w+,\w+\),this\.answers=\[\]/.test(code) || code.includes("this.answers=[]"), "no watching Improv client");
+  assert.ok(code.includes("get conflict()"), "the watching client has no conflict getter");
+});
+
+test("the vendored bundle hashes every downloaded part against the manifest's sha256 before anything is written (C16-08)", () => {
+  const files = readdirSync(vendorDir).filter((n) => /\.js$/.test(n));
+  const all = files.map((n) => read(path.join(vendorDir, n))).join("\n");
+  assert.ok(all.includes("crypto.subtle.digest") || /\.subtle\)?\.digest\(/.test(all) || all.includes('"SHA-256"'), "no SHA-256 digest in the bundle");
+  assert.ok(all.includes("does not match the sha256 in the manifest"), "no mismatch message");
+  assert.ok(all.includes("is not a SHA-256 digest") && all.includes("cannot check"), "no fail-closed messages (bad digest / no SubtleCrypto)");
+  // the ESP download (flash.ts) and the Pico / Beken download (web-flow) both verify
+  const flash = read(path.join(vendorDir, readdirSync(vendorDir).find((n) => /^install-dialog-.*\.js$/.test(n))));
+  const web = read(path.join(vendorDir, readdirSync(vendorDir).find((n) => /^web-flow-.*\.js$/.test(n))));
+  assert.ok(/await \w+\(\w+,\w+\)/.test(flash) && flash.includes("does not match the sha256"), "flash.ts does not verify its parts");
+  assert.ok(/^import\{v as (\w+)\}from"\.\/install-dialog-[\w-]+\.js"/.test(web) && /new Uint8Array\(await \w+\.arrayBuffer\(\)\);return await \w+\(\w+,\w+\),\{data:\w+,offset:\w+\.offset\}/.test(web), "web-flow does not run the shared part check on what it downloads");
+});
+
+test("the vendored dialog compares the firmware name ignoring case and spaces, and links funding_url only through the http(s) filter (C16-09, C16-11)", () => {
+  const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  const code = read(path.join(vendorDir, dialog[0]));
+  const flat = code.replace(/\s+/g, " ");
+  assert.ok(/get _isSameFirmware\(\)\{.*?:\((\w+)=this\._info\.firmware,(\w+)=this\._manifest\.name,.*?trim\(\)\.toLowerCase\(\)/.test(code) || code.includes("trim().toLowerCase()"), "the name guard is not trim + case-insensitive");
+  assert.ok(!/this\._info\.firmware===this\._manifest\.name/.test(code), "the exact === name guard is back");
+  assert.ok(/get _isSameVersion\(\)\{return this\._isSameFirmware&&![\w$]+\(this\._info\.chipFamily\)&&this\._info\.version===this\._targetVersion\}/.test(code), "a same-version board with no chip is 'up to date' again");
+  assert.ok(/this\._isSameFirmware&&\w+\(this\._manifest\.funding_url\)\?/.test(flat), "funding_url is not filtered");
+  assert.ok(!/href=\$\{this\._manifest\.funding_url\}/.test(code), "the raw funding_url is in an href again");
+  assert.ok(flat.includes("encodeURIComponent(this._manifest.home_assistant_domain)"), "home_assistant_domain is concatenated into the link unescaped");
 });
