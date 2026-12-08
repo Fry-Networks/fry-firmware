@@ -46,7 +46,11 @@ struct BusOps {  // injectable; native tests mock it
   virtual bool i2cBegin(int sda, int scl, uint32_t hz) = 0;
   virtual bool i2cProbe(uint8_t addr, uint32_t timeoutUs) = 0;  // ACK?
   virtual bool i2cReadReg(uint8_t addr, uint16_t reg, bool reg16, uint8_t* buf, size_t n, uint32_t timeoutUs) = 0;
-  virtual void i2cRecover() = 0;  // 9-clock bus recovery
+  virtual void i2cRecover() = 0;  // 9-clock bus recovery (open-drain: lines are only ever pulled low, never driven high)
+  // Read-only idle check, called BEFORE i2cBegin: both lines read HIGH with only the internal pull-ups on, i.e. nothing holds SDA or SCL
+  // low and nothing needs a recovery. It never drives a pin. Default false = "unknown, treat as busy": the probe then runs the
+  // recovery + reserved-address check exactly as before, so a bus implementer that does not model GPIO keeps the old behaviour.
+  virtual bool i2cBusIdle(int sda, int scl) { (void)sda; (void)scl; return false; }
   virtual bool spiReadId(int cs, int dc, uint8_t cmd, uint8_t* buf, size_t n, bool dummyBit) = 0;
   virtual void setMisoPull(int miso, int pull /* -1 down, 0 none, +1 up */) = 0;
   virtual bool xpt2046Sample(int cs, uint16_t* x, uint16_t* y, uint16_t* z) = 0;

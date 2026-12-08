@@ -27,6 +27,7 @@ class Bus : public fry::disp::BusOps {
   bool i2cProbe(uint8_t addr, uint32_t timeoutUs) override;
   bool i2cReadReg(uint8_t addr, uint16_t reg, bool reg16, uint8_t* buf, size_t n, uint32_t timeoutUs) override;
   void i2cRecover() override;
+  bool i2cBusIdle(int sda, int scl) override;
   bool spiReadId(int cs, int dc, uint8_t cmd, uint8_t* buf, size_t n, bool dummyBit) override;
   void setMisoPull(int miso, int pull) override;
   bool xpt2046Sample(int cs, uint16_t* x, uint16_t* y, uint16_t* z) override;
