@@ -17,7 +17,10 @@ Never erase or write otadata (0xE000) or NVS (0x9000): the miner key lives in NV
 How the active slot is derived (ESP-IDF bootloader rules, from the partition table and the two 4 KiB otadata sectors):
   * an otadata entry is {u32 seq, u8 label[20], u32 state, u32 crc}; it counts only if seq != 0xFFFFFFFF and
     crc == crc32(seq, init 0xFFFFFFFF) (zlib.crc32 of the 4 seq bytes with start value 0xFFFFFFFF, the form esp-idf and otatool use);
-  * of the entries that count, the highest seq wins: slot = (seq - 1) % number of ota_N partitions, taken from the table;
+  * of the entries that count, the NEWER one wins exactly as the bootloader decides it (esp-idf bootloader_common_get_active_otadata): with both sectors
+    counting, sector 0 wins only if (int32)(seq0 - seq1) > 0, so EQUAL seqs pick sector 1 and a wrapped counter still orders; the slot is
+    ((seq - 1) mod 2^32) % number of ota_N partitions, taken from the table (C unsigned arithmetic: seq 0 with 3 slots is ota_0, not ota_2).
+    The IDF sources are not in this repository: the selftest pins this rule, it does not prove it against the bootloader;
   * both sectors blank (the board never OTA'd): the bootloader boots the factory app if the table has one, else ota_0 (basis=default);
   * otadata that is NOT blank but has no entry with a valid CRC (corrupt, or a bad read): the boot state is unknown, so REFUSE (exit 3),
     never "ota_0" - a board in that state may not even boot, and the owner restores otadata, never the bench;
@@ -119,8 +122,11 @@ def active_slot(table, otadata, otadata_offset=OTADATA_OFFSET):
             return pick(target, "default", note="otadata is blank (never OTA'd): the bootloader boots %s" % ("the factory app" if factory else "ota_0"))
         return pick(target, "corrupt-otadata", refuse="otadata is not blank but no entry has a valid CRC (corrupt, or a bad read): the boot state is unknown, so no slot is "
                     "named. Power-cycle and read the dumps again; if it stays like this the owner restores otadata - never erase or write it from the bench")
-    best, sector = max(counted, key=lambda t: (t[0]["seq"], t[1]))
-    idx = (best["seq"] - 1) % len(apps)
+    best, sector = counted[0]
+    if len(counted) == 2:  # the bootloader's rule: sector 0 only when the 32-bit difference seq0 - seq1 is positive as a signed number; equal seqs pick sector 1
+        diff = (counted[0][0]["seq"] - counted[1][0]["seq"]) & 0xFFFFFFFF
+        best, sector = counted[0] if 0 < diff < 0x80000000 else counted[1]
+    idx = ((best["seq"] - 1) & 0xFFFFFFFF) % len(apps)
     part = apps[idx]
     state = STATES.get(best["state"], "0x%x" % best["state"])
     refuse = None
@@ -251,6 +257,23 @@ def selftest():
     report("three ota slots: seq 3 -> a2 0x210000", (r["offset"], r["slot"]) == (0x210000, "ota_2"), r)
     r = slot(THREE, sector(None), sector(4))
     report("three ota slots: seq 4 wraps to a0 0x10000", (r["offset"], r["slot"]) == (0x10000, "ota_0"), r)
+    # the bootloader's C semantics (review B9 F5): equal seqs pick sector 1, the 32-bit signed difference orders a wrapped counter, (seq - 1) is unsigned
+    r = slot(MIN_SPIFFS, sector(2, state=0), sector(2, state=2))
+    report("equal seq in both sectors: sector 1 wins (the bootloader's (int32)(seq0 - seq1) > 0 is false) -> its state VALID is judged, writable, app1",
+           (r["sector"], r["state"], r["offset"], r["refuse"]) == (1, "VALID", 0x1F0000, None), r)
+    r = slot(MIN_SPIFFS, sector(2, state=2), sector(2, state=0))
+    report("equal seq, sector 0 VALID and sector 1 NEW: sector 1 wins, its state NEW is judged -> REFUSE (the tie-break decides the writable question)",
+           (r["sector"], r["state"], r["offset"]) == (1, "NEW", 0x1F0000) and r["refuse"] is not None and "NEW" in r["refuse"], r)
+    r = slot(MIN_SPIFFS, sector(1), sector(0xFFFFFFFE))
+    report("a wrapped counter: seq 1 in sector 0 is NEWER than seq 0xFFFFFFFE in sector 1 ((int32)(1 - 0xFFFFFFFE) = 3 > 0) -> sector 0, app0",
+           (r["sector"], r["seq"], r["offset"]) == (0, 1, 0x10000), r)
+    r = slot(MIN_SPIFFS, sector(0xFFFFFFFE), sector(1))
+    report("a wrapped counter, mirrored: sector 1 (seq 1) is newer than sector 0 (seq 0xFFFFFFFE) -> sector 1, app0",
+           (r["sector"], r["seq"], r["offset"]) == (1, 1, 0x10000), r)
+    r = slot(THREE, sector(0), sector(None))
+    report("three ota slots, seq 0 (valid CRC): ((0 - 1) mod 2^32) % 3 = 0 in C -> a0 0x10000 (a Python (0 - 1) % 3 would say a2)", (r["offset"], r["slot"]) == (0x10000, "ota_0"), r)
+    r = slot(MIN_SPIFFS, sector(0), sector(None))
+    report("two ota slots, seq 0: 0xFFFFFFFF % 2 = 1 -> app1 0x1f0000", r["offset"] == 0x1F0000, r)
     r = slot(NO_OTADATA, sector(None), sector(None))
     report("a table without an otadata partition -> the factory app, basis=no-otadata", (r["offset"], r["basis"]) == (0x10000, "no-otadata"), r)
 

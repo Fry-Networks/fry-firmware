@@ -13,7 +13,7 @@ tree that has been built before, and `verify` compares what is shipped with what
           PLATFORMIO_CORE_DIR is kept), one `pio run -e ENV` per env, firmware.bin / bootloader.bin / partitions.bin copied to OUT/<env>/, a content
           check of the display policy literals, and OUT/PROVENANCE.txt (commit, tree, pio version, one sha256 + size line per file).
   verify  --provenance FILE --bin DIR [--prefix P] [--envs a,b] [--allow-patch]
-          every file of the provenance exists at DIR/<P><env>/<name> (or DIR/<env>/<name>) with the recorded sha256 and size. Exit 1 on any difference,
+          every file of the provenance exists at DIR/<P><env>/<name> (with the default empty prefix: DIR/<env>/<name>; never a flat fallback next to a prefixed bundle) with the recorded sha256 and size. Exit 1 on any difference,
           on an env the build asked for that the record does not hold, on an env named by --envs that it does not hold, and on a shipped
           DIR/<P><env>/firmware.bin that the record does not cover. REFUSED (exit 2) when the record is not a v2 record (no `envs` / `status` lines), when its
           status is not `checks PASS` (the build failed its own checks: its files prove nothing), or when it was built with --patch (a mutant, NOT a release
@@ -295,10 +295,11 @@ def cmd_verify(a):
         if only is not None and env not in only:
             continue
         n += 1
-        cands = [os.path.join(a.bin, a.prefix + env, name), os.path.join(a.bin, env, name)]
-        path = next((c for c in cands if os.path.isfile(c)), None)
-        if path is None:
-            print("MISSING  %s/%s (looked in %s)" % (env, name, " and ".join(cands)))
+        # ONE candidate: <bin>/<prefix><env>/<name> (with the default empty prefix that is the flat <bin>/<env>/<name> layout of a build's own OUT). A flat copy
+        # next to a prefixed bundle is NOT a fallback: a shipped asset that is missing must be reported missing, not matched by a stale copy (review B9 F3).
+        path = os.path.join(a.bin, a.prefix + env, name)
+        if not os.path.isfile(path):
+            print("MISSING  %s/%s (looked in %s)" % (env, name, path))
             bad += 1
         elif os.path.getsize(path) != size or sha256_file(path) != sha:
             print("MISMATCH %s/%s: shipped %s (%d B), clean build of %s %s (%d B)" % (env, name, sha256_file(path)[:12], os.path.getsize(path), (info["commit"] or "?")[:12], sha[:12], size))
