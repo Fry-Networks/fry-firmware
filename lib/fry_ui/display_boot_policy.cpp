@@ -141,7 +141,6 @@ uint8_t runBootProbe(const BootPrefs& prefs, const BootPlan& plan, BusOps& bus, 
       o.spiStoreFailed = true;
     }
   }
-  const bool degraded = o.sweepDone || o.spiStoreFailed;
 
   // Negative cache: earlier boots found nothing on an idle I2C bus kI2cMissLimit times in a row. No preset, no SPI sweep to run: no
   // GPIO is touched at all. (A Candidates boot with sweeps left never reads it: the owner asked for the sweep.)
@@ -154,7 +153,7 @@ uint8_t runBootProbe(const BootPrefs& prefs, const BootPlan& plan, BusOps& bus, 
   o.nPins = (int)scopePins(scope, plan.effPreset, plan.defaultI2c, plan.cands, plan.nCands, o.pinList);
 
   CountingBus cb(bus);
-  const uint8_t preset = degraded ? (uint8_t)0 : plan.effPreset;
+  const uint8_t preset = plan.effPreset;  // 0 whenever the scope is (or was degraded from) Candidates
   const uint8_t chosen = bootProbe(preset, mode, plan.defaultI2c, plan.cands, plan.nCands, cb, hook, plan.budgetMs, o.best, o.pins,
                                    o.havePins);
   o.chosen = chosen;
