@@ -225,9 +225,11 @@ class DevStore : public cfg::Store {
   bool saveDisplayMode(cfg::DisplayMode m, uint8_t preset) override {
     KvStore kv;
     if (!kv.begin("fry_ui", false)) return false;
-    disp::storeDisplaySetting(kv, (uint8_t)m, preset);  // also re-arms the probe memory (dispI2cNone / dispSpiTried)
+    // also re-arms the probe memory (dispI2cNone / dispI2cMiss / dispSpiTried). The result is the answer: a failed put must never be acknowledged
+    // with FRY+OK (applyDisplayCommand -> formatDisplayReply), the owner would believe the choice was stored.
+    const bool ok = disp::storeDisplaySetting(kv, (uint8_t)m, preset);
     kv.end();
-    return true;
+    return ok;
   }
   bool saveTouchCal(const int16_t cal[8]) override {
     KvStore kv;

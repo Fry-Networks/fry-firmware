@@ -62,15 +62,20 @@ does. All three new keys are one byte.
 * `dispI2cNone` (new): set by the **third** consecutive miss. Later boots with no preset and mode Auto (or with the sweeps spent)
   make **zero** bus calls (`scope=Off(cached)`) and write nothing. It is cleared by any `saveDisplayMode`, i.e. by the owner choosing
   a display with `FRY+DISPLAY=...` over USB serial (the web flasher's display step). If the write fails the board simply probes
-  again next boot. Limit: an OLED attached after the third empty boot is not found until the owner chooses a display.
-* `dispSpiTried` (existing name, now an attempt counter 0..3): the explicit-mode Candidates sweep (above) increments it **before**
+  again next boot. Limit: an OLED attached after the third empty boot is not found until the owner chooses a display. A stored streak
+  value outside 0..2 (corrupt NVS) reads as "limit reached"; it never wraps back to 0.
+* `dispSpiTried` (new in 0.4.35, an attempt counter 0..3): the explicit-mode Candidates sweep (above) increments it **before**
   the first SPI candidate is driven, so a sweep that hangs or resets the board is still counted, and the third attempt is the last.
   **If that write fails, no SPI pin is driven on that boot** (`scope=I2cDefault(spi-store-failed)`): the probe falls back to the
   I2C-only scope, so a broken NVS can never produce an unbounded sweep. When a sweep matches, the preset is written once to
   `dispPreset` and only while the stored value is 0. Once the three sweeps are spent the board is probed like an Auto board
   (`scope=I2cDefault(spi-tried)`, I2C only) and its misses feed `dispI2cMiss` / `dispI2cNone` the same way.
 * A **settled** board writes nothing on a boot: a stored preset, the negative cache set, or sweeps spent plus the cache set.
-  Over the life of a board with no display the probe makes at most 3 + 3 + 1 NVS writes of these keys.
+  Over the life of a board with no display the probe makes at most 3 NVS writes of these keys in Auto (two streak writes and the cache
+  write) and at most 6 in explicit Screen / Touch mode (three attempt counters, then the same three). The one further write, the preset,
+  needs a display to match.
+* `storeDisplaySetting` (the owner's `FRY+DISPLAY=...`) clears the probe memory FIRST and then writes `dispMode` and `dispPreset`; it
+  answers `FRY+OK` only when both puts landed (`FRY+ERR nvs` otherwise, on both device stores).
 * `dispPreset` writers: `storeDisplaySetting` (owner action: `FRY+DISPLAY=...` over USB serial / the web flasher; no on-device
   screen calls it), `writePresetOnce` (a match while stored is 0) and the compiled-in `FRY_UI_PRESET` copy (same write-once call).
   `test_display_fleet_safe` scans the sources so a fourth writer fails the build.
@@ -90,8 +95,9 @@ does. All three new keys are one byte.
 The first line is a boot with nothing on an idle bus: two pulled-up reads on 21/22 and nothing driven (the first and second such boots
 only bump `dispI2cMiss`). The second is every boot after the third empty one: zero bus calls. An explicit-mode board whose three
 sweeps are spent prints `scope=I2cDefault(spi-tried)`; one whose attempt counter could not be written prints
-`scope=I2cDefault(spi-store-failed)` and drives no SPI pin. A board with an OLED reports `panel=SSD1306_128x64` (or `_128x32`) on the first line and `scope=I2cDefault
-pins=21,22 idle=1 recover=0` too. `idle=0` (a bus that did not read idle) is the only case where `recover` may be above 0.
+`scope=I2cDefault(spi-store-failed)` and drives no SPI pin. A board with an OLED reports `panel=SSD1306_128x64` on the first line (the probe only ever reports 128x64) and `scope=I2cDefault
+pins=21,22 idle=1 recover=0` too. In Auto, `idle=0` (a bus that did not read idle) is the only case where `recover` may be above 0; the
+S3 capacitive-touch preset can also recover with `idle=1`, to retry a touch controller that ACKed but failed its register read (above).
 
 A board that prints `scope=Candidates` or `scope=Preset` was told to by the owner (explicit mode or a stored / compiled preset).
 `[ui] probe raw ...` appears only when raw SPI / touch bytes were read, so a headless board never prints it: grep for it, and for

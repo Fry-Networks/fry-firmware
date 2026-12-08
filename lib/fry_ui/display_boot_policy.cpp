@@ -171,9 +171,10 @@ uint8_t runBootProbe(const BootPrefs& prefs, const BootPlan& plan, BusOps& bus, 
     // probe that ran out of budget or a refused pin proves nothing either way: it neither counts nor resets.
     const bool miss = o.best.mode == FRY_DISP_NONE && o.idle == 1 && cb.addrProbes >= 2;
     if (miss) {
-      const uint8_t next = (uint8_t)(prefs.i2cMisses + 1);
+      // Computed wide: a corrupted stored streak (say 255) must read as "limit reached", not wrap to 0 and start counting again.
+      const unsigned next = (unsigned)prefs.i2cMisses + 1u;
       if (next >= kI2cMissLimit) o.wroteI2cNone = store.markI2cNone();
-      else o.wroteI2cMiss = store.setI2cMisses(next);
+      else o.wroteI2cMiss = store.setI2cMisses((uint8_t)next);
     } else if (o.best.mode != FRY_DISP_NONE && prefs.i2cMisses != 0) {
       o.wroteI2cMiss = store.setI2cMisses(0);
     }
