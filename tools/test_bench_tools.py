@@ -196,7 +196,7 @@ def main():
               and "REFUSES `--bench-topology" not in rb_n and "is NOT proof of registration" in rb_n)
         check("BENCH-OTA.md explains the ESP8266 boot noise on the banner line and the rule that counts such a line (clean reset_reason line after it) and its fail row",
               "ESP8266 boot noise" in bd_n and "74880 baud" in bd_n and "the very next line is the clean `[boot] reset_reason=N` line" in bd_n
-              and "every [boot] reset_reason= line has a boot banner of its own" in bd_n and "test/fixtures/esp8266_ota_bench_0.4.34_to_0.4.35.log" in bd_n)
+              and "every [boot] reset_reason= line has a boot banner of its own" in bd_n and "real capture: `test/fixtures/esp8266_ota_bench_0.4.34_to_0.4.35.log`" in bd_n)
         check("BENCH-OTA.md says a refusal of ota_slot.py prints nothing on stdout, and names the corrupt-otadata refusal", "a refusal prints nothing on stdout" in bd_n and "is NOT blank but holds no valid entry" in bd_n)
         check("BENCH-OTA.md names the bootloader tie-break and the unsigned slot index of ota_slot.py (review B9 F5)",
               "EQUAL seqs pick sector 0" in bd_n and "compared as UNSIGNED 32-bit numbers" in bd_n and "Arduino-ESP32 2.0.17" in bd_n
