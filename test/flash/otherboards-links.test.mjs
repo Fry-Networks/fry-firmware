@@ -34,12 +34,16 @@ test("each pinned board file is linked from the step that needs it, and only fro
 
 test("the page and README say that a blank Pico needs the BOOTSEL steps and the button reaches only a Pico that already runs Fry firmware", () => {
   const text = decode(sec);
-  assert.ok(text.includes("it reaches a Pico W / Pico 2 W only if the board already runs Fry firmware"), text);
+  assert.ok(text.includes("it reaches a Pico W / Pico 2 W only through a USB serial port with vendor id 0x2e8a, which in practice means a Pico that already runs firmware with USB serial, such as Fry firmware"), text);
   assert.ok(text.includes("A new, blank Pico has no USB serial port, never shows up in the browser's port list, and needs the BOOTSEL + .uf2 steps below"), text);
   const note = decode(/<p class="note"><strong>Pico W, Pico 2 W or BK7231N\?<\/strong>[\s\S]*?<\/p>/.exec(html)?.[0] ?? "");
-  assert.ok(note.includes("It finds a Pico W / Pico 2 W only if the board already runs Fry firmware; a new, blank Pico needs the BOOTSEL steps below"), note);
+  assert.ok(note.includes("It finds a Pico W / Pico 2 W only through a USB serial port the board already has (in practice a Pico running firmware with USB serial, such as Fry firmware); a new, blank Pico needs the BOOTSEL steps below"), note);
+  // not the narrower, false "only if the board already runs Fry firmware": the fork starts the Pico flow for any serial port with vendor id 0x2e8a
+  for (const bad of [/only if the board already runs Fry firmware/]) {
+    assert.ok(!bad.test(note) && !bad.test(text) && !bad.test(readme.replace(/\s+/g, " ")), `narrower claim is back: ${bad}`);
+  }
   const r = readme.replace(/\s+/g, " ");
-  assert.ok(r.includes("only if the board already runs Fry firmware"), "README");
+  assert.ok(r.includes("only through a USB serial port with vendor id 0x2e8a, which in practice means a Pico that already runs firmware with USB serial, such as Fry firmware"), "README");
   assert.ok(r.includes("a blank Pico has no serial port"), "README");
   for (const f of Object.keys(pinnedBoardFiles(flashDir))) assert.ok(r.includes(f), `README does not name ${f}`);
 });
@@ -57,6 +61,13 @@ test("rule controls: unpinned, external, wrong-hash and download-attribute links
     '<a href="boards/fry-rp2040.uf2" download>x</a><a href="x.zip">y</a>',
     '<a href="x.RBL">x</a>',
     '<a href="../fw/firmware-esp32.bin?x=1#y">x</a>',
+    // any element, any quoting (the old rule saw only double-quoted href on <a>)
+    "<a href='boards/other.uf2'>x</a>",
+    "<a href=boards/other.uf2>x</a>",
+    '<area href="fw/firmware-esp32.bin">',
+    '<link rel="x" href="vendor/fry-web-tools/install-button.js">',
+    '<source src="https://example.com/x.zip">',
+    '<a download href="img/SOURCES.md">x</a>',
   ];
   for (const b of bad) assert.notDeepEqual(linkProblems(b, flashDir), [], b);
   assert.deepEqual(linkProblems('<a href="https://github.com/Fry-Networks/fry-firmware/releases">r</a><a href="#board-pico">p</a>', flashDir), []);

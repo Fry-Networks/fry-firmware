@@ -12,12 +12,25 @@ imports it). The button's manifest decides what it installs, and the chip is det
 
 The screen chooser exists only on the third button: the fork shows it only for chips that have an entry in the
 manifest's `screen_presets`, and only `manifest-fry.json` has any. The other buttons show no chooser: an ESP32 or
-ESP32-S3 installed with them gets the same firmware, with no screen chosen. A board with no screen chosen only looks
-for an I2C OLED on its default pins (`lib/fry_ui/display_presets.h`, "I2cDefault"); picking the chooser's first
-(no-screen) option does exactly the same. A CYD, an ESP32-S3 TFT or an ESP32-S3 capacitive-touch screen stays dark until
-the preset is stored: pick it in the chooser (install once with the third button) or send `FRY+DISPLAY=cyd`,
-`FRY+DISPLAY=s3tft` or `FRY+DISPLAY=s3cap` over USB serial. A board that already has a stored screen choice keeps it,
-unless Erase is ticked in the install dialog (the parts never touch the config partition).
+ESP32-S3 installed with them gets the same firmware and keeps its stored screen. The chooser starts on "Keep current
+screen setting", which sends nothing to the board; every other pick sends `FRY+DISPLAY=<preset>` and replaces the
+stored screen ("No screen (OLED auto-detect only)" stores `none`, which clears a CYD, TFT or touch screen). A board
+with no screen chosen only looks for an I2C OLED on its default pins (`lib/fry_ui/display_presets.h`, "I2cDefault").
+A CYD, an ESP32-S3 TFT or an ESP32-S3 capacitive-touch screen stays dark until the preset is stored: pick it in the
+chooser or send `FRY+DISPLAY=cyd`, `FRY+DISPLAY=s3tft` or `FRY+DISPLAY=s3cap` over USB serial. A reinstall keeps the
+stored screen unless you pick another one in the chooser or erase the board (the parts never touch the config
+partition).
+
+A board that already runs this version gets no Install or Update item in the dialog (only Visit Device, Wi-Fi, Logs &
+Console and Erase User Data, which erases the key and Wi-Fi settings and then shows the chooser); change its screen
+over USB serial (`FRY+DISPLAY=<preset>` at 115200 baud, reply `FRY+OK DISPLAY=<preset>`, then the board restarts). The
+dialog's Update (an older version) has no Erase tick; it ends in the chooser, where "Keep current screen setting"
+leaves the screen as it is.
+
+Each preset assumes one wiring (`lib/fry_ui/display_presets.cpp`): CYD = ESP32-2432S028R (ILI9341 240x320, XPT2046);
+ESP32-S3 TFT = ST7789 240x240 on SPI SCK 12, MOSI 11, MISO 13, CS 10, DC 9, RST 8, backlight 14; ESP32-S3 capacitive
+touch = the same ST7789 plus I2C touch SDA 4, SCL 5, RST 6, IRQ 7 (CST816S, FT6236 or GT911); OLED = SSD1306 128x64 on
+I2C 21/22 (ESP32) or 8/9 (ESP32-S3).
 
 ESP8266 is held at 0.3.3 on purpose: `manifest.json` and `manifest-fry.json` list the same `fw/hold/` part as
 `manifest-hold.json`, so this flasher installs 0.3.3 on an ESP8266 from every button even though those two manifests are
@@ -26,9 +39,10 @@ labelled with the current version.
 ## Boards that are not flashed from the ESP buttons
 
 The third button installs these (`boards/` files, listed in `manifest-fry.json`), with one limit: it reaches a Pico W /
-Pico 2 W only if the board already runs Fry firmware. The fork puts a running Pico into BOOTSEL with the 1200-baud
-touch over its USB serial port and then shows a "Connect Pico (BOOTSEL)" button; a blank Pico has no serial port, so
-it never appears in the port list and needs the manual BOOTSEL + `.uf2` steps below. The steps are also the fallback
+Pico 2 W only through a USB serial port with vendor id 0x2e8a, which in practice means a Pico that already runs firmware
+with USB serial, such as Fry firmware. The fork puts that Pico into BOOTSEL with the 1200-baud touch and then shows a
+"Connect Pico (BOOTSEL)" button; a blank Pico has no serial port, so it never appears in the port list and needs the
+manual BOOTSEL + `.uf2` steps below. The steps are also the fallback
 without WebUSB / Web Serial. The files they need are the ones the button installs, served from this site's `boards/`
 folder and linked from the page: `boards/fry-rp2040.uf2`, `boards/fry-rp2350.uf2` and
 `boards/fry-bk7231n-app.0x011000.rbl` (sha256 pinned in `manifest-fry.json` and checked by the tests; no other file may
