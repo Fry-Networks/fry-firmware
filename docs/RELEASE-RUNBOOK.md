@@ -70,7 +70,7 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
       `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url http://<LAN-IP>:8765/manifest.json`.
    3. Require PASS from
       `python3 tools/bench/headless_gate.py analyze <log> --profile esp8266 --mode ota --from <from> --to X.Y.Z`
-      (`--from` / `--to` are mandatory parameters, there is no default version: exactly one apply, exactly one boot of the new image, no
+      (`--from` / `--to` are mandatory parameters, there is no default version: the first boot in the capture must be the `<from>` lab image (`[serial] ready`), exactly one apply, exactly one boot of the new image, no
       rollback / strike / abort line; the ESP8266 has no rollback, so this gate is the only check).
    4. **Restore the bench board.** It now runs the draft's PROD image, which has no `set_ota_url`, and still holds the plain-http LAN URL
       in NVS: re-flash the `<from>` lab image (`esptool ... write_flash 0x0`), then

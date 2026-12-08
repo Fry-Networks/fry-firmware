@@ -101,6 +101,10 @@ OTA_SOURCES = ("src/core/ota_client.cpp", "lib/fry_core/ota_boot_flow.cpp")
 # faults: ESP32 panic / ESP8266 exception and watchdog banners
 FAULT = re.compile(r"Guru Meditation|\bpanic\b|abort\(\) was called|Backtrace:|Fatal exception|\bException \(\d+\)|Soft WDT reset|\bwdt reset\b", re.I)
 RST32 = re.compile(r"rst:0x([0-9a-fA-F]+)\s*\(([A-Z0-9_]+)\)")
+SLOT_HINT = ("An ESP32 that has OTA'd before boots the OTHER app slot, so an app-only write at 0x10000 lands in the INACTIVE slot and the old image keeps running: "
+             "read the partition table (0x8000) and otadata (0xE000) and write to the ACTIVE slot (tools/bench/ota_slot.py, docs/BENCH-OTA.md step 2); never erase otadata or NVS")
+LAB_HINT = ("no `[serial] ready` in the baseline boot: the board does not run a *_lab image (only lab builds have set_ota_url), or the capture did not see the boot "
+            "(the baseline write may have landed in the inactive app slot - tools/bench/ota_slot.py - or the board did not reset when the port opened: power-cycle it with the capture running)")
 SERIAL_READY = re.compile(r"\[serial\] ready")  # src/core/serial_commands.cpp fry_serial_init (FRY_SERIAL_PROVISION builds only)
 WIFI = re.compile(r"wifi connected ip=\S+ rssi=-?\d+")
 API = re.compile(r"api: registered install=\S+ token=(?P<tok>\S+)")
@@ -210,7 +214,9 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
     # 1. versions
     if mode == "ota":
         rep.add("at least two boots in the capture (before and after the OTA)", len(boots) >= 2, "%d boot banner(s)" % len(boots))
-        rep.add("first boot runs %s" % ver_from, first["ver"] == ver_from, "first boot is v%s" % first["ver"])
+        rep.add("first boot runs %s (the baseline write took)" % ver_from, first["ver"] == ver_from,
+                "first boot is v%s, expected v%s. %s" % (first["ver"], ver_from, SLOT_HINT))
+        rep.add("the first boot is a lab build (`[serial] ready` seen in it)", any(SERIAL_READY.search(x) for x in first["lines"]), LAB_HINT)
     rep.add("last boot runs %s" % ver_to, last["ver"] == ver_to, "last boot is v%s" % last["ver"])
 
     # 2. identity: same chip / mac / masked key on every boot, and a real key (not NONE / FEM-PENDING)
@@ -433,6 +439,15 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
     return 0, stats
 
 
+def rc3_message():
+    """What capture prints when set_ota_url was not acknowledged (exit 3)."""
+    return ("set_ota_url was not acknowledged. Check, in this order: (1) the board runs a *_lab image (a prod image has no set_ota_url); "
+            "(2) the baseline write went to the ACTIVE app slot - an ESP32 that has OTA'd before boots the OTHER slot (app1 at 0x1f0000), so an "
+            "app-only write at 0x10000 lands in the inactive slot and the old image keeps running: read_flash 0x8000 0xC00 and 0xE000 0x2000, run "
+            "tools/bench/ota_slot.py on the dumps and write to the offset it prints (docs/BENCH-OTA.md step 2); (3) the board reset when the port "
+            "opened (else power-cycle it with the capture running). Then look at the capture: its first boot must show the <from> version and `[serial] ready`.")
+
+
 def main_capture(a):
     real = os.path.realpath(a.port)
     if (a.port in FENCED or real in FENCED) and not a.allow_fenced_port:
@@ -469,7 +484,7 @@ def main_capture(a):
             ser.close()
     print("capture done: lines=%d boots=%d health_on_last_boot=%d confirmed=%s set_ota_url_acked=%s -> %s" % (st["lines"], st["boots"], st["health"], st["confirmed"], st["acked"], a.out))
     if code == 3:
-        print("set_ota_url was not acknowledged (the image must be a *_lab build; check the capture)")
+        print(rc3_message())
     return code
 
 
@@ -487,6 +502,8 @@ def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2
         if esp32:
             L.append("%s,boot:0x13 (SPI_FAST_FLASH_BOOT)" % reset)
         L.append("FRY boot v%s chip=%s mac=02:00:00:00:00:01 minerkey=%s" % (ver, {"esp32": "ESP32", "esp32c3": "ESP32-C3", "esp8266": "ESP8266"}[profile], KEYMASK))
+        if ver == frm:
+            L.append("[serial] ready")  # the baseline is a *_lab image: fry_serial_init prints this (the capture waits for it before set_ota_url)
         L.append("[boot] ready")
         if ui:
             L.append("[ui] probe stored_preset=0 mode=0 preset=none panel=none id=0x000000 touch=none taddr=0x00 ms=%d%s" % (ms, (" scope=" + scope) if scope else ""))
@@ -697,12 +714,29 @@ def selftest(fw_root=None):
         ("a shortened IOT- key (8 characters) left in the capture", lambda t: t + "FRY identity IOT-" + "Z" * 8 + "\n", "no full miner key"),
         ("a FRY+DISPLAY command echoed on the headless board", lambda t: mutate(t, "[ui] no display", "FRY+DISPLAY=oled\n[ui] no display"), "restart"),
         ("new image never booted (still 0.4.34)", lambda t: mutate(t, "FRY boot v0.4.35", "FRY boot v0.4.34"), "last boot runs"),
+        ("baseline write did not take: the board still runs the candidate (first boot v0.4.35)", lambda t: mutate(t, "FRY boot v0.4.34", "FRY boot v0.4.35"), "first boot runs"),
+        ("baseline write did not take: an older image runs (first boot v0.4.33)", lambda t: mutate(t, "FRY boot v0.4.34", "FRY boot v0.4.33"), "first boot runs"),
+        ("baseline is not a lab image (no `[serial] ready` in the first boot)", lambda t: mutate(t, "[serial] ready\n", ""), "lab build"),
+        ("`[serial] ready` only in the SECOND boot (the baseline is not the lab image)", lambda t: mutate(mutate(t, "[serial] ready\n", ""), "ota: install attempt", "[serial] ready\nota: install attempt"), "lab build"),
     ]
     for name, fn, expect in muts:
         txt = fn(g)
         r = verdict(txt)
         hit = [x[0] for x in r.failed if expect.lower() in x[0].lower()]
         report("control: %s -> FAIL on %r" % (name, expect), bool(hit), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE (gate did not notice)"))
+    # the failure text of the baseline checks sends the operator to the active-slot check, and boot mode does not ask for a baseline
+    r = verdict(mutate(g, "FRY boot v0.4.34", "FRY boot v0.4.35"))
+    first_row = [x for x in r.rows if x[1] == "FAIL" and x[0].startswith("first boot runs")]
+    report("the `first boot runs` failure names ota_slot.py and the INACTIVE slot", bool(first_row) and "ota_slot.py" in first_row[0][2] and "INACTIVE" in first_row[0][2], str(first_row))
+    r = verdict(mutate(g, "[serial] ready\n", ""))
+    lab_row = [x for x in r.rows if x[1] == "FAIL" and "lab build" in x[0]]
+    report("the `lab build` failure names ota_slot.py and *_lab", bool(lab_row) and "ota_slot.py" in lab_row[0][2] and "*_lab" in lab_row[0][2], str(lab_row))
+    r = verdict(mutate(g, "[serial] ready\n", ""), mode="boot")
+    report("(mode boot) no baseline is asked for: a missing `[serial] ready` in the first boot is not judged", not any("lab build" in x[0] or x[0].startswith("first boot runs") for x in r.rows),
+           str([x[0] for x in r.rows if "lab build" in x[0]]))
+    msg = rc3_message()
+    report("capture's exit-3 message points at the active-slot check (ota_slot.py, 0x8000 / 0xE000, INACTIVE, lab)",
+           all(k in msg for k in ("ota_slot.py", "0x8000 0xC00", "0xE000 0x2000", "inactive slot", "*_lab")), msg[:120])
     # every real rollback / strike / boot-fail / abort line, inserted into the boot AFTER the update, must fail the gate (all three profiles)
     for prof in ("esp32", "esp32c3", "esp8266"):
         gp = golden(prof)
@@ -809,6 +843,8 @@ def selftest(fw_root=None):
         report("capture file: an existing 0644 file is tightened to 0600 and truncated", stat.S_IMODE(os.stat(pth).st_mode) == 0o600 and open(pth, encoding="utf-8").read() == "x\n", oct(stat.S_IMODE(os.stat(pth).st_mode)))
     with open(os.path.realpath(__file__), encoding="utf-8") as me:
         src_self = me.read()
+    uses_rc3 = "print(rc3" + "_message())" in src_self
+    report("main_capture prints rc3_message() on exit 3", uses_rc3)
     good_open = "with open_private(a." + "out) as outf:"  # (the needles are built from two pieces so this very line is not what they find)
     raw_open = "os.open(a." + "out"
     report("main_capture opens the capture file with open_private (no raw os.open of the out file)", good_open in src_self and raw_open not in src_self)
