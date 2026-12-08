@@ -81,7 +81,8 @@ test("the release manifest fw/manifest.json is guarded the same way (a url outsi
   assert.match(r.stderr, /esp32 plain: fw\/firmware-esp32\.bin carries the bytes of the held file fw\/hold\/firmware-esp8266\.bin/);
 }));
 
-test("bootloader, partition table and boot_app0 are not compared: they are identical from one release to the next", () => {
+test("the premise of the held-bytes rule (C11 F7): a release partition table equals a held one today, so only firmware* files are compared", () => {
+  // that the gate does NOT flag such a pair is test 1 (the repo's own tree passes) and the mutant run that compares every file kind; this test only keeps the premise honest
   // the current tree has fw/partitions-esp32.bin equal to the held fw/hold/partitions-esp32s3.bin and the gate still passes (first test)
   const a = readFileSync(path.join(root, "docs/flash/fw/partitions-esp32.bin"));
   const b = readFileSync(path.join(root, "docs/flash/fw/hold/partitions-esp32s3.bin"));

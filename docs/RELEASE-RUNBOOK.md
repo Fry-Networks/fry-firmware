@@ -194,6 +194,9 @@ into the commit message.
    hold = json.load(open("docs/flash/manifest-hold.json"))
    held = {b["chipFamily"]: b["parts"] for b in hold["builds"]}
    assert sorted(held) == ["ESP8266"], sorted(held)
+   assert hold.get("allow_downgrade") is True, "manifest-hold.json lost allow_downgrade"
+   for name in ("manifest.json", "manifest-fry.json"):
+       assert "allow_downgrade" not in json.load(open("docs/flash/" + name)), name
    for b in main["builds"]:
        if b["chipFamily"] in held:
            assert b["parts"] == held[b["chipFamily"]], b["chipFamily"]
@@ -213,8 +216,13 @@ into the commit message.
    `held: ['ESP8266'] at 0.3.3 - served: X.Y.Z - fw/ builds: ['esp32', 'esp32c3', 'esp32s3']`.
 4. The ESP Web Tools manifest `version` becomes X.Y.Z for all chips, but the held ESP8266 build keeps its own
    `"version": "0.3.3"` (it lives in `manifest-hold.json`; `--ewt-merge` carries the build over unchanged). The install dialog
-   uses a build's version for a device of that chip when the board answers Improv: an ESP8266 on 0.3.1 is asked "update to Fry
-   Firmware 0.3.3", one already on 0.3.3 gets no Install / Update item, one on a newer version gets a line saying the page holds
-   ESP8266 at 0.3.3 and no Update (no downgrade). A board that does not answer Improv (blank, 0.3.1, or a 0.3.x with Wi-Fi stored)
+   uses a build's version for a device of that chip when the board answers Improv: an ESP8266 on 0.3.2 (still in setup mode;
+   0.3.1 has no Improv code, and 0.3.2 / 0.3.3 answer only in setup mode) is asked "update to Fry Firmware 0.3.3", one already on
+   0.3.3 gets no Install / Update item. For ANY chip a board on a version newer than the one a main button installs for it gets
+   no Install / Update / Erase User Data item and a line saying the page holds (ESP8266) or installs (other chips) an older version:
+   the flasher moves only after the OTA canary, so there is always a window in which boards run X+1 and the page serves X, and the
+   page never downgrades them. The dedicated 0.3.3 button (`manifest-hold.json` carries `"allow_downgrade": true`) is the way back
+   and does downgrade: "Downgrade to 0.3.3" / "Do you want to downgrade to Fry Firmware 0.3.3?", with a line that 0.3.3 is older
+   than what the board runs. A board that does not answer Improv (blank, 0.3.1, or a 0.3.x with Wi-Fi stored)
    is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)", and an ESP8266 already on 0.3.3 is then
    re-flashed with the same 0.3.3. The gate above fails when the held build lost the field.

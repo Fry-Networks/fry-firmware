@@ -47,7 +47,9 @@ test("SETUP.md names the page's real parts: the Supported boards cards and the b
 test("SETUP.md step 4 names what the dialog really shows (C9 F2): 'Installation complete!', not a message no page prints", () => {
   assert.ok(!setup.includes("flashed and verified"), "SETUP.md promises 'flashed and verified', which no page or bundle shows");
   assert.ok(setup.includes("4. Wait for the install dialog to say `Installation complete!` and press **Next**."), "step 4");
-  assert.ok(setup.includes("On **Connect & Flash (all boards)** an ESP32 or ESP32-S3 first asks **Select your screen** (the first option, \"Keep current screen setting\", changes nothing)"), "screen step");
+  // C11 F2: on the all-boards button an ESP32 / ESP32-S3 shows the chooser INSTEAD of "Installation complete!" (the dialog's FINISHED handler
+  // goes straight to the screen step), and Skip or Apply ends on the dashboard that lists the board
+  assert.ok(setup.includes("On **Connect & Flash (all boards)** an ESP32 or ESP32-S3 shows **Select your screen** instead of that message (the first option, \"Keep current screen setting\", changes nothing; Skip or Apply ends on the dashboard that lists your board)"), "screen step");
   assert.ok(setup.includes("A Pico W, Pico 2 W or BK7231N says `Installation complete! The board is rebooting into the new firmware.` and offers **Close**."), "reboot notice");
   // every string it quotes is in the vendored dialog (src/install-dialog.ts), and the 'flashed and verified' text is nowhere on the page
   const vendorDir = path.join(flashDir, "vendor/fry-web-tools");
@@ -91,7 +93,9 @@ test("fw/README.md: the url base and the hash claim are true (C9 F3)", () => {
   assert.ok(!fwReadme.includes("all relative to this directory"), "README: the 'relative to this directory' error is back");
   // the files no manifest lists carry no hash anywhere, and the README does not claim a gate for them
   assert.ok(fwReadme.includes("the ones a manifest lists are generated and hashed"), "README hash claim: scoped to the listed files");
-  assert.ok(fwReadme.includes("The files listed above as not referenced by any manifest are not hashed and no gate looks at them."), "README: unhashed files");
+  // C11 F4: no manifest hashes them, and the one gate that does read fw/hold/ is named and scoped (firmware-* only, refusing a copy under a release name)
+  assert.ok(fwReadme.includes("No manifest hashes the files listed above as not referenced; the only gate that reads anything there is `tools/check_flasher_assets.py`, which hashes `fw/hold/firmware-*` to refuse a copy of them under a release name."), "README: unhashed files");
+  assert.ok(!fwReadme.includes("no gate looks at them"), "README: the 'no gate looks at them' claim is back");
   assert.ok(!fwReadme.includes("(`sha256` in every manifest), and the gate fails when a byte differs"), "README: the over-claim is back");
 });
 

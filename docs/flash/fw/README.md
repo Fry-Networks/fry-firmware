@@ -22,6 +22,6 @@ Not referenced by any manifest today: `firmware-esp8266.bin` here (the same byte
 `hold/*-esp32s3.bin` files (older ESP32-S3 files).
 
 Do not edit these files by hand: the ones a manifest lists are generated and hashed (`sha256` in the manifests), and the gate fails
-when a byte of one of those differs. The files listed above as not referenced by any manifest are not hashed and no gate looks at
-them. For local testing serve `docs/` over a local HTTP server (not `file://`: `crypto.subtle` needs a secure context and Web
+when a byte of one of those differs. No manifest hashes the files listed above as not referenced; the only gate that reads anything there is
+`tools/check_flasher_assets.py`, which hashes `fw/hold/firmware-*` to refuse a copy of them under a release name. For local testing serve `docs/` over a local HTTP server (not `file://`: `crypto.subtle` needs a secure context and Web
 Serial needs a real origin).

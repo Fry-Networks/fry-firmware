@@ -156,6 +156,10 @@ jobs:
           hold = json.load(open("docs/flash/manifest-hold.json"))
           held = {b["chipFamily"]: b["parts"] for b in hold["builds"]}
           assert sorted(held) == ["ESP8266"], sorted(held)
+          # the dedicated 0.3.3 button is the way back and downgrades on purpose; the main buttons never do
+          assert hold.get("allow_downgrade") is True, "manifest-hold.json lost allow_downgrade"
+          for name in ("manifest.json", "manifest-fry.json"):
+              assert "allow_downgrade" not in json.load(open("docs/flash/" + name)), name
           for b in main["builds"]:
               if b["chipFamily"] in held:
                   assert b["parts"] == held[b["chipFamily"]], b["chipFamily"]

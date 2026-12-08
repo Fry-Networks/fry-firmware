@@ -49,6 +49,16 @@ test("the hold manifest carries the field, so --ewt-merge manifest-hold.json cop
   assert.equal(typeof hold.builds[0].version, "string");
 });
 
+test("only the dedicated previous-release manifest may downgrade: allow_downgrade is true there and nowhere else (C12 F2)", () => {
+  assert.equal(hold.allow_downgrade, true, "manifest-hold.json: the way back would offer nothing to a board on newer firmware");
+  for (const [name, m] of Object.entries(MANIFESTS)) {
+    if (name !== "manifest-hold.json") assert.equal(m.allow_downgrade, undefined, `${name}: a main button must never downgrade`);
+  }
+  // the hold manifest is the one-chip previous release: its own top-level version is the held version, never the served one
+  assert.equal(hold.version, hold.builds[0].version);
+  assert.notEqual(hold.version, plain.version);
+});
+
 test("the three manifests describe the same ESP8266 build, version included", () => {
   const b = (m) => m.builds.find((x) => x.chipFamily === "ESP8266");
   assert.deepEqual(b(plain), b(hold));
@@ -59,12 +69,16 @@ test("README, the page note and the runbook say what the dialog does for the hel
   const readme = read(path.join(flashDir, "README.md")).replace(/\s+/g, " ");
   const v = hold.version;
   assert.ok(readme.includes(`The ESP8266 build in all three manifests carries \`"version": "${v}"\``), "README: field");
-  assert.ok(readme.includes(`only when the board answers the dialog's Improv version check`), "README: scoped to a board that answers");
-  assert.ok(readme.includes(`an ESP8266 on 0.3.1 is asked "update to Fry Firmware ${v}" (not the manifest's 0.4.x)`), "README: prompt");
+  assert.ok(readme.includes(`only when the board answers the dialog's Improv version check (0.3.1 has no Improv code; 0.3.2 and 0.3.3 answer only while the board is still in setup mode, before Wi-Fi is stored)`), "README: scoped to a board that answers, and which ones do (C11 F1)");
+  assert.ok(readme.includes(`an ESP8266 on 0.3.2 in setup mode is asked "update to Fry Firmware ${v}" (not the manifest's 0.4.x)`), "README: prompt");
+  assert.ok(!/an ESP8266 on 0\.3\.1 is asked/.test(readme), "README: a 0.3.1 board cannot be asked anything (no Improv code)");
   assert.ok(readme.includes(`one already on ${v} gets no Install / Update item`), "README: up to date");
-  assert.ok(readme.includes(`one on a newer version (0.4.33, 0.4.34) gets no Install / Update item either, only a line saying this page holds ESP8266 at ${v}`), "README: no downgrade");
-  assert.ok(readme.includes(`its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: ${v})"`), "README: unknown chip names both");
-  assert.ok(readme.includes(`one that already runs ${v} is re-flashed with the same ${v}`), "README: the honest residual for a board that does not answer");
+  assert.ok(readme.includes(`A board that does not answer (blank, an ESP8266 on 0.3.1, or a 0.3.x one with Wi-Fi stored) is offered Install, and its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: ${v})"`), "README: unknown chip names both");
+  assert.ok(readme.includes(`an ESP8266 that already runs ${v} is re-flashed with the same ${v}`), "README: the honest residual for a board that does not answer");
+  // C12 F1: the main buttons never downgrade, for any chip; C12 F2: the dedicated button is the way back and says Downgrade
+  assert.ok(readme.includes("The main buttons (`manifest.json`, `manifest-fry.json`) never downgrade, for any chip: a board that answers Improv with a version NEWER than the one the manifest installs for its chip"), "README: general no-downgrade rule");
+  assert.ok(readme.includes(`The dedicated ${v} button is the way back and DOES downgrade, on purpose: \`manifest-hold.json\` says \`"allow_downgrade": true\`, so a board on a newer version is offered "Downgrade to ${v}", the confirm page asks "Do you want to downgrade to Fry Firmware ${v}?", says ${v} is OLDER than what the board runs, and writes ${v} (also over firmware newer than the page)`), "README: the way back");
+  assert.ok(readme.includes('A board that answered Improv with a chip a manifest has no build for (an ESP32 on the 0.3.3 button, a Pico W on the plain button) is offered nothing and told "This button has no firmware for <chip>"'), "README: no-build chips");
   assert.ok(readme.includes("`tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over with the held build"), "README: merge");
   const runbook = read(path.join(root, "docs/RELEASE-RUNBOOK.md")).replace(/\s+/g, " ");
   assert.ok(runbook.includes(`the held ESP8266 build keeps its own \`"version": "${v}"\``), "runbook: field");
@@ -76,5 +90,8 @@ test("README, the page note and the runbook say what the dialog does for the hel
   assert.ok(runbook.includes("uses a build's version for a device of that chip when the board answers Improv"), "runbook: scoped to Improv");
   assert.ok(runbook.includes('is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)"'), "runbook: unknown chip text");
   assert.ok(runbook.includes(`an ESP8266 already on ${v} is then re-flashed with the same ${v}`), "runbook: residual for a board that does not answer");
-  assert.ok(runbook.includes("one on a newer version gets a line saying the page holds ESP8266 at 0.3.3 and no Update (no downgrade)"), "runbook: no downgrade");
+  assert.ok(runbook.includes("an ESP8266 on 0.3.2 (still in setup mode; 0.3.1 has no Improv code, and 0.3.2 / 0.3.3 answer only in setup mode) is asked \"update to Fry Firmware 0.3.3\""), "runbook: which boards answer Improv (C11 F1)");
+  assert.ok(!/an ESP8266 on 0\.3\.1 is asked/.test(runbook), "runbook: a 0.3.1 board cannot be asked anything");
+  assert.ok(runbook.includes("For ANY chip a board on a version newer than the one a main button installs for it gets no Install / Update / Erase User Data item"), "runbook: general no-downgrade rule (C12 F1)");
+  assert.ok(runbook.includes('The dedicated 0.3.3 button (`manifest-hold.json` carries `"allow_downgrade": true`) is the way back and does downgrade: "Downgrade to 0.3.3" / "Do you want to downgrade to Fry Firmware 0.3.3?"'), "runbook: the way back (C12 F2)");
 });

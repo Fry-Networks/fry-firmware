@@ -32,8 +32,9 @@ Firefox and Safari do not implement Web Serial and will not work.
 3. Click **Connect & Flash** (ESP32, ESP32-S3, ESP32-C3 and ESP8266, which is installed at 0.3.3) and choose the serial port in the browser prompt.
    For a Pico W / Pico 2 W, a BK7231N, or to pick a CYD / ESP32-S3 screen, click **Connect & Flash (all boards)** instead.
 4. Wait for the install dialog to say `Installation complete!` and press **Next**. On **Connect & Flash (all boards)** an ESP32 or
-   ESP32-S3 first asks **Select your screen** (the first option, "Keep current screen setting", changes nothing). A Pico W, Pico 2 W or
-   BK7231N says `Installation complete! The board is rebooting into the new firmware.` and offers **Close**.
+   ESP32-S3 shows **Select your screen** instead of that message (the first option, "Keep current screen setting", changes nothing;
+   Skip or Apply ends on the dashboard that lists your board). A Pico W, Pico 2 W or BK7231N says
+   `Installation complete! The board is rebooting into the new firmware.` and offers **Close**.
 
 If no port appears, the board's USB-serial driver is probably missing. Most boards use CP210x,
 CH340/CH9102, or the ESP32-S3/C3 built-in USB — install the matching driver and replug.
