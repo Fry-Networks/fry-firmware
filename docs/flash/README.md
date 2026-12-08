@@ -10,8 +10,8 @@ the same ESP builds as `manifest.json` plus Raspberry Pi Pico W / Pico 2 W and B
 `manifest.json` itself stays ESP-only.
 
 The screen chooser exists only on the third button: the fork shows it only for chips that have an entry in the
-manifest's `screen_presets`, and only `manifest-fry.json` has any. The first two buttons install the same ESP32 /
-ESP32-S3 firmware without the chooser, and the board then auto-detects its screen.
+manifest's `screen_presets`, and only `manifest-fry.json` has any. The other buttons show no chooser: an ESP32 or
+ESP32-S3 installed with them gets the same firmware, and the board then auto-detects its screen.
 
 ESP8266 is held at 0.3.3: `manifest.json` and `manifest-fry.json` list the same `fw/hold/` part as `manifest-hold.json`,
 so an ESP8266 gets 0.3.3 from every button even though those two manifests are labelled with the current version.
