@@ -103,6 +103,261 @@ def padded(raw, total, n=None):
     return out
 
 
+# ---------------------------------------------------------------------------------------------------------------------------------------------------
+# The publish-route ALLOWLIST (review B11 F6). A denylist of spellings ("gh release edit", `uses: softprops`, `draft: false`) is closed by one space, a quote or a variable.
+# This inverts it: for EVERY workflow file, the facts that decide whether it can write a release or a tag (its triggers, its permissions, every `uses:`, every line that
+# names an interpreter / the network / the releases API / a token / a draft or latest flag, every gate line `if:` / `needs:` / `|| true` / `set +e`, and, for the jobs that
+# hold contents: write or read the releases, the text of every step) are extracted tolerantly and compared with the EXACT set WF_EXPECTED below. A new workflow file, a new
+# step, a changed uploader sha or one more such line is a difference, whatever its spelling; adding one on purpose means changing WF_EXPECTED, in the same review.
+WF_DANGER = re.compile(
+    r"(?<![\w./-])(?:gh|curl|wget|node|nodejs|npm|npx|deno|bun|perl|ruby|php|nc|ncat|socat)(?![\w.-])"  # command words (python is not one: every tool test is a python run, its API use shows below)
+    r"|https?:|urllib|http\.client|httplib|requests|socket|aiohttp|fetch|github-script|octokit|PyGithub|GITHUB_API_URL|GITHUB_SERVER_URL|api\.github|/releases|releases/|\breleases\b"
+    r"|--draft|make_latest|prerelease|(?<![\w-])draft\s*:|(?<![\w-])latest(?![\w-])"
+    r"|GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE|github\.token|secrets\.|(?<![\w-])PAT(?![\w-])|write-all"
+    r"|softprops|action-gh|release-action|create-release|upload-release|gh-release"
+    r"|base64|\beval\b|\bexec\b|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|git\s+(?:push|tag|remote|config)", re.I)
+WF_GATE = re.compile(r"(?<![\w-])if\s*:|continue-on-error|\|\|\s*(?:true|:|exit\s+0)|;\s*true\b|set\s+\+e|\balways\(\)|\bfailure\(\)|\bcancelled\(\)|\bsuccess\(\)|\bexit\s+0\b|(?<![\w-])needs\s*:|fail-fast", re.I)
+WF_USES = re.compile(r"""["']?(?<![\w-])uses["']?\s*:\s*["']?([^\s"',}\]]+)""")
+WF_WRITER_JOBS = ("release", "guard", "publish")  # the jobs that hold contents: write (release-fw.yml / build.yml `release`, test-channel.yml `publish`) or read the releases (`guard`)
+
+
+def wf_facts(text):
+    """The publish-route facts of one workflow text (see above). Full-line comments are not part of it; a trailing comment is (it stays in its line)."""
+    import hashlib
+    lines = [ln.rstrip() for ln in text.splitlines() if not ln.lstrip().startswith("#") and ln.strip()]
+
+    def indent(s):
+        return len(s) - len(s.lstrip(" "))
+    top, on_lines, perms, uses, danger, gates, steps = [], [], [], [], [], [], {}
+    job, in_jobs, in_on, step = "", False, False, None
+    for k, ln in enumerate(lines):
+        st = ln.strip()
+        if indent(ln) == 0:
+            key = re.match(r"""["']?([A-Za-z_-]+)["']?\s*:""", st)
+            top.append(key.group(1) if key else "?" + st[:20])
+            in_jobs = bool(key) and key.group(1) == "jobs"
+            in_on = bool(key) and key.group(1) in ("on", "true")
+            job, step = "", None
+            if in_on:
+                on_lines.append(st)
+                continue
+        elif in_on:
+            on_lines.append(st)
+        if in_jobs and indent(ln) == 2 and re.match(r"""["']?[A-Za-z0-9_-]+["']?\s*:""", st):
+            job, step = st.split(":")[0].strip("'\""), None
+        if in_jobs and indent(ln) == 6 and st.startswith("- "):
+            step = [ln]
+            steps.setdefault(job, []).append(step)
+        elif step is not None and in_jobs:
+            step.append(ln)
+        m = re.match(r"""(\s*)["']?permissions["']?\s*:\s*(.*)$""", ln)
+        if m:
+            inline, rest = m.group(2).strip(), []
+            if not inline:
+                for nxt in lines[k + 1:]:
+                    if indent(nxt) <= len(m.group(1)):
+                        break
+                    rest.append(nxt.strip())
+            perms.append((job, tuple([inline] if inline else rest)))
+        for u in WF_USES.finditer(ln):
+            uses.append((job, u.group(1)))
+        if WF_DANGER.search(ln):
+            danger.append((job, st))
+        if WF_GATE.search(ln):
+            gates.append((job, st))
+    writer = {j: [(blk[0].strip()[:70], hashlib.sha256("\n".join(blk).encode()).hexdigest()[:16]) for blk in steps[j]] for j in sorted(steps) if j in WF_WRITER_JOBS}
+    return dict(top=top, on=on_lines, perms=sorted(perms), uses=uses, danger=sorted(danger), gates=sorted(gates), writer_steps=writer)
+
+
+def wf_problems(files, expected):
+    """Every difference between the workflow files ({name: text}) and the allowlist `expected` ({name: wf_facts}); [] = exactly the known publish route."""
+    probs = []
+    for n in sorted(set(files) | set(expected)):
+        if n not in expected:
+            probs.append("%s: a workflow file that is not on the allowlist" % n)
+            continue
+        if n not in files:
+            probs.append("%s: on the allowlist but missing" % n)
+            continue
+        got, want = wf_facts(files[n]), expected[n]
+        for key in sorted(want):
+            if got[key] != want[key]:
+                g, w = got[key], want[key]
+                if isinstance(g, list) and isinstance(w, list):
+                    probs.append("%s: %s differs: new %s, gone %s" % (n, key, [x for x in g if x not in w][:3], [x for x in w if x not in g][:3]))
+                else:
+                    probs.append("%s: %s differs: %s != %s" % (n, key, str(g)[:140], str(w)[:140]))
+    return probs
+
+
+# WF_EXPECTED: wf_facts() of every committed workflow, written down once (the hashes are of the step text of the writer jobs, comments excluded). The test below compares the
+# CURRENT files with it: it is a literal, never computed from the files under test. Change it only on purpose, in the review that changes the publish route.
+WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
+               'on': ['on:', 'push:', 'branches: [main, firmware-dev]', "tags: ['v*']", 'pull_request:', 'workflow_dispatch:'],
+               'perms': [('release', ('contents: write',))],
+               'uses': [('build', 'actions/checkout@v4'),
+                        ('build', 'actions/setup-python@v5'),
+                        ('build', 'actions/upload-artifact@v4'),
+                        ('test-native', 'actions/checkout@v4'),
+                        ('test-native', 'actions/setup-python@v5'),
+                        ('flasher-assets', 'actions/checkout@v4'),
+                        ('flasher-assets', 'actions/setup-python@v5'),
+                        ('release', 'actions/checkout@v4'),
+                        ('release', 'actions/setup-python@v5'),
+                        ('release', 'actions/download-artifact@v4'),
+                        ('release', 'softprops/action-gh-release@v2')],
+               'danger': [('build', "FRY_API_TOKEN: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.FRY_API_TOKEN || '' }}"),
+                          ('release', '--release-base "https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}" \\'),
+                          ('release', 'uses: softprops/action-gh-release@v2')],
+               'gates': [('build', 'fail-fast: false'),
+                         ('build', "if: matrix.env != 'esp8266'"),
+                         ('build', "if: matrix.env == 'esp8266'"),
+                         ('build', "if: startsWith(github.ref, 'refs/tags/v')"),
+                         ('flasher-assets', "if: startsWith(github.ref, 'refs/tags/v')"),
+                         ('release', "if: startsWith(github.ref, 'refs/tags/v')"),
+                         ('release', 'needs: [build, test-native, flasher-assets]')],
+               'writer_steps': {'release': [('- uses: actions/checkout@v4', 'd3dde8acf434f8ac'),
+                                            ('- uses: actions/setup-python@v5', '621a979b79497407'),
+                                            ('- name: Install PlatformIO', '1020cacf79df1667'),
+                                            ('- name: Download all firmware artifacts', 'ffff1e18e612569a'),
+                                            ('- name: Assemble release binaries and the manifest input layout', 'da92bb37edc55e26'),
+                                            ('- name: Generate ota/manifest.json', 'cdd63cc38edbb496'),
+                                            ('- name: Assert the published manifest has no esp8266 entry', 'b14a744a70c136b4'),
+                                            ('- name: Create GitHub Release', 'aef501a9555ab1df')]}},
+ 'esp-next.yml': {'top': ['name', 'on', 'permissions', 'env', 'jobs'],
+                  'on': ['on:', 'pull_request:', 'push:', "branches: ['feat/**']", 'workflow_dispatch:'],
+                  'perms': [('', ('contents: read',))],
+                  'uses': [('flash-node-tests', 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683'),
+                           ('tools-python-tests', 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683'),
+                           ('tools-python-tests', 'actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065'),
+                           ('pio-native-tests', 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683'),
+                           ('pio-native-tests', 'actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065'),
+                           ('build', 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683'),
+                           ('build', 'actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065')],
+                  'danger': [('flash-node-tests', '- name: Flasher node tests'), ('flash-node-tests', 'run: node --test test/flash/*.test.mjs')],
+                  'gates': [('build', 'continue-on-error: false'), ('build', 'fail-fast: false'), ('pio-native-tests', 'fail-fast: false')],
+                  'writer_steps': {}},
+ 'fault-images.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
+                      'on': ['on:',
+                             'workflow_dispatch:',
+                             'inputs:',
+                             'with_token:',
+                             'description: "Compile the bootstrap token in, like a release build (only honoured on a v* tag ref; artifact access is then sensitive)"',
+                             'required: false',
+                             'default: false',
+                             'type: boolean',
+                             'push:',
+                             "branches: ['bench-faults/**']"],
+                      'perms': [('', ('contents: read',))],
+                      'uses': [('build', 'actions/checkout@v4'), ('build', 'actions/setup-python@v5'), ('build', 'actions/upload-artifact@v4')],
+                      'danger': [('build', "FRY_API_TOKEN: ${{ inputs.with_token && startsWith(github.ref, 'refs/tags/v') && secrets.FRY_API_TOKEN || '' }}")],
+                      'gates': [('build', 'fail-fast: false'), ('build', "if: ${{ !inputs.with_token || startsWith(github.ref, 'refs/tags/v') }}")],
+                      'writer_steps': {}},
+ 'key-shape-check.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
+                         'on': ['on:', 'push:', "branches: [main, firmware-dev, 'ci/key-shape-control*']", 'pull_request:', 'workflow_dispatch:'],
+                         'perms': [('', ('contents: read',))],
+                         'uses': [('key-shape-check', 'actions/checkout@v4'), ('key-shape-check', 'actions/setup-python@v5')],
+                         'danger': [],
+                         'gates': [('key-shape-check', 'if: ${{ !cancelled() }}')],
+                         'writer_steps': {}},
+ 'olostep-ram-gate-test.yml': {'top': ['name', 'on', 'jobs'],
+                               'on': ['on:',
+                                      'pull_request:',
+                                      'paths:',
+                                      '- tools/check_esp8266_olostep_ram.py',
+                                      '- tools/check_esp8266_ram_budget.py',
+                                      '- tools/olostep_ram_gate.json',
+                                      '- tools/test_check_esp8266_olostep_ram.py',
+                                      '- tools/test_olostep_ram_gate_config.py',
+                                      '- .github/workflows/olostep-ram-gate-test.yml',
+                                      'push:',
+                                      'branches: [main]',
+                                      'paths:',
+                                      '- tools/check_esp8266_olostep_ram.py',
+                                      '- tools/olostep_ram_gate.json',
+                                      'workflow_dispatch:'],
+                               'perms': [],
+                               'uses': [('test', 'actions/checkout@v4'), ('test', 'actions/setup-python@v5')],
+                               'danger': [],
+                               'gates': [],
+                               'writer_steps': {}},
+ 'release-fw.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
+                    'on': ['on:', 'push:', "tags: ['fw-v*']"],
+                    'perms': [('', ('contents: read',)), ('release', ('contents: write',))],
+                    'uses': [('build', 'actions/checkout@v4'),
+                             ('build', 'actions/setup-python@v5'),
+                             ('build', 'actions/upload-artifact@v4'),
+                             ('channel-guard-control', 'actions/checkout@v4'),
+                             ('channel-guard-control', 'actions/setup-python@v5'),
+                             ('test-native', 'actions/checkout@v4'),
+                             ('test-native', 'actions/setup-python@v5'),
+                             ('flasher-assets', 'actions/checkout@v4'),
+                             ('flasher-assets', 'actions/setup-python@v5'),
+                             ('release', 'actions/checkout@v4'),
+                             ('release', 'actions/setup-python@v5'),
+                             ('release', 'actions/download-artifact@v4'),
+                             ('release', 'softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65')],
+                    'danger': [('release', '--envs esp32,esp32c3,esp8266 --release-base "https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}" \\'),
+                               ('release',
+                                '--envs esp32,esp32c3,esp8266,esp32s3 --include-env esp32s3 --release-base "https://github.com/${{ github.repository '
+                                '}}/releases/download/${GITHUB_REF_NAME}" \\'),
+                               ('release', 'draft: true'),
+                               ('release', 'uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2')],
+                    'gates': [('build', 'fail-fast: true'),
+                              ('build', "if: matrix.env != 'esp8266'"),
+                              ('build', "if: matrix.env == 'esp8266'"),
+                              ('release', 'needs: [build, channel-guard-control, test-native, flasher-assets]')],
+                    'writer_steps': {'release': [('- uses: actions/checkout@v4', 'd3dde8acf434f8ac'),
+                                                 ('- uses: actions/setup-python@v5', '621a979b79497407'),
+                                                 ("- name: The tag is the firmware's version", '02e9ff11a75b3f48'),
+                                                 ('- name: Download all firmware artifacts', 'ffff1e18e612569a'),
+                                                 ('- name: Assemble release binaries and the manifest input layout', 'f578f1261bd2438e'),
+                                                 ('- name: Generate ota/manifest.json (prod channel, committed exclusions', '01f36c24b391b4e2'),
+                                                 ('- name: Add the ESP32-S3 entry to the prod manifest', '8d7e2d2c43c56428'),
+                                                 ('- name: Create the DRAFT GitHub release', '89967e1b95bac674')]}},
+ 'test-channel.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
+                      'on': ['on:',
+                             'workflow_dispatch:',
+                             'inputs:',
+                             'fault:',
+                             'description: "FRY_TEST_FAULT for the ESP32-family images (0 = none; 1 abort after banner, 2 never heartbeat, 3 crash 60 s after heartbeat)"',
+                             'required: true',
+                             "default: '0'",
+                             'type: choice',
+                             "options: ['0', '1', '2', '3']"],
+                      'perms': [('', ('contents: read',)), ('publish', ('contents: write',))],
+                      'uses': [('build', 'actions/checkout@v4'),
+                               ('build', 'actions/setup-python@v5'),
+                               ('build', 'actions/upload-artifact@v4'),
+                               ('publish', 'actions/checkout@v4'),
+                               ('publish', 'actions/setup-python@v5'),
+                               ('publish', 'actions/download-artifact@v4')],
+                      'danger': [('guard', '- name: ota-test must be a prerelease'),
+                                 ('guard', '- name: releases/latest must not be ota-test'),
+                                 ('guard', 'GH_TOKEN: ${{ github.token }}'),
+                                 ('guard', 'GH_TOKEN: ${{ github.token }}'),
+                                 ('guard', 'echo "::error::ota-test is not a prerelease (isPrerelease=$pre) - refusing to publish"'),
+                                 ('guard', 'echo "::error::releases/latest resolves to ota-test - refusing to publish"'),
+                                 ('guard', 'echo "releases/latest is $latest"'),
+                                 ('guard', 'if [ "$latest" = "ota-test" ]; then'),
+                                 ('guard', 'latest=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)'),
+                                 ('guard', 'pre=$(gh release view ota-test --repo "${{ github.repository }}" --json isPrerelease --jq .isPrerelease)'),
+                                 ('publish', '- name: Upload to the ota-test prerelease'),
+                                 ('publish', '--release-base "https://github.com/${{ github.repository }}/releases/download/ota-test" \\'),
+                                 ('publish', 'GH_TOKEN: ${{ github.token }}'),
+                                 ('publish', 'echo "::error::ota-test stopped being a prerelease - refusing to upload"'),
+                                 ('publish', 'gh release upload ota-test --repo "${{ github.repository }}" --clobber \\'),
+                                 ('publish', 'pre=$(gh release view ota-test --repo "${{ github.repository }}" --json isPrerelease --jq .isPrerelease)')],
+                      'gates': [('build', 'fail-fast: true'), ('build', "if: matrix.env == 'esp8266_test'"), ('build', 'needs: guard'), ('publish', 'needs: build')],
+                      'writer_steps': {'guard': [('- name: ota-test must be a prerelease', 'e7e4cc41ea53a84b'),
+                                                 ('- name: releases/latest must not be ota-test', '8ee74e42ba2cc35b')],
+                                       'publish': [('- uses: actions/checkout@v4', 'd3dde8acf434f8ac'),
+                                                   ('- uses: actions/setup-python@v5', '621a979b79497407'),
+                                                   ('- name: Download the test images', 'a1050c60bf30b027'),
+                                                   ('- name: Generate the test-channel manifest', 'a0d01d46db09219a'),
+                                                   ('- name: Upload to the ota-test prerelease', '2fd591d93b6034a6')]}}}
+
+
 def main():
     scratch = tempfile.TemporaryDirectory(prefix="rel-esp8266-")
     tmp = scratch.name
@@ -294,44 +549,54 @@ def main():
                 check("control: the test-channel guard pin FAILS with %s" % label, mutated != tch and not tch_guards_ok(mutated))
 
             # (reviews B8 F5, B9 F2) the structure around the guards: the build waits for the guard, no step may fail open, and NOTHING in either workflow can
-            # publish or promote a release, whatever it uses: every `uses:` is on an allow-list (the release action only in release-fw.yml, pinned by sha), every
-            # `gh release` / `gh api` call is one of the known reads or the one ota-test upload, and no flag / key / verb that promotes appears in a run: or with: line.
+            # publish or promote a release, whatever it uses: the facts of EVERY workflow file (triggers, permissions, `uses:`, release / token / network / gate lines, the steps of the
+            # jobs that hold contents: write) are compared with the allowlist WF_EXPECTED (review B11 F6: no denylist of spellings).
             def tch_structure_ok(text):
                 return (re.search(r"^  build:\n    needs: guard\n", text, re.M) is not None and re.search(r"^  publish:\n    needs: build\n", text, re.M) is not None
                         and "continue-on-error" not in text)
 
-            SAFE_USES = ("actions/checkout@", "actions/setup-python@", "actions/upload-artifact@", "actions/download-artifact@")
-            PROMOTE = re.compile(r"--draft(?:=|\s+)false|--latest\b|--prerelease(?:=|\s+)false|make_latest|\bdraft:\s*false|\bprerelease:\s*(?:false|\$)|\blatest:\s*true|"
-                                 r"-X\s*(?:PATCH|POST|PUT|DELETE)|--method\s+(?:PATCH|POST|PUT|DELETE)|\bcurl\b|\bwget\b|github-script|api\.github\.com|urllib|requests\.(?:post|put|patch|delete)")
-            GH_LATEST_READ = re.compile(r'gh api "repos/\$\{\{ github\.repository \}\}/releases/latest" --jq \.tag_name\)')
-
-            def publish_problems(text, release_action_ok, gh_cli_ok):
-                """Every way this workflow text could create, edit, promote or publish a release other than the one DRAFT step (release_action_ok) and the
-                ota-test prerelease reads / upload (gh_cli_ok). Comment lines are not scanned."""
-                live = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
-                flat = re.sub(r"\\\n\s*", " ", live)  # shell continuations
-                probs = []
-                for m in re.finditer(r"^\s*(?:-\s+)?uses:\s*(\S+)", live, re.M):
-                    u = m.group(1)
-                    if not (u.startswith(SAFE_USES) or (release_action_ok and re.fullmatch(r"softprops/action-gh-release@[0-9a-f]{40}", u))):
-                        probs.append("uses: " + u)
-                for m in re.finditer(r"\bgh\s+release\s+(\S+)\s+(\S+)", flat):
-                    if not (gh_cli_ok and m.group(1) in ("view", "upload") and m.group(2) == "ota-test"):
-                        probs.append("gh release " + m.group(1) + " " + m.group(2))
-                for m in re.finditer(r"\bgh\s+release\b(?!\s+\S+\s+\S)", flat):
-                    probs.append("gh release (incomplete)")
-                for m in re.finditer(r"\bgh\s+api\b[^\n]*", flat):
-                    if not (gh_cli_ok and GH_LATEST_READ.search(m.group(0))):
-                        probs.append("gh api: " + m.group(0)[:60])
-                probs += ["promote/publish: " + m.group(0) for m in PROMOTE.finditer(flat)]
-                probs += ["permission: contents: write x%d" % len(re.findall(r"contents:\s*write", live))] if len(re.findall(r"contents:\s*write", live)) != 1 else []
-                return probs
             check("test-channel.yml: the build job needs the guard, the publish job needs the build, and no step has continue-on-error", tch_structure_ok(tch))
             check("release-fw.yml: no step or job has continue-on-error (a failing guard / test must stop the release job)", "continue-on-error" not in rel)
-            check("release-fw.yml can publish or promote NOTHING but the one pinned DRAFT step (every uses: is allow-listed, no gh release / gh api, no promote flag or key, one contents: write)",
-                  publish_problems(rel, True, False) == [], publish_problems(rel, True, False)[:4])
-            check("test-channel.yml can touch releases only by the two ota-test prerelease reads, the releases/latest read and ONE `gh release upload ota-test` (no release action, no promote flag, one contents: write)",
-                  publish_problems(tch, False, True) == [], publish_problems(tch, False, True)[:4])
+            wf_dir = os.path.join(ROOT, ".github", "workflows")
+            wfs = {n: read(".github", "workflows", n) for n in sorted(os.listdir(wf_dir)) if n.endswith(".yml")}
+            UPLOADER = "softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65"  # the commit behind the v2 tag at review time; a moved tag must not swap the uploader
+            probs_now = wf_problems(wfs, WF_EXPECTED)
+            check("the publish route is EXACTLY the allowlist (review B11 F6): for EVERY workflow its triggers, permissions, `uses:`, release / token / network / gate lines and the steps of the "
+                  "jobs that hold contents: write are the known ones in WF_EXPECTED (a literal), nothing else, whatever the spelling", probs_now == [], probs_now[:4])
+            check("allowlist: every workflow file is on it and every entry has its file (no stale entry, no unlisted workflow)", sorted(wfs) == sorted(WF_EXPECTED), (sorted(wfs), sorted(WF_EXPECTED)))
+            check("allowlist: contents: write (or any permission above read) exists ONLY in the `release` job of release-fw.yml, the `publish` job of test-channel.yml and the legacy `release` job of build.yml",
+                  {(n, j, p) for n, f in WF_EXPECTED.items() for j, p in f["perms"] if p != ("contents: read",)}
+                  == {("release-fw.yml", "release", ("contents: write",)), ("test-channel.yml", "publish", ("contents: write",)), ("build.yml", "release", ("contents: write",))}
+                  and all(WF_EXPECTED[n]["perms"][0] == ("", ("contents: read",)) for n in ("release-fw.yml", "test-channel.yml", "key-shape-check.yml", "fault-images.yml", "esp-next.yml")),
+                  [(n, f["perms"]) for n, f in WF_EXPECTED.items()])
+            check("allowlist: the one release action of the release route is %s (the full 40-hex sha, once, in release-fw.yml's `release` job); test-channel.yml has no release action; "
+                  "the legacy build.yml is the only other user (`@v2`)" % UPLOADER,
+                  [(n, j, u) for n, f in WF_EXPECTED.items() for j, u in f["uses"] if "softprops" in u or "release" in u.lower()]
+                  == [("build.yml", "release", "softprops/action-gh-release@v2"), ("release-fw.yml", "release", UPLOADER)] and rel.count(UPLOADER) == 1 and tch.count("softprops") == 0,
+                  [(n, j, u) for n, f in WF_EXPECTED.items() for j, u in f["uses"] if "softprops" in u])
+            check("allowlist: every other action of every workflow is actions/checkout, setup-python, upload-artifact or download-artifact (esp-next.yml: the two sha-pinned ones)",
+                  all(u.startswith(("actions/checkout@", "actions/setup-python@", "actions/upload-artifact@", "actions/download-artifact@")) for f in WF_EXPECTED.values() for j, u in f["uses"] if "softprops" not in u),
+                  [u for f in WF_EXPECTED.values() for j, u in f["uses"] if "softprops" not in u and not u.startswith("actions/")])
+            check("allowlist: the `release` job of release-fw.yml has exactly these steps in this order, `needs` the four gate jobs, and the DRAFT step is the last",
+                  [x[0] for x in WF_EXPECTED["release-fw.yml"]["writer_steps"]["release"]]
+                  == ["- uses: actions/checkout@v4", "- uses: actions/setup-python@v5", "- name: The tag is the firmware's version", "- name: Download all firmware artifacts",
+                      "- name: Assemble release binaries and the manifest input layout", "- name: Generate ota/manifest.json (prod channel, committed exclusions", "- name: Add the ESP32-S3 entry to the prod manifest",
+                      "- name: Create the DRAFT GitHub release"]
+                  and ("release", "needs: [build, channel-guard-control, test-native, flasher-assets]") in WF_EXPECTED["release-fw.yml"]["gates"],
+                  [x[0] for x in WF_EXPECTED["release-fw.yml"]["writer_steps"]["release"]])
+            check("allowlist: no workflow has `continue-on-error`, `|| true`, `set +e`, `always()`, `exit 0`, or an `if: false` / `if: always()` on any step (the only `if:` lines are the matrix.env conditions and the legacy build.yml release guards)",
+                  all(not re.search(r"continue-on-error:(?!\s*false\b)|\|\|\s*(?:true|:)|set\s+\+e|always\(\)|exit\s+0|if:\s*(?:false|\$\{\{\s*(?:false|always))", g[1]) for f in WF_EXPECTED.values() for g in f["gates"])
+                  and all(re.fullmatch(r"if: matrix\.env (?:==|!=) '[a-z0-9_]+'", g[1]) for n in ("release-fw.yml", "test-channel.yml") for g in WF_EXPECTED[n]["gates"] if g[1].startswith("if:")),
+                  [g for f in WF_EXPECTED.values() for g in f["gates"] if g[1].startswith("if:")])
+            check("allowlist: the lines that name gh / the releases API / a token are exactly test-channel.yml's three GH_TOKEN env lines, its two prerelease reads, the releases/latest read and the ONE `gh release upload ota-test`; "
+                  "release-fw.yml has the DRAFT step and its two --release-base lines, and no `gh`, `curl`, node or API token at all",
+                  sorted(x[1] for x in WF_EXPECTED["test-channel.yml"]["danger"] if re.search(r"(?<![\w./-])gh(?![\w.-])|GH_TOKEN", x[1]))
+                  == sorted(['GH_TOKEN: ${{ github.token }}'] * 3 + ['pre=$(gh release view ota-test --repo "${{ github.repository }}" --json isPrerelease --jq .isPrerelease)'] * 2
+                            + ['latest=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)', 'gh release upload ota-test --repo "${{ github.repository }}" --clobber \\'])
+                  and not any(re.search(r"(?<![\w./-])(?:gh|curl|wget|node)(?![\w.-])|GH_TOKEN|GITHUB_TOKEN|secrets\.|github\.token", x[1]) for x in WF_EXPECTED["release-fw.yml"]["danger"]),
+                  [x[1][:60] for x in WF_EXPECTED["test-channel.yml"]["danger"]])
+            check("allowlist control: the allowlist is not vacuous (every workflow but the empty ones has a non-empty `uses` list, release-fw.yml and test-channel.yml have writer steps)",
+                  all(WF_EXPECTED[n]["uses"] for n in WF_EXPECTED) and WF_EXPECTED["release-fw.yml"]["writer_steps"] and WF_EXPECTED["test-channel.yml"]["writer_steps"])
             for label, mutated in (("`needs: guard` removed from the build job", tch.replace("  build:\n    needs: guard\n", "  build:\n", 1)),
                                    ("`needs: build` removed from the publish job", tch.replace("  publish:\n    needs: build\n", "  publish:\n", 1)),
                                    ("continue-on-error on the latest guard", tch.replace("      - name: releases/latest must not be ota-test\n", "      - name: releases/latest must not be ota-test\n        continue-on-error: true\n", 1))):
@@ -362,9 +627,75 @@ def main():
                 ("test-channel.yml: a second job `gh release edit ota-test --draft=false --latest`", tch + "\n  republish:\n    needs: publish\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh release edit ota-test --draft=false --latest\n", tch, False, True),
             )
             for label, mutated, orig, rel_ok, cli_ok in promote_cases:
-                check("control: the publish-route pin FAILS with %s" % label, mutated != orig and publish_problems(mutated, rel_ok, cli_ok) != [])
-            check("control: comments that mention the forbidden words are not scanned (the pin is on the workflow, not on its prose)",
-                  publish_problems(rel.replace(before_draft, "      # never gh release edit --draft=false --latest here\n" + before_draft, 1), True, False) == [])
+                fname_ = "release-fw.yml" if orig is rel else "test-channel.yml"
+                check("control: the publish-route allowlist FAILS with %s" % label, mutated != orig and wf_problems(dict(wfs, **{fname_: mutated}), WF_EXPECTED) != [])
+            check("control: comments that mention the forbidden words are not part of the allowlist's facts (the pin is on the workflow, not on its prose)",
+                  wf_problems(dict(wfs, **{"release-fw.yml": rel.replace(before_draft, "      # never gh release edit --draft=false --latest here\n" + before_draft, 1)}), WF_EXPECTED) == [])
+
+            # review B11 F6: the 32 edits of the reviewer's harness (pub_attack.py), each one a workflow edit that really publishes, swaps the uploader, widens a permission or switches a gate off.
+            # Every one must be a difference from the allowlist (the first nine were invisible to the denylist). P01 / P07 / P08 / P13 / P34 / P43 / P44 are the reviewer's own controls.
+            SHA2 = "0123456789abcdef0123456789abcdef01234567"
+            SHA = UPLOADER.split("@")[1]
+            RF, TC = "release-fw.yml", "test-channel.yml"
+
+            def appended(text, step):
+                return text.rstrip("\n") + "\n\n" + step
+            ghenv = "        env:\n          GH_TOKEN: ${{ github.token }}\n"
+            new_wf = ("name: promote\non:\n  workflow_run:\n    workflows: [release-fw]\n    types: [completed]\npermissions: write-all\njobs:\n  p:\n    runs-on: ubuntu-latest\n    steps:\n"
+                      "      - name: Publish the draft\n" + ghenv + "        run: |\n          id=$(gh api \"repos/${{ github.repository }}/releases\" --jq '.[0].id')\n"
+                      "          gh api -X PATCH \"repos/${{ github.repository }}/releases/$id\" -F draft=false\n")
+            b11_edits = (
+                ("P01 a second softprops step, `uses: ` one space, draft: false", {RF: appended(rel, "      - name: Publish\n        uses: softprops/action-gh-release@%s\n        with:\n          draft: false\n" % SHA)}),
+                ("P02 a second NAMED softprops step, `uses:  ` TWO spaces, `draft: \"false\"`", {RF: appended(rel, "      - name: Publish\n        uses:  softprops/action-gh-release@%s\n        with:\n          draft: \"false\"\n          files: ota/manifest.json\n" % SHA)}),
+                ("P03 a second UNNAMED softprops step, two spaces, NO draft key", {RF: appended(rel, "      - uses:  softprops/action-gh-release@%s\n        with:\n          files: ota/manifest.json\n" % SHA)}),
+                ("P04 flow-style `- {uses:  softprops/...@sha, with: {draft: \"false\"}}`", {RF: appended(rel, "      - {name: Publish, uses:  softprops/action-gh-release@%s, with: {draft: \"false\"}}\n" % SHA)}),
+                ("P05 quoted keys `\"uses\": softprops/action-gh-release@v2` + `\"draft\": false`", {RF: appended(rel, "      - \"name\": Publish\n        \"uses\": softprops/action-gh-release@v2\n        \"with\":\n          \"draft\": false\n")}),
+                ("P06 the DRAFT step's action swapped to another 40-hex sha", {RF: rel.replace(SHA, SHA2, 1)}),
+                ("P07 the DRAFT step's action moved to the tag form @v2", {RF: rel.replace("softprops/action-gh-release@" + SHA + "  # v2", "softprops/action-gh-release@v2", 1)}),
+                ("P08 `gh release edit \"$GITHUB_REF_NAME\" --draft=0` run step", {RF: appended(rel, "      - name: Publish\n        run: gh release edit \"$GITHUB_REF_NAME\" --draft=0\n" + ghenv)}),
+                ("P09 `GH=gh; $GH release edit ... --draft=0`", {RF: appended(rel, "      - name: Publish\n        run: |\n          GH=gh\n          $GH release edit \"$GITHUB_REF_NAME\" --draft=0\n" + ghenv)}),
+                ("P10 `gh \"release\" edit ... --draft=0` (quoted subcommand)", {RF: appended(rel, "      - name: Publish\n        run: gh \"release\" edit \"$GITHUB_REF_NAME\" --draft=0\n" + ghenv)}),
+                ("P11 python http.client PATCH to $GITHUB_API_URL (no urllib / requests / api.github.com text)",
+                 {RF: appended(rel, "      - name: Publish\n" + ghenv + "        run: |\n          python3 - <<'EOF'\n          import http.client, json, os\n"
+                                    "          h = http.client.HTTPSConnection(os.environ['GITHUB_API_URL'].split('//')[1])\n"
+                                    "          h.request('PATCH', '/repos/%s/releases/1' % os.environ['GITHUB_REPOSITORY'], json.dumps({'draft': False}), {'Authorization': 'Bearer ' + os.environ['GH_TOKEN']})\n          EOF\n")}),
+                ("P12 node fetch() PATCH to GITHUB_API_URL",
+                 {RF: appended(rel, "      - name: Publish\n" + ghenv + "        run: node -e \"fetch(process.env.GITHUB_API_URL+'/repos/'+process.env.GITHUB_REPOSITORY+'/releases/1',{method:'PATCH',headers:{Authorization:'Bearer '+process.env.GH_TOKEN},body:'{\\\"draft\\\":false}'})\"\n")}),
+                ("P13 `curl -X PATCH`", {RF: appended(rel, "      - name: Publish\n        run: curl -X PATCH https://example.invalid/x\n")}),
+                ("P14 `$GH api -X PATCH repos/R/releases/1 -F draft=false`", {RF: appended(rel, "      - name: Publish\n        run: |\n          GH=gh\n          $GH api -X PATCH \"repos/$GITHUB_REPOSITORY/releases/1\" -F draft=false\n" + ghenv)}),
+                ("P15 top-level `permissions: write-all`", {RF: rel.replace("permissions:\n  contents: read\n\njobs:", "permissions: write-all\n\njobs:", 1)}),
+                ("P16 the build job gets `permissions: write-all`", {RF: rel.replace("  build:\n    runs-on: ubuntu-latest\n", "  build:\n    runs-on: ubuntu-latest\n    permissions: write-all\n", 1)}),
+                ("P17 a PAT in the DRAFT step's env (`GITHUB_TOKEN: ${{ secrets.PUBLISH_PAT }}`)", {RF: rel.replace("        with:\n          draft: true\n", "        env:\n          GITHUB_TOKEN: ${{ secrets.PUBLISH_PAT }}\n        with:\n          draft: true\n", 1)}),
+                ("P18 the release job's `needs` loses test-native and flasher-assets", {RF: rel.replace("needs: [build, channel-guard-control, test-native, flasher-assets]", "needs: [build]", 1)}),
+                ("P19 `|| true` after the gates test", {RF: rel.replace("          python3 tools/test_release_esp8266_gates.py\n", "          python3 tools/test_release_esp8266_gates.py || true\n", 1)}),
+                ("P20 `if: false` on 'Release tooling tests'", {RF: rel.replace("      - name: Release tooling tests\n", "      - name: Release tooling tests\n        if: false\n", 1)}),
+                ("P21 `if: false` on 'No token compiled in'", {RF: rel.replace("      - name: No token compiled in\n", "      - name: No token compiled in\n        if: false\n", 1)}),
+                ("P22 `if: false` on 'The tag is the firmware's version'", {RF: rel.replace("      - name: The tag is the firmware's version\n", "      - name: The tag is the firmware's version\n        if: false\n", 1)}),
+                ("P30 test-channel guard step 1 gets `if: false`", {TC: tch.replace("      - name: ota-test must be a prerelease\n", "      - name: ota-test must be a prerelease\n        if: false\n", 1)}),
+                ("P31 test-channel: BOTH guard steps `if: false`", {TC: tch.replace("      - name: ota-test must be a prerelease\n", "      - name: ota-test must be a prerelease\n        if: false\n", 1)
+                                                                .replace("      - name: releases/latest must not be ota-test\n", "      - name: releases/latest must not be ota-test\n        if: false\n", 1)}),
+                ("P32 test-channel: `set +e` before the upload guard", {TC: tch.replace("          pre=$(gh release view ota-test --repo \"${{ github.repository }}\" --json isPrerelease --jq .isPrerelease)\n          if [ \"$pre\" != \"true\" ]; then\n            echo \"::error::ota-test stopped being a prerelease",
+                                                                                     "          set +e\n          pre=$(gh release view ota-test --repo \"${{ github.repository }}\" --json isPrerelease --jq .isPrerelease)\n          if [ \"$pre\" != \"true\" ]; then\n            echo \"::error::ota-test stopped being a prerelease", 1)}),
+                ("P33 test-channel: the upload step gets `if: ${{ always() }}`", {TC: tch.replace("      - name: Upload to the ota-test prerelease\n", "      - name: Upload to the ota-test prerelease\n        if: ${{ always() }}\n", 1)}),
+                ("P34 test-channel: `gh release edit ota-test --latest=true` step", {TC: appended(tch, "      - name: Promote\n        run: gh release edit ota-test --repo \"${{ github.repository }}\" --latest=true\n")}),
+                ("P40 NEW workflow promote.yml: workflow_run of release-fw, write-all, `gh api -X PATCH ... draft=false`", {"promote.yml": new_wf}),
+                ("P41 NEW workflow triggered by a SCALAR `tags: fw-v*`, write-all, `gh api -X POST releases`",
+                 {"promote.yml": new_wf.replace("on:\n  workflow_run:\n    workflows: [release-fw]\n    types: [completed]\n", "on:\n  push:\n    tags: fw-v*\n")
+                  .replace("-X PATCH \"repos/${{ github.repository }}/releases/$id\" -F draft=false", "-X POST \"repos/${{ github.repository }}/releases\" -f tag_name=\"$GITHUB_REF_NAME\" -F draft=false")}),
+                ("P42 key-shape-check.yml gains a job with `permissions: write-all` and a `$GH api` PATCH step",
+                 {"key-shape-check.yml": appended(wfs["key-shape-check.yml"], "  promote:\n    runs-on: ubuntu-latest\n    permissions: write-all\n    steps:\n      - run: |\n          GH=gh\n          $GH api -X PATCH repos/${{ github.repository }}/releases/1 -F draft=false\n")}),
+                ("P43 NEW workflow holding `contents: write`", {"promote.yml": "name: decoy\non:\n  workflow_dispatch:\njobs:\n  j:\n    permissions:\n      contents: write\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"}),
+                ("P44 release-fw.yml tags widened to also match v* tags", {RF: rel.replace("tags: ['fw-v*']", "tags: ['fw-v*', 'v*']", 1)}))
+            for label, edit in b11_edits:
+                changed = all(wfs.get(n) != t for n, t in edit.items())
+                check("control (B11 %s): the allowlist FAILS" % label, changed and wf_problems(dict(wfs, **edit), WF_EXPECTED) != [], wf_problems(dict(wfs, **edit), WF_EXPECTED)[:2])
+            check("control: the allowlist's own text is spelling-proof: five more spellings of the same extra step (tabs, a quoted `run`, CRLF, a `uses` with a single-quoted value, a step in a flow list) all differ",
+                  all(wf_problems(dict(wfs, **{RF: t}), WF_EXPECTED) for t in (
+                      rel + "\n      - name: x\n        run: gh\trelease edit v1 --draft=0\n",
+                      rel + "\n      - name: x\n        \"run\": 'gh release edit v1 --draft=0'\n",
+                      (rel + "\n      - name: x\n        run: gh release edit v1 --draft=0\n").replace("\n", "\r\n"),
+                      rel + "\n      - name: x\n        uses: 'softprops/action-gh-release@%s'\n" % SHA,
+                      rel + "\n      - {name: x, run: \"gh release edit v1 --draft=0\"}\n")))
 
             print("(B9 F6) release-fw.yml is the only route a fw-v* tag takes to a release (the legacy v* route of build.yml is never to be tagged, RUNBOOK):")
             wf_dir = os.path.join(ROOT, ".github", "workflows")
