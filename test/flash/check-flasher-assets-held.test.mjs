@@ -73,6 +73,25 @@ test("control: with a different image under the release name (the end state of l
   assert.equal(r.status, 0, r.stderr);
 }));
 
+// the end state of lifting the hold keeps no per-build version: a released build that still says 0.3.3 would make the dialog ask about the wrong number
+test("lifted hold, but the released ESP8266 build still carries the held per-build version -> the gate fails (C14 M10 / M11 after the unhold)", withSandbox(({ dir, run, j, w }) => {
+  const released = path.join(dir, "docs/flash/fw/firmware-esp8266.bin");
+  cpSync(path.join(dir, "docs/flash/fw/hold/firmware-esp8266.bin"), released);
+  appendFileSync(released, Buffer.from([0xff]));
+  for (const f of ["docs/flash/manifest.json", "docs/flash/manifest-fry.json"]) {
+    const m = j(f);
+    const b = m.builds.find((x) => x.chipFamily === "ESP8266");
+    b.parts[0].path = "fw/firmware-esp8266.bin";
+    b.parts[0].sha256 = sha(released);
+    b.version = "0.3.3";
+    w(f, m);
+  }
+  const r = run();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.34'/);
+  assert.match(r.stderr, /manifest-fry\.json ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.34'/);
+}));
+
 test("lifting the hold in only ONE of the two main manifests fails the gate (C14 M2: the buttons would flash different ESP8266 builds)", withSandbox(({ dir, run, j, w }) => {
   const released = path.join(dir, "docs/flash/fw/firmware-esp8266.bin");
   appendFileSync(released, Buffer.from([0xff]));
