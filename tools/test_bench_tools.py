@@ -35,7 +35,7 @@ failed = 0
 TOOLS = {
     "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 70,
                           ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
-    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 316,
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 378,
                          ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
     "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 23,
                           ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
@@ -152,12 +152,21 @@ def main():
         secs = (int(poc.group(1)) + int(settle.group(1))) // 1000 if settle and poc else None
         check("the settle window of the firmware is 660 s (kMarkValidSettleMs = POC_INTERVAL_MS + 60 s): the docs and the gate quote that number", secs == 660
               and "660 s" in bench_doc and "660 s" in gate, secs)
-        check("BENCH-OTA.md: ONE capture kept open about 800 s past the new image's boot, --seconds 1500",
-              "open ONE capture BEFORE the OTA" in bench_doc and "about 800 s" in bench_doc and "--seconds 1500" in bench_doc)
+        check("BENCH-OTA.md: ONE capture kept open about 900 s past the new image's boot (settle window + the post-confirmation health lines), --seconds 1500",
+              "open ONE capture BEFORE the OTA" in bench_doc and "about 900 s" in bench_doc and "about 800 s" not in bench_doc and "--seconds 1500" in bench_doc)
         check("BENCH-OTA.md: nothing touches the port until the confirmation; on an ESP32 any reset before it is a rollback that the install-attempt counter does not prevent",
               "do NOT run esptool or `provision.py`" in bench_doc and "nothing may touch the port" in bench_doc and "ANY reset before the confirmation is a rollback" in bench_doc
               and "does NOT protect against this" in bench_doc and "START OVER" in bench_doc and "kMarkValidSettleMs" in bench_doc)
-        check("RELEASE-RUNBOOK step 3 keeps ONE capture open until the image confirmed", "Keep this ONE capture open until the new image has confirmed" in runbook)
+        check("RELEASE-RUNBOOK step 3 keeps ONE capture open until the image confirmed AND the post-confirmation health lines followed (about 900 s), and says the release gate re-captures",
+              "Keep this ONE capture open until the new image has confirmed AND 8 `[health]` lines followed the confirmation (about 900 s" in runbook and "about 800 s" not in runbook
+              and "the release gate re-captures with the CI draft's bytes" in runbook)
+        check("BENCH-OTA.md (review B11 F1-F4): the post-confirmation window (>= 5 health lines, >= 120 s, same boot, why those numbers), the real captures FAIL it by design, the extended fixture is SYNTHETIC, "
+              "the release gate re-captures; the independent boot signals, the fault list and the every-`rst:`-line ESP32 row are described",
+              all(s in re.sub(r"\s+", " ", bench_doc) for s in (
+                  "the confirmation is not the end of the proof", "at least **5** `[health]` lines", "at least **120 s**", "`[health]` is printed every 30 s", "FAIL this row BY DESIGN",
+                  "the release gate (RUNBOOK step 3) re-captures with the CI draft's bytes", "is SYNTHETIC", "`one boot after the apply, counted from independent signals`",
+                  "AT MOST ONCE", "`Brownout detector`", "`CORRUPT HEAP`", "`Guru Meditation`", "reads EVERY `rst:0x.. (REASON)` line of the capture",
+                  "`the boot goes on after the confirmation`", "THE CONFIRMATION LINE in the same capture")))
         # D: the analyze flags and the bench topology are documented, and scoped the way the runbook needs
         step3 = re.findall(r"`((?:python3 tools/bench/)?headless_gate\.py analyze [^`]*--mode ota[^`]*)`", runbook)  # the commands, not the prose around them
         check("RELEASE-RUNBOOK: the step 3 analyze line (lab baseline) has --lab-baseline, the step 4 canary line (prod-like esp8266_test baseline) does not",

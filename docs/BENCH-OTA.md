@@ -121,8 +121,10 @@ What happens: opening the port usually resets a CH340 / CP2102 / native-USB boar
 sends the single `set_ota_url` line, and waits for `[serial] {"status":"ok","cmd":"set_ota_url"}` (exit 3 if that never comes: not a lab
 image, the baseline write landed in the INACTIVE app slot of an ESP32 that has OTA'd before (step 2, `ota_slot.py`), or the board did not reset on open). On the ESP8266 the first manifest check runs >= 20 s after boot (`ota_first_check.h`, ESP8266 only), so the very first
 check already uses the LAN URL; on the server terminal you see `GET /manifest.json` then `GET /firmware-<env>.bin`. The capture stops by
-itself only after the image it applied has CONFIRMED and 8 `[health]` lines followed (a confirmation of another version, or the baseline's, does
-not count, and neither does the health count alone; otherwise it runs to `--seconds`, default 1500).
+itself only after the image it applied has CONFIRMED and 8 `[health]` lines followed THE CONFIRMATION LINE in the same capture (a confirmation of another
+version, or the baseline's, does not count, health lines printed BEFORE the confirmation do not count, and neither does the health count alone; otherwise it
+runs to `--seconds`, default 1500; review B11 F1). If the capture ends with fewer than 5 health lines after the confirmation it says so
+(`WARNING: ... health line(s) after the confirmation`) and `analyze` will FAIL the row described in step 5.
 If the board did not reset on open and no check happened, close the capture, send `{"cmd":"ota_now"}` with
 `py -3 tools/provision.py --port <port> cmd --json "{\"cmd\":\"ota_now\"}"` (always pass `--port`: without it the tool auto-resolves
 by VID:PID), then start the capture again WITHOUT `--set-ota-url` (the override is already stored in the board's NVS). This fallback is for BEFORE the
@@ -135,8 +137,19 @@ at once (seen on the WROOM bench: one esptool `read_flash` during PENDING_VERIFY
 `ota: install attempt N of <to> (decision at attempt 3)` counter does NOT protect against this. On a CH340 / CP2102 board every serial port open or
 close (POWERON_RESET) and every esptool call (RTS hard reset on exit, `read_flash` included) IS a reset. A capture that ended at 540 s, followed by an
 esptool `read_flash` of otadata, found the board still PENDING_VERIFY and then rolled back. So:
-* open ONE capture BEFORE the OTA and keep it open at least `kMarkValidSettleMs` + margin (about 800 s) past the new image's boot: `--seconds 1500`
-  (also the default) covers the first check, the download and the settle window;
+* open ONE capture BEFORE the OTA and keep it open at least `kMarkValidSettleMs` + the post-confirmation window (about 900 s: 660 s settle + the 8 health lines
+  `--stop-after-health 8` waits for, 30 s apart) past the new image's boot: `--seconds 1500` (also the default) covers the first check, the download, the settle
+  window and that tail;
+* **the confirmation is not the end of the proof (review B11 F1).** A capture that stops at `ota: <to> confirmed` (the real ESP8266 and ESP32 captures of the
+  0.4.34 -> 0.4.35 bench did exactly that, the confirmation was their last line) has not shown what the confirmed image does next, and `analyze --mode ota`
+  FAILs it. In the SAME boot, after the FIRST `ota: <to> confirmed` / `marked valid` line, it needs at least **5** `[health]` lines (uptime strictly rising)
+  spanning at least **120 s**, and no banner, ROM reset line, `[boot] reset_reason=`, `[serial] ready`, fault or reset after that line. Why these numbers:
+  `[health]` is printed every 30 s (`src/main.cpp`), so 5 lines are 4 intervals, 120 s, the least the two numbers allow together; 120 s is twice the 60 s
+  after which the fault image `FRY_TEST_FAULT=3` crashes (`.github/workflows/test-channel.yml`), so a crash-after-confirm image cannot hide in it, and it
+  is far longer than the watchdog periods (seconds) of both chips. Five lines also tolerate nothing missing: the rule is on lines, not on a clock alone. More is better: `--stop-after-health 8`
+  (210 s) is what the capture waits for by default, 5 / 120 s is the floor the gate enforces. The existing lab captures `esp8266-lan.log`,
+  `wroom-clean-c.log` and `wroom-clean-d.log` end at the confirmation and now FAIL this row BY DESIGN; the release gate (RUNBOOK step 3) re-captures with
+  the CI draft's bytes using this tool, which keeps the capture open for the window;
 * during probation nothing may touch the port: do NOT run esptool or `provision.py` (no `read_flash`, no `ota_now`), and do not close or re-open the
   port, until `ota: <to> confirmed` or `ota: image <to> marked valid` is in the capture (`capture` prints `confirmed=True` when it stops);
 * if the capture ends early (timeout, cable, closed terminal) the board is still pending: `capture` says so (`WARNING: ... pending-verification window`),
@@ -174,6 +187,7 @@ ota: applied <to> sha=ok
 FRY boot v<to> chip=ESP32 mac=... minerkey=FEM-...<last4>
 ota: install attempt 1 of <to> ...  /  ota: probation for <to> ...
 ota: <to> confirmed      (or: ota: image <to> marked valid after <s>s ...)
+[health] up=... (>= 5 of them after the confirmation, 30 s apart, the same boot: no banner, reset or fault)
 ```
 ESP8266: same sequence, no rollback; a failure means `write_flash 0x0` of the `<from>` lab image (step 2). Before the check the `[health] blk=`
 lines must be >= 29808 (HEAP_GATE_OTA_MANIFEST_BLOCK; the plain-http lab path does not apply the gate, the number is still the
@@ -198,6 +212,28 @@ for the C3 (no display lines allowed). The gate also requires exactly one `ota: 
 and any rollback / strike / abort line after the update fails (case-insensitive; the pattern list is derived from every `ota:` string of
 `ota_client.cpp` / `ota_boot_flow.cpp` and pinned by `headless_gate.py selftest`, which greps the sources). Several captures can be given in
 time order (`analyze before.log after.log`). Exit 0 = PASS, 1 = a check failed (the line says which), 2 = unreadable file or missing version.
+
+**What the gate needs AFTER the confirmation (review B11 F1-F4).**
+* the row `the boot goes on after the confirmation`: >= 5 `[health]` lines with strictly rising uptime, spanning >= 120 s, in the same boot after the first
+  `ota: <to> confirmed` line (why 5 / 120 s: step 4). Real captures that end at the confirmation FAIL it; that is correct. The three lab captures of the
+  0.4.34 -> 0.4.35 bench (`esp8266-lan.log`, `wroom-clean-c.log`, `wroom-clean-d.log`) and the fixture `test/fixtures/esp8266_ota_bench_0.4.34_to_0.4.35.log` are
+  REAL and end at that line, so `esp8266-lan.log` and `wroom-clean-d.log` FAIL exactly this one row (`RESULT FAIL (28 / 42 checks, 1 failed)`; the other rows still
+  pass) and `wroom-clean-c.log` also FAILs the two install-attempt rows it always failed (a strike-cleared re-run, never a first-OTA proof). The extended copy of the fixture used by `headless_gate.py selftest`
+  (8 more `[health]` lines appended) is SYNTHETIC and only shows that the tool passes a capture that does have the window. The release gate re-captures with the bytes
+  of the CI draft, using the fixed `capture`, and judges that capture; the old PASS lines are not release evidence;
+* the row `nothing after the confirmation is a boot or a fault`: no FRY banner, ROM `rst:` / `ets Jan 8 2013` / `rst cause:` line, `[boot] reset_reason=`,
+  `[boot] ready`, `[serial] ready`, and no panic text, in the last boot after that line;
+* the row `one boot after the apply, counted from independent signals`: a boot is not only a banner (a banner can be eaten by noise). After
+  `ota: applied <to>` each of the six signals (FRY banner, ROM reset line, ROM `ets` line, `[boot] reset_reason=`, `[boot] ready`, `[serial] ready`) may appear AT
+  MOST ONCE; a second one of any of them is a second, hidden boot and FAILs, even if the banner count says one;
+* the row `no panic / Guru Meditation / exception / watchdog / brownout / stack / heap / assert line` (the fault list `FAULT` in `headless_gate.py`) covers the ESP32
+  (`Guru Meditation`, `panic`, `abort()`, `Backtrace:`, `task_wdt`, `Task watchdog got triggered`, `Interrupt wdt timeout`, `Brownout detector`, `CORRUPT HEAP`,
+  `stack overflow` / `Stack canary` / `Stack smashing`, `assert failed`, `heap_caps_*: Failed to allocate`, `LoadProhibited` / `StoreProhibited` / `InstrFetchProhibited` /
+  `IllegalInstruction` / `LoadStoreError` / `IntegerDivideByZero`, `Unhandled debug exception`) and the ESP8266 (`Exception (n):`, `Fatal exception`, `Soft WDT reset`,
+  `wdt reset`, `epc1=0x`, `>>>stack>>>`); a ROM `rst cause:` / `rst:0x..` line after the confirmation is a boot signal and FAILs the row above, whatever the cause;
+* the ESP32 row `every reset after the first boot is the planned software restart (SW_CPU_RESET) after `ota: applied`, one per boot, none after the last banner` reads
+  EVERY `rst:0x.. (REASON)` line of the capture (no 12-line window around the banner): each boot but the last ends with exactly one `SW_CPU_RESET` after its
+  `ota: applied`, and the last boot has none; any other reason (an unknown one included) FAILs.
 
 What PASS means for the headless WROOM (all from the firmware's own lines): OTA check/apply/confirm; identical chip, mac and
 masked key on every boot (the key is never printed); `wifi connected`, `api: registered ... token=present`, `poc: ... put=2xx lease=true`,

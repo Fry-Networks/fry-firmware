@@ -71,7 +71,7 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
       `python3 tools/bench/serve_manifest.py --bind <LAN-IP> --allow-client <board-IP> --version X.Y.Z --image esp8266=draft-assets/firmware-esp8266.bin`
       (it refuses a public bind address and an image that does not carry the version as a NUL-delimited string).
    2. Capture while the board takes it over the air:
-      `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url http://<LAN-IP>:8765/manifest.json --seconds 1500 --stop-after-health 8` (the default `--seconds 1500`). Keep this ONE capture open until the new image has confirmed (about 800 s past its boot, `kMarkValidSettleMs`):
+      `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url http://<LAN-IP>:8765/manifest.json --seconds 1500 --stop-after-health 8` (the default `--seconds 1500`). Keep this ONE capture open until the new image has confirmed AND 8 `[health]` lines followed the confirmation (about 900 s past its boot: `kMarkValidSettleMs` + 8 x 30 s; `analyze` FAILs a capture with fewer than 5 such lines spanning 120 s, and the older lab captures that end at the confirmation fail that row, so the release gate re-captures with the CI draft's bytes):
       every serial port open or esptool call resets the board; on the ESP8266 that restarts the settle timer and spends one of the 3 install attempts, and an ESP32 pending image is rolled back by any reset (`docs/BENCH-OTA.md` step 4).
    3. Require PASS from
       `python3 tools/bench/headless_gate.py analyze <log> --profile esp8266 --mode ota --from <from> --to X.Y.Z --lab-baseline`
