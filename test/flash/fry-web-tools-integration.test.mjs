@@ -67,8 +67,10 @@ function buildInfo() {
 test("BUILD-INFO.txt names the upstream repo, commit, version and licence", () => {
   const { text } = buildInfo();
   for (const needle of ["Fry-Networks/fry-web-tools", "f77c64f", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
-  // the four fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
-  assert.match(text, /^Commit: f77c64f \+ four fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}, honest-offer commit [0-9a-f]{7}, screen-step commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
+  // the five fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
+  assert.match(text, /^Commit: f77c64f \+ five fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}, honest-offer commit [0-9a-f]{7}, screen-step commit [0-9a-f]{7}, no-downgrade commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
+  // and says what the fifth one does (C12 F1, F2, F3, F6)
+  for (const needle of ["NEWER version than the one the manifest installs on its chip", '"allow_downgrade": true', "Downgrade to <version>", "no build for", "does not offer \"Keep current screen setting\""]) assert.ok(text.includes(needle), needle);
 });
 
 test("every vendored file is listed in BUILD-INFO.txt with a matching sha256, and nothing else is listed", () => {
@@ -83,7 +85,7 @@ test("the 10.5.2 shim resolves to the vendored install-button.js (the built fry-
   const target = path.resolve(path.join(flashDir, "vendor/esp-web-tools-10.5.2"), "../fry-web-tools/install-button.js");
   assert.equal(target, path.join(vendorDir, "install-button.js"));
   assert.ok(existsSync(target));
-  assert.equal(sha(target), "2a078a05266108e03633a99c7fc2fc58a694f33cc24ad68f9ef3335788dddae3");
+  assert.equal(sha(target), "3260b06674e5e30651149af7386fd6711d3024e08d9992c55e101fc59e45339e");
 });
 
 test("the vendored bundle imports no code from a URL", () => {
@@ -128,19 +130,39 @@ test("the vendored dialog knows a build's own version: the same-version check an
   assert.ok(/null!==\(\w+=\w+\(\w+,\w+\)\)&&void 0!==\w+\?\w+:\w+\.version/.test(code), "a build without a version no longer falls back to the manifest's");
 });
 
-test("the vendored dialog never prints one version for an unidentified chip, and offers no downgrade to a newer board (C10 F1, F2)", () => {
+test("the vendored dialog never prints one version for an unidentified chip, never offers a downgrade by accident, and says so when it does (C10 F1, F2; C12 F1, F2, F3, F6)", () => {
   const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
   const code = read(path.join(vendorDir, dialog[0]));
+  const flat = code.replace(/\s+/g, " ");
   // src/util/target-version.ts versionLabel: with no known chip the confirm text lists every build whose version differs from the manifest's
   assert.ok(code.includes("get _versionLabel()"), "no _versionLabel getter");
   assert.ok(/return \w+\.size\?`\$\{\w+\.version\} \(\$\{\[\.\.\.\w+\]\.map\(\(\(\[\w+,\w+\]\)=>`\$\{\w+\}: \$\{\w+\}`\)\)\.join\(", "\)\}\)`:\w+\.version/.test(code), "versionLabel no longer builds '<version> (<chip>: <version>, ...)'");
   assert.ok(/\$\{this\._manifest\.name\}&nbsp;\$\{this\._versionLabel\}\?/.test(code), "the confirm text does not print _versionLabel");
   assert.ok(!/\$\{this\._manifest\.name\}&nbsp;\$\{this\._manifest\.version\}\?/.test(code), "the confirm text prints the bare manifest version again");
-  // isHeldBelowDevice: a build held below the manifest, a parseable newer device version; the dashboard then offers nothing and says so
-  assert.ok(code.includes("get _isHeldBelowDevice()"), "no _isHeldBelowDevice getter");
-  assert.ok(/This page holds \$\{this\._info\.chipFamily\} at\s+\$\{this\._targetVersion\}/.test(code), "no 'This page holds <chip> at <version>' message");
-  assert.ok(/which is newer, so\s+nothing is offered/.test(code), "no 'which is newer' explanation");
-  assert.ok(/\$\{this\._isSameVersion\|\|this\._isHeldBelowDevice\?"":/.test(code), "the Install/Update item is not guarded by _isHeldBelowDevice");
+  // C12 F1: the no-downgrade rule is general (isTargetBelowDevice): any chip, a board that runs this firmware and a parseable newer version
+  assert.ok(!code.includes("_isHeldBelowDevice"), "the held-chip-only guard is back");
+  assert.ok(code.includes("get _isTargetBelowDevice(){return this._isSameFirmware&&"), "no general _isTargetBelowDevice getter");
+  assert.ok(code.includes("get _isNewerThanPage(){return this._isTargetBelowDevice&&!"), "no _isNewerThanPage (below the device, no allow_downgrade)");
+  assert.ok(flat.includes("This page holds ${this._info.chipFamily} at ${this._targetVersion}`:r`This page installs ${this._targetVersion}`"), "no 'This page holds <chip> at X / This page installs X' headline");
+  assert.ok(flat.includes("Your board runs ${this._info.version}, which is newer, so nothing is offered."), "no 'which is newer' explanation");
+  assert.ok(/\$\{this\._isSameVersion\|\|this\._isNewerThanPage\|\|this\._hasNoBuild\?"":/.test(code), "the Install/Update item is not guarded by _isSameVersion, _isNewerThanPage and _hasNoBuild");
+  assert.ok(code.includes("${this._isSameVersion&&!this._hasNoBuild?"), "Erase User Data is not limited to a same-version board with a build");
+  // C12 F2: only a manifest that says allow_downgrade: true gets "Downgrade", and its confirm text, never "update to"
+  assert.ok(code.includes("get _isDowngrade(){return this._isTargetBelowDevice&&"), "no _isDowngrade getter");
+  assert.ok(/\.allow_downgrade/.test(code) || code.includes("allow_downgrade"), "the bundle never reads allow_downgrade");
+  assert.ok(code.includes("${this._isDowngrade?`Downgrade to ${this._targetVersion}`:this._isSameFirmware?\"Update\":\"Install\"}"), "the dashboard item is not 'Downgrade to X' / Update / Install");
+  assert.ok(flat.includes("is OLDER than the ${this._info.version} your board runs."), "no 'is OLDER than' line");
+  // C12 F3: a chip the manifest has no build for is offered nothing
+  assert.ok(flat.includes("This button has no firmware for ${this._info.chipFamily}"), "no 'no firmware for <chip>' line");
+  assert.ok(code.includes("get _hasNoBuild()"), "no _hasNoBuild getter");
+});
+
+test("the vendored chooser drops 'Keep current screen setting' after an erase and waits for a real pick (C12 F6)", () => {
+  const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  const flat = read(path.join(vendorDir, dialog[0])).replace(/\s+/g, " ");
+  assert.ok(flat.includes("The board was erased, so it has no stored screen."), "no erased-board chooser text");
+  // Apply: disabled while busy, or after an erase while the choice is still the KEEP_CURRENT sentinel (minified name: \w+)
+  assert.ok(/\?disabled=\$\{this\._screenBusy\|\|\w+&&this\._screenChoice===\w+\}/.test(flat), "Apply is not disabled on 'keep' after an erase");
 });
 
 test("the vendored screen step ends on the dashboard, not on the confirm page of the install that just finished (C10 F3)", () => {

@@ -22,7 +22,8 @@ stored screen unless you pick another one in the chooser or erase the board (the
 partition).
 
 A board that already runs this version gets no Install or Update item in the dialog (only Visit Device, Wi-Fi, Logs &
-Console and Erase User Data, which erases the key and Wi-Fi settings and then shows the chooser); change its screen
+Console and Erase User Data, which erases the key, the Wi-Fi settings and the stored screen and then shows the chooser, without
+"Keep current screen setting" because nothing is left to keep); change its screen
 over USB serial (`FRY+DISPLAY=<preset>` at 115200 baud, reply `FRY+OK DISPLAY=<preset>`, then the board restarts). The
 dialog's Update (an older version) has no Erase tick; it ends in the chooser, where "Keep current screen setting"
 leaves the screen as it is.
@@ -35,14 +36,23 @@ I2C 21/22 (ESP32) or 8/9 (ESP32-S3).
 ESP8266 is held at 0.3.3 on purpose: `manifest.json` and `manifest-fry.json` list the same `fw/hold/` part as
 `manifest-hold.json`, so this flasher installs 0.3.3 on an ESP8266 from every button even though those two manifests are
 labelled with the current version. The ESP8266 build in all three manifests carries `"version": "0.3.3"`, and the install dialog uses
-a build's own version for a device of that chip, but only when the board answers the dialog's Improv version check. A board that
-answers: an ESP8266 on 0.3.1 is asked "update to Fry Firmware 0.3.3" (not the manifest's 0.4.x), one already on 0.3.3 gets no Install /
-Update item, and one on a newer version (0.4.33, 0.4.34) gets no Install / Update item either, only a line saying this page holds
-ESP8266 at 0.3.3 (a downgrade is never offered; the dedicated 0.3.3 button, whose manifest is itself at 0.3.3, is the way back). A
-board that does not answer (blank, an ESP8266 on 0.3.1 which has no Improv code, or a 0.3.x one with Wi-Fi stored) is offered Install, and
-its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: 0.3.3)"; an ESP8266 reads that as 0.3.3, and one that
-already runs 0.3.3 is re-flashed with the same 0.3.3. `tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over
-with the held build, so keep it in `manifest-hold.json`.
+a build's own version for a device of that chip, but only when the board answers the dialog's Improv version check (0.3.1 has no
+Improv code; 0.3.2 and 0.3.3 answer only while the board is still in setup mode, before Wi-Fi is stored). A board that answers: an
+ESP8266 on 0.3.2 in setup mode is asked "update to Fry Firmware 0.3.3" (not the manifest's 0.4.x), and one already on 0.3.3 gets no
+Install / Update item. A board that does not answer (blank, an ESP8266 on 0.3.1, or a 0.3.x one with Wi-Fi stored) is offered
+Install, and its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: 0.3.3)"; an ESP8266 reads that
+as 0.3.3, any other board gets the first version, and an ESP8266 that already runs 0.3.3 is re-flashed with the same 0.3.3.
+`tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over with the held build, so keep it in `manifest-hold.json`.
+
+The main buttons (`manifest.json`, `manifest-fry.json`) never downgrade, for any chip: a board that answers Improv with a
+version NEWER than the one the manifest installs for its chip (an ESP8266 on 0.4.33 or 0.4.34 against the held 0.3.3, an ESP32 on
+0.4.35 while this page still serves 0.4.34, because the flasher moves only after the OTA canary) gets no Install / Update /
+Erase User Data item, only "This page holds ESP8266 at 0.3.3" or "This page installs 0.4.34" and "Your board runs 0.4.35, which is
+newer, so nothing is offered". The dedicated 0.3.3 button is the way back and DOES downgrade, on purpose: `manifest-hold.json`
+says `"allow_downgrade": true`, so a board on a newer version is offered "Downgrade to 0.3.3", the confirm page asks "Do you want
+to downgrade to Fry Firmware 0.3.3?", says 0.3.3 is OLDER than what the board runs, and writes 0.3.3 (also over firmware newer
+than the page). A board that answered Improv with a chip a manifest has no build for (an ESP32 on the 0.3.3 button, a Pico W on
+the plain button) is offered nothing and told "This button has no firmware for <chip>".
 
 ## Boards that are not flashed from the ESP buttons
 

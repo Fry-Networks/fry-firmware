@@ -66,6 +66,35 @@ test("control: an untouched copy passes (so the failures below are caused by the
   assert.equal(run().status, 0);
 }));
 
+// C12 F2: the dedicated 0.3.3 button is the way back and says allow_downgrade: true; without it the dialog would treat the page as
+// lagging behind the board and offer nothing, so the way back would silently disappear. The main buttons must never carry it.
+test("mutant: manifest-hold.json loses allow_downgrade -> the gate fails", withSandbox(({ run, j, w }) => {
+  const m = j("manifest-hold.json");
+  delete m.allow_downgrade;
+  w("manifest-hold.json", m);
+  const r = run();
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /manifest-hold\.json lost allow_downgrade/);
+}));
+
+test("mutant: allow_downgrade is not literally true in manifest-hold.json -> the gate fails", withSandbox(({ run, j, w }) => {
+  const m = j("manifest-hold.json");
+  m.allow_downgrade = "true";
+  w("manifest-hold.json", m);
+  assert.equal(run().status, 1);
+}));
+
+for (const name of ["manifest.json", "manifest-fry.json"]) {
+  test(`mutant: ${name} (a main button) gains allow_downgrade -> the gate fails`, withSandbox(({ run, j, w }) => {
+    const m = j(name);
+    m.allow_downgrade = true;
+    w(name, m);
+    const r = run();
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, new RegExp(name.replace(".", "\\.")));
+  }));
+}
+
 test("mutant: manifest.json's ESP8266 parts are no longer the held parts -> the gate fails", withSandbox(({ run, j, w }) => {
   const m = j("manifest.json");
   esp8266(m).parts[0].path = "fw/firmware-esp8266.bin";

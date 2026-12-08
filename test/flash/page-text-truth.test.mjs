@@ -98,13 +98,17 @@ test("a board that already runs this version: the dashboard has no Install or Up
   // (_isSameVersion); what remains is Visit Device, Wi-Fi, Logs & Console, and "Erase User Data" (_startInstall(true): erases, installs,
   // then the screen step). The Update item (older version, same firmware) calls _startInstall(false): no Erase tick.
   assert.ok(screenChangeNote.includes("Changing the screen of a board that already runs this version? Its dialog then has no Install or Update item"), screenChangeNote);
-  assert.ok(screenChangeNote.includes("what is left is Visit Device, Wi-Fi, Logs & Console and Erase User Data, which erases the key and Wi-Fi settings, installs again and then shows the chooser"), screenChangeNote);
+  assert.ok(screenChangeNote.includes("what is left is Visit Device, Wi-Fi, Logs & Console and Erase User Data, which erases the key, the Wi-Fi settings and the stored screen, installs again and then shows the chooser"), screenChangeNote);
+  // C12 F6: after an erase the chooser has no "Keep current screen setting" (the vendored dialog drops it), and the page says so
+  assert.ok(screenChangeNote.includes('after an erase it has no "Keep current screen setting": pick the screen or Skip'), screenChangeNote);
+  assert.ok(dialogBundle.includes("The board was erased, so it has no stored screen."), "the vendored dialog does not explain the erased chooser");
   assert.ok(screenChangeNote.includes("To keep the key, send the preset over USB serial instead (115200 baud)"), screenChangeNote);
   assert.ok(screenChangeNote.includes("the board answers FRY+OK DISPLAY= and restarts"), screenChangeNote);
   assert.ok(screenChangeNote.includes("A board on an older version offers Update, which reinstalls and then shows the chooser; Update has no Erase tick, so Keep current screen setting is how it keeps the screen"), screenChangeNote);
   for (const name of ["cyd", "oled", "s3tft", "s3cap", "none"]) assert.ok(screenChangeNote.includes(name), `serial preset ${name} not named`);
   // the README says it too
   assert.ok(readme.includes("A board that already runs this version gets no Install or Update item in the dialog"), "README");
+  assert.ok(readme.includes("Erase User Data, which erases the key, the Wi-Fi settings and the stored screen and then shows the chooser, without \"Keep current screen setting\" because nothing is left to keep"), "README: erased chooser");
   assert.ok(readme.includes("change its screen over USB serial"), "README");
   assert.ok(readme.includes("The dialog's Update (an older version) has no Erase tick"), "README");
   // and the serial protocol it names is the firmware's: request, OK reply, restart (lib/fry_ui/display_cmd.h)
@@ -208,12 +212,16 @@ test("ESP8266 wording matches whether the chip is still held (manifest.json part
     assert.ok(note.includes(`This flasher installs ${hold.version} on ESP8266 (held here on purpose), from every button on this page`), note);
     assert.ok(!/0\.4 is not out/.test(html), "0.4 for ESP8266 is released; this flasher holds the chip back on purpose");
     assert.ok(note.includes("is for the other boards"), note);
-    assert.ok(note.includes(`This button is the dedicated ESP8266 one and always installs ${hold.version}`), note);
     // what the dialog does is scoped to what it can know (C10 F1): the held build carries its own version (esp8266-build-version.test.mjs),
     // and the dialog uses it only when the board answers Improv; without an answer the chip is unknown when the question is written
-    assert.ok(note.includes(`When the install dialog can read what the board runs, an ESP8266 already on ${hold.version} or newer is not offered an update`), note);
-    assert.ok(note.includes("When it cannot (a blank board, or a 0.3.x one that does not answer), its question names both versions, such as") &&
-      new RegExp(`such as .install Fry Firmware 0\\.4\\.x \\(ESP8266: ${hold.version.replace(/\./g, "\\.")}\\).: for an ESP8266, read that as ${hold.version.replace(/\./g, "\\.")}`).test(note), note);
+    assert.ok(note.includes(`The other two buttons never downgrade: when the install dialog can read what the board runs and it is newer than the version the page installs for it (an ESP8266 on ${hold.version} or newer; any other board on a release newer than this page's), it offers no Update and says so`), note);
+    assert.ok(note.includes("When it cannot read it (a blank board, or a 0.3.x one that does not answer), its question names both versions, such as") &&
+      new RegExp(`such as .install Fry Firmware 0\\.4\\.x \\(ESP8266: ${hold.version.replace(/\./g, "\\.")}\\).: for an ESP8266, read that as ${hold.version.replace(/\./g, "\\.")}, and any other board gets the first version`).test(note), note);
+    // C12 F2: the dedicated button is the way back and DOES downgrade, and the page says so plainly, in the words the dialog uses
+    assert.ok(note.includes(`This button is the dedicated ESP8266 one and the way back: it installs ${hold.version} even over newer firmware, and the dialog then says "Downgrade to ${hold.version}" and that ${hold.version} is older than what the board runs`), note);
+    assert.ok(!note.includes("always installs"), "the old 'always installs' claim is back");
+    assert.equal(hold.allow_downgrade, true, "manifest-hold.json must say allow_downgrade: true, or the dialog would call the way back an update");
+    assert.ok(dialogBundle.includes("Downgrade to ${this._targetVersion}"), "the vendored dialog has no 'Downgrade to' wording");
     assert.ok(!/names 0\.3\.3 for an ESP8266 on every button/.test(html), "the over-claim 'the dialog names 0.3.3 for an ESP8266 on every button' is back");
     assert.ok(script.includes('(ESP8266: v${held})'), "version line must name the ESP8266 version");
   } else {

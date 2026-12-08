@@ -278,9 +278,12 @@
        rewrites; manifest.json above lists the same parts for that chip. -->
   <p class="note"><strong>ESP8266?</strong> This flasher installs 0.3.3 on ESP8266 (held here on purpose),
   from every button on this page &mdash; the 0.4.x version at the top of this page is for the other
-  boards. This button is the dedicated ESP8266 one and always installs 0.3.3. When the install dialog can read what the board runs,
-  an ESP8266 already on 0.3.3 or newer is not offered an update. When it cannot (a blank board, or a 0.3.x one that does not answer),
-  its question names both versions, such as &ldquo;install Fry Firmware 0.4.x (ESP8266: 0.3.3)&rdquo;: for an ESP8266, read that as 0.3.3.</p>
+  boards. The other two buttons never downgrade: when the install dialog can read what the board runs and it is
+  newer than the version the page installs for it (an ESP8266 on 0.3.3 or newer; any other board on a release newer than this
+  page's), it offers no Update and says so. When it cannot read it (a blank board, or a 0.3.x one that does not answer),
+  its question names both versions, such as &ldquo;install Fry Firmware 0.4.x (ESP8266: 0.3.3)&rdquo;: for an ESP8266, read that as 0.3.3,
+  and any other board gets the first version. <strong>This button is the dedicated ESP8266 one and the way back: it installs 0.3.3 even over
+  newer firmware</strong>, and the dialog then says &ldquo;Downgrade to 0.3.3&rdquo; and that 0.3.3 is older than what the board runs.</p>
   <esp-web-install-button manifest="manifest-hold.json">
     <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash 0.3.3 (ESP8266)</button>
     <span slot="unsupported" class="unsupported-msg">Web Serial requires Chrome or Edge on desktop</span>
@@ -317,8 +320,8 @@
 
   <p class="note" id="screenChangeNote">Changing the screen of a board that already runs this version? Its dialog
   then has no Install or Update item; what is left is Visit Device, Wi-Fi, Logs &amp; Console and
-  <strong>Erase User Data</strong>, which erases the key and Wi-Fi settings, installs again and then shows the
-  chooser. To keep the key, send the preset over USB serial instead (115200 baud): <code>FRY+DISPLAY=cyd</code>,
+  <strong>Erase User Data</strong>, which erases the key, the Wi-Fi settings and the stored screen, installs again and then shows the
+  chooser (after an erase it has no &ldquo;Keep current screen setting&rdquo;: pick the screen or Skip). To keep the key, send the preset over USB serial instead (115200 baud): <code>FRY+DISPLAY=cyd</code>,
   <code>oled</code>, <code>s3tft</code>, <code>s3cap</code> or <code>none</code> after <code>FRY+DISPLAY=</code>;
   the board answers <code>FRY+OK DISPLAY=</code> and restarts. A board on an older version offers
   <strong>Update</strong>, which reinstalls and then shows the chooser; Update has no Erase tick, so
