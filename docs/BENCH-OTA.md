@@ -77,9 +77,11 @@ esptool --chip esp32 --port <port> read_flash 0x9000 0x5000 <dir>/nvs-before.bin
 esptool --chip esp32 --port <port> --baud 460800 write_flash <active_offset> <from-lab-image>/firmware.bin
 ```
 `ota_slot.py --offset-only` prints just the offset, for `write_flash $(...)`; whether or not it is given, a refusal prints nothing on stdout. It decides the slot as the
-bootloader's C code does: with two valid otadata entries sector 0 wins only when the 32-bit signed difference `seq0 - seq1` is positive, so EQUAL seqs pick sector 1,
-and the slot is `((seq - 1) mod 2^32) % <number of ota_N partitions>` (seq 0 with three slots is ota_0). The selftest pins that rule; it does not prove it against the
-bootloader (the IDF sources are not in this repository). Never erase or write otadata
+bootloader that SHIPS in the esp32 release images does (Arduino-ESP32 2.0.17 / ESP-IDF v4.4.7, `bootloader_common_select_otadata`, read off the disassembly of its ELF): with two
+valid otadata entries the higher seq wins, compared as UNSIGNED 32-bit numbers, and EQUAL seqs pick sector 0 (not the signed difference of newer IDF versions);
+the slot is `((seq - 1) mod 2^32) % <number of ota_N partitions>` (seq 0 with three slots is ota_0). That bootloader skips an entry whose state is INVALID or ABORTED
+and boots the other one; the tool counts such an entry like any other and REFUSES when it wins. The selftest pins the rule (eight cases and a grid against the
+instruction sequence); the bootloader ELF is not in this repository, so the rule is not re-proved here. Never erase or write otadata
 (0xE000) or NVS (0x9000), never `erase_flash`: the miner key lives in NVS and otadata is the boot state. The gate checks the outcome afterwards:
 `analyze --mode ota` fails unless the FIRST boot in the capture shows `<from>` and `[serial] ready` (step 5).
 ESP8266 (one slot, no rollback): `flash_id` first (read-only, confirm 4 MB), then the whole image at 0 (its firmware.bin is a complete 0x0 image):
