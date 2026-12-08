@@ -134,6 +134,16 @@ struct NaiveStore : ProbeStore {
   }
 };
 
+// A store whose puts of the listed keys fail (return 0) like a full or failing NVS.
+struct FailKv : FakeKv {
+  std::vector<std::string> failKeys;
+  size_t putUChar(const char* k, uint8_t val) {
+    for (size_t i = 0; i < failKeys.size(); i++)
+      if (failKeys[i] == k) return 0;
+    return FakeKv::putUChar(k, val);
+  }
+};
+
 // cfg::Store whose display setting goes through the shared storeDisplaySetting() exactly like the device stores do.
 struct KvBackedCfgStore : cfg::Store {
   FakeKv& kv;
@@ -1111,6 +1121,105 @@ void test_the_device_probe_store_reports_a_failed_write_so_the_sweep_fails_close
   TEST_ASSERT_TRUE(src.find("bool setSpiTries(uint8_t) override { return false; }") != std::string::npos);
 }
 
+// ---- fix round 2: the owner's choice is only acknowledged when it was stored; clear-first; no wrap of a corrupt streak --------------------
+
+void test_a_failed_nvs_write_of_the_owner_choice_is_never_acknowledged_with_fry_ok() {
+  struct Case {
+    const char* what;
+    const char* keys[2];
+  };
+  const Case cases[] = {{"dispMode put fails", {FRY_UI_KEY_MODE, ""}},
+                        {"dispPreset put fails", {FRY_UI_KEY_PRESET, ""}},
+                        {"both puts fail", {FRY_UI_KEY_MODE, FRY_UI_KEY_PRESET}}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    FailKv kv;
+    kv.failKeys.push_back(cases[i].keys[0]);
+    kv.failKeys.push_back(cases[i].keys[1]);
+    struct FailCfg : cfg::Store {
+      FailKv& kv;
+      explicit FailCfg(FailKv& k) : kv(k) {}
+      bool load(cfg::Snapshot&) override { return false; }
+      bool saveWifi(const char*, const char*) override { return false; }
+      bool saveMinerKey(const char*) override { return false; }
+      bool saveWallet(const char*) override { return false; }
+      bool saveDisplayMode(cfg::DisplayMode m, uint8_t preset) override { return storeDisplaySetting(kv, (uint8_t)m, preset); }
+      bool saveTouchCal(const int16_t*) override { return false; }
+      bool loadTouchCal(int16_t*) override { return false; }
+      bool factoryReset() override { return false; }
+    } store(kv);
+    const DisplayCmd c = parseDisplayCommand("FRY+DISPLAY=oled", Chip::Esp32);
+    TEST_ASSERT_TRUE(c.ok);
+    const bool stored = applyDisplayCommand(c, store);
+    TEST_ASSERT_FALSE_MESSAGE(stored, cases[i].what);
+    char reply[64];
+    formatDisplayReply(reply, sizeof(reply), c, stored);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("FRY+ERR nvs", reply, cases[i].what);
+  }
+  // control: with every put working the same command is acknowledged
+  FakeKv ok;
+  KvBackedCfgStore good(ok);
+  const DisplayCmd c = parseDisplayCommand("FRY+DISPLAY=oled", Chip::Esp32);
+  const bool stored = applyDisplayCommand(c, good);
+  TEST_ASSERT_TRUE(stored);
+  char reply[64];
+  formatDisplayReply(reply, sizeof(reply), c, stored);
+  TEST_ASSERT_EQUAL_STRING("FRY+OK DISPLAY=oled", reply);
+}
+
+void test_the_device_store_returns_the_result_of_storeDisplaySetting() {
+  std::string src;
+  TEST_ASSERT_TRUE(loadSource("src/ui/ui_glue.cpp", src));
+  const size_t at = src.find("bool saveDisplayMode(cfg::DisplayMode m, uint8_t preset) override {");
+  TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, "cannot find DevStore::saveDisplayMode");
+  const size_t end = src.find("\n  }\n", at);
+  TEST_ASSERT_TRUE(end != std::string::npos);
+  const std::string body = src.substr(at, end - at);
+  TEST_ASSERT_TRUE(body.find("const bool ok = disp::storeDisplaySetting(kv, (uint8_t)m, preset);") != std::string::npos);
+  TEST_ASSERT_TRUE(body.find("return ok;") != std::string::npos);
+  TEST_ASSERT_TRUE_MESSAGE(body.find("return true;") == std::string::npos, "saveDisplayMode answers true whatever the writes did");
+  // the other device store (boards track) already returns it
+  std::string boards;
+  TEST_ASSERT_TRUE(loadSource("src/hal/config_store_boards.cpp", boards));
+  const size_t bat = boards.find("bool saveDisplayMode(DisplayMode m, uint8_t preset) override {");
+  TEST_ASSERT_TRUE(bat != std::string::npos);
+  const size_t bend = boards.find("\n  }\n", bat);
+  const std::string bbody = boards.substr(bat, bend - bat);
+  TEST_ASSERT_TRUE(bbody.find("const bool ok = fry::disp::storeDisplaySetting(") != std::string::npos && bbody.find("return ok;") != std::string::npos);
+}
+
+void test_the_owner_choice_clears_the_probe_memory_before_it_writes_the_choice() {
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_I2C_NONE] = 1;
+  kv.v[FRY_UI_KEY_I2C_MISS] = 2;
+  kv.v[FRY_UI_KEY_SPI_TRIED] = 3;
+  kv.log.clear();
+  TEST_ASSERT_TRUE(storeDisplaySetting(kv, (uint8_t)DisplayMode::Touch, PRESET_ESP32_CYD));
+  int firstChoice = -1, lastClear = -1;
+  for (size_t i = 0; i < kv.log.size(); i++) {
+    if (firstChoice < 0 && (kv.log[i].key == FRY_UI_KEY_MODE || kv.log[i].key == FRY_UI_KEY_PRESET)) firstChoice = (int)i;
+    if (kv.log[i].key == FRY_UI_KEY_I2C_NONE || kv.log[i].key == FRY_UI_KEY_I2C_MISS || kv.log[i].key == FRY_UI_KEY_SPI_TRIED) lastClear = (int)i;
+  }
+  TEST_ASSERT_TRUE(firstChoice >= 0 && lastClear >= 0);
+  TEST_ASSERT_TRUE_MESSAGE(lastClear < firstChoice, "a power loss after the first put would leave a stale negative cache next to the new choice");
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_CYD, kv.getUChar(FRY_UI_KEY_PRESET, 0));
+}
+
+void test_a_corrupt_miss_streak_never_wraps_back_to_zero() {
+  const uint8_t values[] = {3, 4, 127, 254, 255};  // 0..2 are the real streak; anything else is corruption and reads as "limit reached"
+  for (size_t i = 0; i < sizeof(values); i++) {
+    FakeKv kv;
+    kv.v[FRY_UI_KEY_I2C_MISS] = values[i];
+    disptest::MockBus b;
+    b.busIdle = true;
+    Boot bt;
+    bootEsp32(kv, b, bt);
+    TEST_ASSERT_TRUE_MESSAGE(bt.out.wroteI2cNone, "the next idle empty boot sets the cache");
+    TEST_ASSERT_EQUAL_UINT8(1, kv.getUChar(FRY_UI_KEY_I2C_NONE, 0));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, kv.writesTo(FRY_UI_KEY_I2C_MISS), "no write of a wrapped streak value");
+    TEST_ASSERT_EQUAL_UINT8(values[i], kv.getUChar(FRY_UI_KEY_I2C_MISS, 0));
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_negative_cache_is_set_by_the_third_consecutive_idle_empty_boot_and_then_means_zero_bus_calls);
@@ -1146,5 +1255,9 @@ int main(int, char**) {
   RUN_TEST(test_probe_calls_the_idle_check_before_it_opens_the_bus_in_the_source);
   RUN_TEST(test_the_retry_limits_are_three);
   RUN_TEST(test_the_device_probe_store_reports_a_failed_write_so_the_sweep_fails_closed);
+  RUN_TEST(test_a_failed_nvs_write_of_the_owner_choice_is_never_acknowledged_with_fry_ok);
+  RUN_TEST(test_the_device_store_returns_the_result_of_storeDisplaySetting);
+  RUN_TEST(test_the_owner_choice_clears_the_probe_memory_before_it_writes_the_choice);
+  RUN_TEST(test_a_corrupt_miss_streak_never_wraps_back_to_zero);
   return UNITY_END();
 }

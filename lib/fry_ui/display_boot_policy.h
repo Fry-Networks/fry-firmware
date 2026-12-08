@@ -137,11 +137,14 @@ inline void clearProbeMemory(Kv& kv) {
 
 // The owner's display choice (FRY+DISPLAY=... over USB serial, i.e. the web flasher; no on-device screen calls it): the one writer of
 // dispMode / dispPreset besides writePresetOnce(), and it re-arms the probe memory. `kv` is an open read-write "fry_ui" store (KvStore, or a fake in tests). true = both values written.
+// The probe memory is cleared FIRST: three puts are not one transaction, and a power loss after the first of them should leave "a few more
+// bounded probes" (memory cleared, old choice kept), not "a stale negative cache next to the new choice". The caller must report a false
+// result to the owner (no FRY+OK).
 template <class Kv>
 inline bool storeDisplaySetting(Kv& kv, uint8_t mode, uint8_t preset) {
+  clearProbeMemory(kv);
   const bool a = kv.putUChar(FRY_UI_KEY_MODE, mode) > 0;
   const bool b = kv.putUChar(FRY_UI_KEY_PRESET, preset) > 0;
-  clearProbeMemory(kv);
   return a && b;
 }
 
