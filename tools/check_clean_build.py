@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Build firmware images from a FRESH git worktree, record their provenance, and check that what is shipped is exactly that.
+
+Why this exists (review B5 F1, fix round 3): four of the seven images of a release bundle were linked against an object left over in a long-lived
+`.pio/build/<env>` tree. The wrapper `src/ui/lib_display_boot_policy.cpp` pulls the real code in with a macro include (`#include FRY_INC_LIB(...)`), which the
+SCons dependency scanner cannot see, so after the library file changed the incremental build kept the old object, and `pio run -t clean` did not remove it.
+The images were reproducible only in the sense that every build of that tree gave the same stale bytes. CI is not affected (it starts from a fresh checkout);
+a hand-built release bundle or a bench image is. The rule is therefore structural: an image that is shipped or benched is built by `build` below, never in a
+tree that has been built before, and `verify` compares what is shipped with what that build recorded.
+
+  build   --out DIR --work DIR [--rev REV] [--envs a,b,...] [--patch FILE] [--expect-version V] [--pio PIO] [--repo DIR]
+          `git worktree add --detach WORK REV` (WORK must not exist), no `.pio` in it, no build cache, no caller PLATFORMIO_* / FRY_* variables (only
+          PLATFORMIO_CORE_DIR is kept), one `pio run -e ENV` per env, firmware.bin / bootloader.bin / partitions.bin copied to OUT/<env>/, a content
+          check of the display policy literals, and OUT/PROVENANCE.txt (commit, tree, pio version, one sha256 + size line per file).
+  verify  --provenance FILE --bin DIR [--prefix P] [--envs a,b]
+          every file of the provenance exists at DIR/<P><env>/<name> (or DIR/<env>/<name>) with the recorded sha256 and size. Exit 1 on any difference.
+          Build twice (two --work / --out pairs) and `verify` the second OUT against the first PROVENANCE.txt to show the build is reproducible.
+  stamps  --repo DIR --env ENV IMAGE
+          the content check alone: a display image must contain every string literal of lib/fry_ui/display_boot_policy.cpp (a stale object of an older
+          version lacks the newer ones). It is a second layer, not a substitute for the fresh worktree: an object that differs only in logic passes it.
+
+Nothing here deletes anything: a used WORK is yours to dispose of when you are done with it. Exit 0 = ok, 1 = a check failed, 2 = refused / bad usage.
+"""
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_REPO = os.path.dirname(HERE)
+ALL_ENVS = ("esp8266", "esp8266_lab", "esp32c3", "esp32", "esp32_wroom32_lab", "esp32s3", "esp32-cyd-touch_hwtest")
+DISPLAY_ENVS = ("esp32", "esp32_wroom32_lab", "esp32s3", "esp32-cyd-touch_hwtest")  # the envs that compile lib/fry_ui
+STAMP_SOURCE = "lib/fry_ui/display_boot_policy.cpp"
+KEEP_PIO = ("PLATFORMIO_CORE_DIR",)  # everything else PLATFORMIO_* (build cache, build flags, src filters, build dir) can change or reuse objects
+FILES = ("firmware.bin", "bootloader.bin", "partitions.bin")
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_environment(environ):
+    """(env for pio, sorted names of the variables that were dropped): no caller PLATFORMIO_* (except the core dir) and no FRY_* variable."""
+    keep, dropped = {}, []
+    for k, v in environ.items():
+        if (k.startswith("PLATFORMIO_") and k not in KEEP_PIO) or k.startswith("FRY_"):
+            dropped.append(k)
+        else:
+            keep[k] = v
+    return keep, sorted(dropped)
+
+
+def ini_cache_lines(root):
+    """[(file, line)] of every non-comment platformio*.ini line that sets a build cache directory."""
+    hits = []
+    for name in sorted(os.listdir(root)):
+        if name.startswith("platformio") and name.endswith(".ini"):
+            with open(os.path.join(root, name), encoding="utf-8") as f:
+                for ln in f:
+                    if ln.strip().startswith((";", "#")):
+                        continue
+                    if re.match(r"\s*build_cache_dir\b", ln):
+                        hits.append((name, ln.strip()))
+    return hits
+
+
+def c_literals(text):
+    """Every C string literal of a source text (adjacent literals concatenated, comments and char literals skipped, `\\n` dropped, `\\"` unescaped)."""
+    out = []
+    i, n = 0, len(text)
+    cur = None
+    while i < n:
+        ch = text[i]
+        if ch == "/" and text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif ch == "/" and text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif ch == "'":
+            i += 4 if text.startswith("\\", i + 1) else 3
+        elif ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"' and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            cur = (cur or "") + text[i + 1:j]
+            i = j + 1
+            k = i
+            while k < n and text[k] in " \t\r\n":
+                k += 1
+            if k < n and text[k] == '"':
+                i = k
+                continue
+            out.append(cur.replace('\\"', '"').replace("\\n", ""))
+            cur = None
+        else:
+            i += 1
+    return out
+
+
+def stamp_literals(root):
+    """The literals a display image must carry: those of the display policy source that are text (not `#include "x.h"`) and long enough to be one."""
+    with open(os.path.join(root, STAMP_SOURCE), encoding="utf-8") as f:
+        lits = c_literals(f.read())
+    return sorted({x for x in lits if len(x) >= 6 and not re.search(r"\.(?:h|cpp)$", x)})
+
+
+def stamp_problems(env, data, lits):
+    """The literals missing from an image of `env` (only display envs are judged)."""
+    if env not in DISPLAY_ENVS:
+        return []
+    return [x for x in lits if x.encode("utf-8") not in data]
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def read_version(root):
+    with open(os.path.join(root, "platformio.ini"), encoding="utf-8") as f:
+        m = re.search(r"FRY_FIRMWARE_VERSION='\"([^\"]+)\"'", f.read())
+    return m.group(1) if m else None
+
+
+def cmd_build(a):
+    repo = os.path.abspath(a.repo)
+    work, out = os.path.abspath(a.work), os.path.abspath(a.out)
+    envs = [e for e in a.envs.split(",") if e] if a.envs else list(ALL_ENVS)
+    bad = [e for e in envs if e not in ALL_ENVS]
+    if bad:
+        print("REFUSED: unknown env %s (known: %s)" % (",".join(bad), ",".join(ALL_ENVS)))
+        return 2
+    if os.path.lexists(work):
+        print("REFUSED: %s exists. A work tree that has been built in before is exactly how stale objects get shipped: give a path that does not exist yet." % work)
+        return 2
+    if os.path.lexists(out) and (not os.path.isdir(out) or os.listdir(out)):
+        print("REFUSED: %s exists and is not an empty directory" % out)
+        return 2
+    r = run(["git", "-C", repo, "rev-parse", "--verify", a.rev + "^{commit}"])
+    if r.returncode != 0:
+        print("REFUSED: %s is not a commit of %s" % (a.rev, repo))
+        return 2
+    commit = r.stdout.strip()
+    tree = run(["git", "-C", repo, "rev-parse", commit + "^{tree}"]).stdout.strip()
+    dirty = run(["git", "-C", repo, "status", "--porcelain"]).stdout.strip()
+    if dirty:
+        print("NOTE: %s has uncommitted changes; they are NOT in this build (it builds commit %s)" % (repo, commit[:12]))
+    r = run(["git", "-C", repo, "worktree", "add", "--detach", work, commit])
+    if r.returncode != 0:
+        print("git worktree add failed: %s" % r.stderr.strip()[:300])
+        return 2
+    if os.path.lexists(os.path.join(work, ".pio")):
+        print("REFUSED: the fresh work tree already has a .pio directory (a tracked build directory?)")
+        return 2
+    cache = ini_cache_lines(work)
+    if cache:
+        print("REFUSED: platformio*.ini sets a build cache (%s): objects could be reused" % cache[0][1])
+        return 2
+    patch_sha = None
+    if a.patch:
+        r = run(["git", "-C", work, "apply", os.path.abspath(a.patch)])
+        if r.returncode != 0:
+            print("REFUSED: the patch does not apply to %s: %s" % (commit[:12], r.stderr.strip()[:200]))
+            return 2
+        patch_sha = sha256_file(a.patch)
+    env, dropped = build_environment(os.environ)
+    print("building %d env(s) from commit %s in a fresh work tree; dropped from the environment (names only): %s"
+          % (len(envs), commit[:12], ",".join(dropped) or "none"))
+    expect = a.expect_version or read_version(work)
+    lits = stamp_literals(work)
+    os.makedirs(out, exist_ok=True)
+    lines = []
+    failed = 0
+    for e in envs:
+        bdir = os.path.join(work, ".pio", "build", e)
+        if os.path.lexists(bdir):
+            print("FAIL %s: %s existed before the build" % (e, bdir))
+            failed += 1
+            continue
+        proc = subprocess.run([a.pio, "run", "-e", e], cwd=work, env=env)
+        fw = os.path.join(bdir, "firmware.bin")
+        if proc.returncode != 0 or not os.path.isfile(fw) or os.path.getsize(fw) == 0:
+            print("FAIL %s: pio rc=%d, firmware.bin %s" % (e, proc.returncode, "missing/empty" if not os.path.isfile(fw) or os.path.getsize(fw) == 0 else "present"))
+            failed += 1
+            continue
+        edir = os.path.join(out, e)
+        os.makedirs(edir)
+        for name in FILES:
+            src = os.path.join(bdir, name)
+            if os.path.isfile(src):
+                with open(src, "rb") as f:
+                    data = f.read()
+                with open(os.path.join(edir, name), "wb") as f:
+                    f.write(data)
+                lines.append("file %s/%s sha256 %s size %d" % (e, name, hashlib.sha256(data).hexdigest(), len(data)))
+                if name == "firmware.bin":
+                    if expect and (b"\x00" + expect.encode() + b"\x00") not in data:
+                        print("FAIL %s: the version string %s is not in firmware.bin" % (e, expect))
+                        failed += 1
+                    miss = stamp_problems(e, data, lits)
+                    if miss:
+                        print("FAIL %s: stale objects? the image lacks %d literal(s) of %s, e.g. %r" % (e, len(miss), STAMP_SOURCE, miss[0]))
+                        failed += 1
+    pio_version = run([a.pio, "--version"], env=env).stdout.strip()
+    head = ["fry clean-build provenance v1", "commit %s" % commit, "tree %s" % tree, "pio %s" % pio_version, "build_cache off (PLATFORMIO_* dropped, no build_cache_dir in platformio*.ini)",
+            "work_tree fresh (git worktree add --detach, no .pio, no .pio/build/<env> before each build)", "dropped_env %s" % (",".join(dropped) or "none")]
+    if patch_sha:
+        head.append("patch sha256 %s (applied to the fresh tree before the build: NOT a release image)" % patch_sha)
+    with open(os.path.join(out, "PROVENANCE.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(head + lines) + "\n")
+    print("%d file(s) recorded in %s/PROVENANCE.txt; %d env(s) failed" % (len(lines), out, failed))
+    return 1 if failed else 0
+
+
+def parse_provenance(path):
+    """{"commit": ..., "files": [(env, name, sha, size)]}"""
+    info = {"commit": None, "files": []}
+    with open(path, encoding="utf-8") as f:
+        for ln in f:
+            m = re.match(r"file (\S+?)/(\S+) sha256 ([0-9a-f]{64}) size (\d+)$", ln.strip())
+            if m:
+                info["files"].append((m.group(1), m.group(2), m.group(3), int(m.group(4))))
+            elif ln.startswith("commit "):
+                info["commit"] = ln.split()[1]
+    return info
+
+
+def cmd_verify(a):
+    try:
+        info = parse_provenance(a.provenance)
+    except OSError as ex:
+        print("REFUSED: cannot read the provenance: %s" % ex)
+        return 2
+    if not info["files"]:
+        print("REFUSED: %s lists no files" % a.provenance)
+        return 2
+    only = set(e for e in a.envs.split(",") if e) if a.envs else None
+    bad = 0
+    n = 0
+    for env, name, sha, size in info["files"]:
+        if only is not None and env not in only:
+            continue
+        n += 1
+        cands = [os.path.join(a.bin, a.prefix + env, name), os.path.join(a.bin, env, name)]
+        path = next((c for c in cands if os.path.isfile(c)), None)
+        if path is None:
+            print("MISSING  %s/%s (looked in %s)" % (env, name, " and ".join(cands)))
+            bad += 1
+        elif os.path.getsize(path) != size or sha256_file(path) != sha:
+            print("MISMATCH %s/%s: shipped %s (%d B), clean build of %s %s (%d B)" % (env, name, sha256_file(path)[:12], os.path.getsize(path), (info["commit"] or "?")[:12], sha[:12], size))
+            bad += 1
+        else:
+            print("OK       %s/%s %s (%d B)" % (env, name, sha[:12], size))
+    if n == 0:
+        print("REFUSED: no file of --envs %s is in the provenance" % a.envs)
+        return 2
+    print("%d file(s) checked against the clean build of commit %s: %s" % (n, (info["commit"] or "?")[:12], "ALL MATCH" if not bad else "%d DIFFER" % bad))
+    return 1 if bad else 0
+
+
+def cmd_stamps(a):
+    try:
+        lits = stamp_literals(a.repo)
+        with open(a.image, "rb") as f:
+            data = f.read()
+    except OSError as ex:
+        print("REFUSED: %s" % ex)
+        return 2
+    if a.env not in DISPLAY_ENVS:
+        print("%s has no display code: nothing to check" % a.env)
+        return 0
+    miss = stamp_problems(a.env, data, lits)
+    for x in miss:
+        print("MISSING literal %r" % x)
+    print("%d literal(s) of %s checked in %s: %s" % (len(lits), STAMP_SOURCE, a.image, "all present" if not miss else "%d MISSING - stale objects" % len(miss)))
+    return 1 if miss else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build", help="build envs from a fresh git worktree and write PROVENANCE.txt")
+    b.add_argument("--out", required=True)
+    b.add_argument("--work", required=True)
+    b.add_argument("--rev", default="HEAD")
+    b.add_argument("--envs", default=None, help="comma list (default: all seven release / bench envs)")
+    b.add_argument("--patch", default=None, help="git patch applied to the fresh tree (a mutant image; recorded, never a release image)")
+    b.add_argument("--expect-version", default=None, help="default: FRY_FIRMWARE_VERSION of platformio.ini")
+    b.add_argument("--pio", default="pio")
+    b.add_argument("--repo", default=DEFAULT_REPO)
+    v = sub.add_parser("verify", help="shipped files == the files a clean build recorded")
+    v.add_argument("--provenance", required=True)
+    v.add_argument("--bin", required=True)
+    v.add_argument("--prefix", default="")
+    v.add_argument("--envs", default=None)
+    s = sub.add_parser("stamps", help="display image contains every literal of the display policy source")
+    s.add_argument("--repo", default=DEFAULT_REPO)
+    s.add_argument("--env", required=True)
+    s.add_argument("image")
+    a = ap.parse_args(argv)
+    return {"build": cmd_build, "verify": cmd_verify, "stamps": cmd_stamps}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

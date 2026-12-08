@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Offline test of tools/check_clean_build.py (review B5 F1): the fresh-worktree rule, the environment it drops, the content check, `verify` and the docs.
+
+A fake `pio` writes a firmware.bin per env, so no toolchain is needed: the test exercises the real `build` / `verify` / `stamps` commands on a throwaway git
+repository. Usage: python3 tools/test_check_clean_build.py [repo-root]. Prints `N passed, M failed`; exit 1 on any failure.
+"""
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(HERE)
+TOOL = os.path.join(ROOT, "tools", "check_clean_build.py")
+passed = 0
+failed = 0
+
+# the stand-in for `pio`: `run -e ENV` writes .pio/build/ENV/firmware.bin (version string, the display literals unless FAKE_PIO_STALE, and the value of
+# PLATFORMIO_BUILD_CACHE_DIR / FRY_API_TOKEN as the child saw them); it refuses to build into a directory that exists already
+FAKE_PIO = """#!%s
+import os, re, sys
+if sys.argv[1:] == ["--version"]:
+    print("PlatformIO Core, version 0.0.fake")
+    sys.exit(0)
+assert sys.argv[1] == "run" and sys.argv[2] == "-e"
+env = sys.argv[3]
+d = os.path.join(os.getcwd(), ".pio", "build", env)
+if os.path.exists(d):
+    print("fake pio: %%s exists before the build" %% d)
+    sys.exit(3)
+os.makedirs(d)
+ver = re.search(r"FRY_FIRMWARE_VERSION='\\"([^\\"]+)\\"'", open("platformio.ini").read()).group(1)
+lits = re.findall(r'"([^"\\n]{6,})"', open("lib/fry_ui/display_boot_policy.cpp").read())
+lits = [x for x in lits if not x.endswith((".h", ".cpp"))]
+if os.environ.get("FAKE_PIO_STALE"):
+    lits = lits[:-1]
+body = b"\\x00" + ver.encode() + b"\\x00" + b"|".join(x.encode() for x in lits)
+body += b"|CACHE=" + os.environ.get("PLATFORMIO_BUILD_CACHE_DIR", "none").encode() + b"|TOKEN=" + os.environ.get("FRY_API_TOKEN", "none").encode()
+body += b"|CORE=" + os.environ.get("PLATFORMIO_CORE_DIR", "none").encode() + b"|ENV=" + env.encode()
+open(os.path.join(d, "firmware.bin"), "wb").write(body)
+if env.startswith("esp32"):
+    open(os.path.join(d, "bootloader.bin"), "wb").write(b"boot" + env.encode())
+"""
+
+DISPLAY_SRC = '''#include "display_boot_policy.h"
+const char* scope(int i) { return i ? "Off(cached)" : "I2cDefault(spi-tried)"; }
+const char* scope2() { return "I2cDefault(spi-store-failed)"; }  // the newest literal
+// "not a literal at all, a comment"
+const char* fmt() { return " scope=%s pins=%s idle=%s recover=%d"; }
+'''
+
+
+def check(name, ok, detail=""):
+    global passed, failed
+    if ok:
+        passed += 1
+        print("  PASS  %s" % name)
+    else:
+        failed += 1
+        print("  FAIL  %s  %s" % (name, detail))
+
+
+def sh(cmd, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return p.returncode, p.stdout + p.stderr
+
+
+def tool(args, env=None):
+    return sh([sys.executable, "-I", TOOL] + args, env=env)
+
+
+def make_repo(base, ini_extra=""):
+    repo = os.path.join(base, "repo")
+    os.makedirs(os.path.join(repo, "lib", "fry_ui"))
+    with open(os.path.join(repo, "platformio.ini"), "w", encoding="utf-8") as f:
+        f.write("[env]\nbuild_flags = -DFRY_FIRMWARE_VERSION='\"9.9.9\"'\n" + ini_extra)
+    with open(os.path.join(repo, "lib", "fry_ui", "display_boot_policy.cpp"), "w", encoding="utf-8") as f:
+        f.write(DISPLAY_SRC)
+    g = ["git", "-C", repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+    sh(["git", "init", "-q", repo])
+    sh(g + ["add", "."])
+    sh(g + ["commit", "-q", "-m", "x"])
+    return repo
+
+
+def main():
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import check_clean_build as C  # noqa: E402
+
+    print("units:")
+    env, dropped = C.build_environment({"PATH": "/bin", "HOME": "/h", "PLATFORMIO_BUILD_CACHE_DIR": "/c", "PLATFORMIO_BUILD_FLAGS": "-DX", "PLATFORMIO_SRC_BUILD_FLAGS": "-DY",
+                                        "PLATFORMIO_CORE_DIR": "/core", "FRY_API_TOKEN": "t", "FRY_TEST_FAULT": "1", "FRY_OLOSTEP_DIR": "/o"})
+    check("the build environment drops the build cache, build flags, FRY_API_TOKEN and every FRY_* variable and keeps PATH / HOME / the core dir",
+          set(env) == {"PATH", "HOME", "PLATFORMIO_CORE_DIR"} and dropped == sorted(["PLATFORMIO_BUILD_CACHE_DIR", "PLATFORMIO_BUILD_FLAGS", "PLATFORMIO_SRC_BUILD_FLAGS",
+                                                                                  "FRY_API_TOKEN", "FRY_TEST_FAULT", "FRY_OLOSTEP_DIR"]), (env, dropped))
+    with tempfile.TemporaryDirectory(prefix="ccb-") as td:
+        for name, body in (("platformio.ini", "[platformio]\n; build_cache_dir = /commented\nbuild_cache_dir = /shared/cache\n"), ("platformio.boards.ini", "[env:x]\n")):
+            with open(os.path.join(td, name), "w", encoding="utf-8") as f:
+                f.write(body)
+        check("a build_cache_dir line is found in platformio*.ini, a commented one is not", C.ini_cache_lines(td) == [("platformio.ini", "build_cache_dir = /shared/cache")], C.ini_cache_lines(td))
+    lits = C.c_literals('#include "a.h"\nf("x%s" "y\\n"); // "no"\n/* "no" */ g(\'"\', "z\\"q");\n')
+    check("c_literals concatenates adjacent literals, unescapes, skips comments and the char literal '\"'", lits == ["a.h", "x%sy", "z\"q"], lits)
+    real = C.stamp_literals(ROOT)
+    check("the stamp literals of the real display policy include the newest scope names and no #include name",
+          "I2cDefault(spi-store-failed)" in real and "Off(cached)" in real and "I2cDefault(spi-tried)" in real and not any(x.endswith(".h") for x in real) and len(real) >= 5, real)
+    img = b"\x00" + "|".join(real).encode()
+    check("an image with every literal has no problem", C.stamp_problems("esp32", img, real) == [])
+    stale = img.replace(b"I2cDefault(spi-store-failed)", b"")
+    check("an image from before the fix (no spi-store-failed) is reported on every display env",
+          all(C.stamp_problems(e, stale, real) == ["I2cDefault(spi-store-failed)"] for e in C.DISPLAY_ENVS), [C.stamp_problems(e, stale, real) for e in C.DISPLAY_ENVS])
+    check("a non-display env (esp32c3, esp8266, esp8266_lab) is not judged", all(C.stamp_problems(e, b"x", real) == [] for e in ("esp32c3", "esp8266", "esp8266_lab")))
+    check("all seven release / bench envs are known and the four display ones are a subset", len(C.ALL_ENVS) == 7 and set(C.DISPLAY_ENVS) <= set(C.ALL_ENVS))
+
+    print("the real commands on a throwaway repository (fake pio):")
+    scratch = tempfile.TemporaryDirectory(prefix="ccb-it-")
+    base = scratch.name
+    try:
+        repo = make_repo(base)
+        pio = os.path.join(base, "fakepio.py")
+        with open(pio, "w", encoding="utf-8") as f:
+            f.write(FAKE_PIO % sys.executable)
+        os.chmod(pio, os.stat(pio).st_mode | stat.S_IXUSR)
+        dirty_env = dict(os.environ, PLATFORMIO_BUILD_CACHE_DIR="/shared/cache", FRY_API_TOKEN="SECRET-TOKEN", PLATFORMIO_CORE_DIR="/core")
+        out1, work1 = os.path.join(base, "out1"), os.path.join(base, "work1")
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", work1, "--out", out1, "--envs", "esp32,esp8266,esp32c3"], env=dirty_env)
+        check("build of three envs exits 0 and writes PROVENANCE.txt", rc == 0 and os.path.isfile(os.path.join(out1, "PROVENANCE.txt")), (rc, text[-300:]))
+        check("build prints the NAMES of the variables it dropped, never a value", "FRY_API_TOKEN" in text and "PLATFORMIO_BUILD_CACHE_DIR" in text and "SECRET-TOKEN" not in text, text[-300:])
+        fw = open(os.path.join(out1, "esp32", "firmware.bin"), "rb").read()
+        check("the child process saw neither the build cache nor FRY_API_TOKEN, and kept the core dir", b"CACHE=none" in fw and b"TOKEN=none" in fw and b"CORE=/core" in fw, fw[-80:])
+        check("firmware.bin and, where the env has one, bootloader.bin are copied",
+              os.path.isfile(os.path.join(out1, "esp32", "bootloader.bin")) and not os.path.exists(os.path.join(out1, "esp8266", "bootloader.bin")))
+        prov = open(os.path.join(out1, "PROVENANCE.txt"), encoding="utf-8").read()
+        head = sh(["git", "-C", repo, "rev-parse", "HEAD"])[1].strip()
+        check("PROVENANCE.txt names the commit, says no build cache and a fresh work tree, and has one sha256 + size line per file",
+              ("commit " + head) in prov and "build_cache off" in prov and "work_tree fresh" in prov and len(re.findall(r"^file \S+ sha256 [0-9a-f]{64} size \d+$", prov, re.M)) == 5, prov)
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", work1, "--out", os.path.join(base, "out-again"), "--envs", "esp32"])
+        check("a work directory that exists (built in before) is REFUSED", rc == 2 and "REFUSED" in text and "exists" in text, (rc, text[-200:]))
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-new"), "--out", out1, "--envs", "esp32"])
+        check("an output directory that is not empty is REFUSED", rc == 2 and "REFUSED" in text, (rc, text[-200:]))
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-rev"), "--out", os.path.join(base, "out-rev"), "--rev", "nope", "--envs", "esp32"])
+        check("an unknown revision is REFUSED", rc == 2 and "not a commit" in text, (rc, text[-200:]))
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-env"), "--out", os.path.join(base, "out-env"), "--envs", "esp33"])
+        check("an unknown env is REFUSED before anything is created", rc == 2 and not os.path.exists(os.path.join(base, "work-env")), (rc, text[-200:]))
+        out2, work2 = os.path.join(base, "out2"), os.path.join(base, "work2")
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", work2, "--out", out2, "--envs", "esp32,esp8266,esp32c3"], env=dirty_env)
+        check("a second build in another fresh work tree succeeds", rc == 0, (rc, text[-200:]))
+        prov1 = os.path.join(out1, "PROVENANCE.txt")
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", out2])
+        check("verify: the second build equals the first provenance (reproducible) and says ALL MATCH", rc == 0 and "ALL MATCH" in text, (rc, text[-300:]))
+        shipped = os.path.join(base, "shipped")
+        for e in ("esp32", "esp8266", "esp32c3"):
+            os.makedirs(os.path.join(shipped, "9.9.9-" + e))
+            for name in os.listdir(os.path.join(out1, e)):
+                with open(os.path.join(out1, e, name), "rb") as f:
+                    data = f.read()
+                with open(os.path.join(shipped, "9.9.9-" + e, name), "wb") as f:
+                    f.write(data)
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-"])
+        check("verify finds the shipped layout <prefix><env>/<file>", rc == 0 and "ALL MATCH" in text, (rc, text[-300:]))
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-", "--envs", "esp8266"])
+        check("verify --envs judges only the named envs", rc == 0 and "esp32/" not in text and "1 file(s)" in text, (rc, text[-200:]))
+        with open(os.path.join(shipped, "9.9.9-esp32", "firmware.bin"), "ab") as f:
+            f.write(b"!")
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-"])
+        check("verify: a shipped image that differs from the clean build is a MISMATCH (exit 1) and names both shas", rc == 1 and "MISMATCH esp32/firmware.bin" in text and "DIFFER" in text, (rc, text[-300:]))
+        with open(os.path.join(shipped, "9.9.9-esp32", "firmware.bin"), "wb") as f:
+            f.write(open(os.path.join(out1, "esp32", "firmware.bin"), "rb").read().replace(b"I2cDefault(spi-store-failed)", b"I2cDefault(spi-STALE-----------)"))
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-"])
+        check("verify: an image of the same size built from older code (one literal changed) is a MISMATCH", rc == 1 and "MISMATCH esp32/firmware.bin" in text, (rc, text[-300:]))
+        os.rename(os.path.join(shipped, "9.9.9-esp8266", "firmware.bin"), os.path.join(shipped, "9.9.9-esp8266", "firmware.moved"))
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-", "--envs", "esp8266"])
+        check("verify: a missing shipped file is reported (exit 1)", rc == 1 and "MISSING  esp8266/firmware.bin" in text, (rc, text[-300:]))
+        rc, text = tool(["verify", "--provenance", os.path.join(base, "none.txt"), "--bin", shipped])
+        check("verify: an unreadable provenance is REFUSED (exit 2)", rc == 2, (rc, text[-200:]))
+        stale_env = dict(os.environ, FAKE_PIO_STALE="1")
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-stale"), "--out", os.path.join(base, "out-stale"), "--envs", "esp32,esp8266"], env=stale_env)
+        check("build: an esp32 image lacking a display literal fails the content check (exit 1), the esp8266 image is not judged",
+              rc == 1 and "FAIL esp32: stale objects?" in text and "FAIL esp8266" not in text, (rc, text[-300:]))
+        rc, text = tool(["stamps", "--repo", repo, "--env", "esp32", os.path.join(out1, "esp32", "firmware.bin")])
+        check("stamps: a clean image passes", rc == 0 and "all present" in text, (rc, text[-200:]))
+        with open(os.path.join(base, "old.bin"), "wb") as f:
+            f.write(open(os.path.join(out1, "esp32", "firmware.bin"), "rb").read().replace(b"I2cDefault(spi-store-failed)", b""))
+        rc, text = tool(["stamps", "--repo", repo, "--env", "esp32", os.path.join(base, "old.bin")])
+        check("stamps: an image from before the fix fails and names the literal", rc == 1 and "I2cDefault(spi-store-failed)" in text, (rc, text[-200:]))
+        os.makedirs(os.path.join(base, "second"))
+        repo2 = make_repo(os.path.join(base, "second"), "\n[platformio]\nbuild_cache_dir = /shared/cache\n")
+        rc, text = tool(["build", "--repo", repo2, "--pio", pio, "--work", os.path.join(base, "work-cache"), "--out", os.path.join(base, "out-cache"), "--envs", "esp32"])
+        check("a platformio.ini that sets build_cache_dir is REFUSED", rc == 2 and "build cache" in text, (rc, text[-200:]))
+        patch = os.path.join(base, "m.patch")
+        with open(patch, "w", encoding="utf-8") as f:
+            f.write("--- a/lib/fry_ui/display_boot_policy.cpp\n+++ b/lib/fry_ui/display_boot_policy.cpp\n@@ -4,2 +4,3 @@\n // \"not a literal at all, a comment\"\n"
+                    " const char* fmt() { return \" scope=%s pins=%s idle=%s recover=%d\"; }\n+const char* extra() { return \"a patched literal\"; }\n")
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-patch"), "--out", os.path.join(base, "out-patch"), "--envs", "esp32", "--patch", patch])
+        prov_p = open(os.path.join(base, "out-patch", "PROVENANCE.txt"), encoding="utf-8").read() if rc == 0 else ""
+        check("build --patch applies the patch to the fresh tree and records its sha256 and that it is not a release image", rc == 0 and re.search(r"^patch sha256 [0-9a-f]{64} ", prov_p, re.M) is not None
+              and "NOT a release image" in prov_p and b"a patched literal" in open(os.path.join(base, "out-patch", "esp32", "firmware.bin"), "rb").read(), (rc, text[-300:]))
+    finally:
+        scratch.cleanup()
+
+    print("wiring and docs:")
+    with open(os.path.join(ROOT, ".github", "workflows", "build.yml"), encoding="utf-8") as f:
+        loop = re.search(r"for t in (.*?); do", f.read(), re.S)
+    check("build.yml's PR tool-test loop runs test_check_clean_build", bool(loop) and "test_check_clean_build" in loop.group(1).replace("\\", " ").split())
+    with open(os.path.join(ROOT, "docs", "BENCH-OTA.md"), encoding="utf-8") as f:
+        bench_doc = f.read()
+    check("BENCH-OTA.md: a bench image is built with check_clean_build.py (fresh worktree, no cache) and shipped files are verified against its provenance",
+          "tools/check_clean_build.py build" in bench_doc and "tools/check_clean_build.py verify" in bench_doc and "Never in a tree that has been built before" in bench_doc)
+    with open(TOOL, encoding="utf-8") as f:
+        body = f.read()
+    words = ("rm" + "tree", "os." + "remove", "un" + "link", "git " + "clean", "worktree " + "remove")  # (written in pieces: this file must not contain the needles itself)
+    check("the tool never deletes anything (no tree removal, file removal, unlink, git clean or worktree removal)", not [w for w in words if w in body], [w for w in words if w in body])
+    print("%d passed, %d failed" % (passed, failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

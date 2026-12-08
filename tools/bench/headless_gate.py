@@ -1216,7 +1216,7 @@ def main():
     c = sub.add_parser("capture", help="log a board's serial output (writes at most the set_ota_url line)")
     c.add_argument("port")
     c.add_argument("out")
-    c.add_argument("--seconds", type=int, default=1500, help="how long to capture; one OTA needs the first check (>= 20 s), the download and the 660 s settle window (default 1500)")
+    c.add_argument("--seconds", type=int, default=1500, help="how long to capture; one OTA needs the first check (ESP8266: >= 20 s after boot), the download and the 660 s settle window (default 1500)")
     c.add_argument("--set-ota-url", default=None, help="send {\"cmd\":\"set_ota_url\",\"url\":URL} once after boot ('' restores the default); lab builds only")
     c.add_argument("--stop-after-health", type=int, default=0, help="stop once the image applied in this capture is CONFIRMED and this many [health] lines followed (never on the health count alone)")
     c.add_argument("--boot-wait", type=float, default=20.0)
