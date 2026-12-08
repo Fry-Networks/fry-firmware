@@ -67,10 +67,12 @@ function buildInfo() {
 test("BUILD-INFO.txt names the upstream repo, commit, version and licence", () => {
   const { text } = buildInfo();
   for (const needle of ["Fry-Networks/fry-web-tools", "f77c64f", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
-  // the six fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
-  assert.match(text, /^Commit: f77c64f \+ six fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}, honest-offer commit [0-9a-f]{7}, screen-step commit [0-9a-f]{7}, no-downgrade commit [0-9a-f]{7}, no-build-notice commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
+  // the seven fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
+  assert.match(text, /^Commit: f77c64f \+ seven fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}, honest-offer commit [0-9a-f]{7}, screen-step commit [0-9a-f]{7}, no-downgrade commit [0-9a-f]{7}, no-build-notice commit [0-9a-f]{7}, unreadable-version commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
   // and says what the last two do (C12 F1, F2, F3, F6)
-  for (const needle of ["NEWER version than the one the manifest installs on its chip", '"allow_downgrade": true', "Downgrade to <version>", "no build for", "does not offer \"Keep current screen setting\""]) assert.ok(text.includes(needle), needle);
+  for (const needle of ["NEWER version than the one the manifest installs on its chip", '"allow_downgrade": true', "Downgrade to <version>", "no build for", "does not offer \"Keep current screen setting\"",
+    // C14 F2, F3, F4, F5
+    "fails closed: nothing is offered and a line says so", "semver precedence", "a board that does not answer Improv in time gets a line that the page cannot check that it is not newer", "linked only when it is http(s)"]) assert.ok(text.includes(needle), needle);
 });
 
 test("every vendored file is listed in BUILD-INFO.txt with a matching sha256, and nothing else is listed", () => {
@@ -85,7 +87,7 @@ test("the 10.5.2 shim resolves to the vendored install-button.js (the built fry-
   const target = path.resolve(path.join(flashDir, "vendor/esp-web-tools-10.5.2"), "../fry-web-tools/install-button.js");
   assert.equal(target, path.join(vendorDir, "install-button.js"));
   assert.ok(existsSync(target));
-  assert.equal(sha(target), "a1f1721263c9696fee8fadf5298d499f910fd4af3eb731441c2ae689b60f12d1");
+  assert.equal(sha(target), "0931cc4f7cdd044c6adce6002d9d71644e596fd3763cb44990344bee5d6ca5dc");
 });
 
 test("the vendored bundle imports no code from a URL", () => {
@@ -145,7 +147,7 @@ test("the vendored dialog never prints one version for an unidentified chip, nev
   assert.ok(code.includes("get _isNewerThanPage(){return this._isTargetBelowDevice&&!"), "no _isNewerThanPage (below the device, no allow_downgrade)");
   assert.ok(flat.includes("This page holds ${this._info.chipFamily} at ${this._targetVersion}`:r`This page installs ${this._targetVersion}`"), "no 'This page holds <chip> at X / This page installs X' headline");
   assert.ok(flat.includes("Your board runs ${this._info.version}, which is newer, so nothing is offered."), "no 'which is newer' explanation");
-  assert.ok(/\$\{this\._isSameVersion\|\|this\._isNewerThanPage\|\|this\._hasNoBuild\?"":/.test(code), "the Install/Update item is not guarded by _isSameVersion, _isNewerThanPage and _hasNoBuild");
+  assert.ok(/\$\{this\._isSameVersion\|\|this\._isNewerThanPage\|\|this\._hasNoBuild\|\|this\._isVersionUnknown\?"":/.test(code), "the Install/Update item is not guarded by _isSameVersion, _isNewerThanPage, _hasNoBuild and _isVersionUnknown");
   assert.ok(code.includes("${this._isSameVersion&&!this._hasNoBuild?"), "Erase User Data is not limited to a same-version board with a build");
   // C12 F2: only a manifest that says allow_downgrade: true gets "Downgrade", and its confirm text, never "update to"
   assert.ok(code.includes("get _isDowngrade(){return this._isTargetBelowDevice&&"), "no _isDowngrade getter");
@@ -156,10 +158,37 @@ test("the vendored dialog never prints one version for an unidentified chip, nev
   assert.ok(/=\w+&&this\._isDowngrade;/.test(code), "the confirm page's isDowngrade is not 'is an update and _isDowngrade'");
   assert.ok(/const \w+=\w+\?"downgrade to":\w+\?"update to":"install";/.test(code), "the confirm text does not pick 'downgrade to' / 'update to' / 'install'");
   assert.ok(/\$\{\w+\?"Downgrade":"Install"\}/.test(code), "the confirm button is not Downgrade / Install");
-  assert.ok(flat.includes("${this._versionLabel} is OLDER than the ${this._info.version} your board runs."), "the confirm text has no 'is OLDER' line");
+  assert.ok(flat.includes("${this._versionLabel} is OLDER than the ${this._deviceVersionText} your board runs."), "the confirm text has no 'is OLDER' line");
   // C12 F3: a chip the manifest has no build for is offered nothing
   assert.ok(flat.includes("This button has no firmware for ${this._info.chipFamily}"), "no 'no firmware for <chip>' line");
   assert.ok(code.includes("get _hasNoBuild()"), "no _hasNoBuild getter");
+});
+
+test("the vendored dialog fails closed on a version it cannot read, says so when the board sends none, and links only web addresses (C14 F2, F3, F4, F5)", () => {
+  const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  const code = read(path.join(vendorDir, dialog[0]));
+  const flat = code.replace(/\s+/g, " ");
+  // F3: strict semantic versions (semver.org's expression, one tolerated v / V), not "dotted numbers, anything else never newer"
+  assert.ok(code.includes("/^[vV]?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)"), "the version parser is not the strict semver expression");
+  assert.ok(!/\^v\?\(\\d\+\(\?:\\\.\\d\+\)\*\)/.test(code), "the lenient dotted-number parser is back");
+  // F2: the guard reads the board's version through a string check, and an answer without one prints "(version unknown)", never throws
+  assert.ok(/"string"==typeof \w+\?\w+\.exec\(\w+\):null/.test(code), "the parser does not check that the version is a string");
+  assert.ok(code.includes('get _reportedVersion(){') && code.includes('"(version unknown)"'), "no _reportedVersion / '(version unknown)' fallback");
+  // F3: what cannot be read is neither offered nor called newer: _isVersionUnknown needs both the board's and the target's version to parse
+  assert.ok(/get _isVersionUnknown\(\)\{return this\._isSameFirmware&&!this\._hasNoBuild&&!this\._isSameVersion&&\((\w+)=this\._manifest,(\w+)=this\._info\.chipFamily,(\w+)=this\._info\.version,![\w$]+\(\3\)\|\|![\w$]+\([\w$]+\(\1,\2\)\)\)/.test(code), "_isVersionUnknown is not 'same firmware, a build, not the same version, and the board or the target does not parse'");
+  assert.ok(flat.includes("This page cannot tell which version your board runs"), "no 'cannot tell which version' headline");
+  assert.ok(flat.includes('Your board reported ${void 0===this._reportedVersion?"no version":`"${this._reportedVersion}"`}, which this page cannot compare with the ${this._targetVersion} it installs here, so nothing is offered: it could not tell whether that would be a downgrade.'), "the unknown-version line is not the honest one");
+  // F4: no Improv answer in time -> its own line on the dashboard and again on the confirm page
+  const notice = "Your board did not say which version it runs (a blank board never does), so this page cannot check that it is not newer than this one. Install replaces whatever is on the board.";
+  assert.ok(code.includes(notice), "no notice text");
+  assert.ok(flat.includes('<div slot="headline">Version not reported</div> <div slot="supporting-text">${In}</div>'.replace("${In}", "${" + /(\w+)="Your board did not say/.exec(code)[1] + "}")), "the no-answer dashboard has no 'Version not reported' item");
+  assert.ok(flat.includes('${this._info?"":r`<br /><br />${' + /(\w+)="Your board did not say/.exec(code)[1] + "}`}"), "the confirm page does not repeat the notice for a board that sent no info");
+  // F5: a board-reported URL goes into an href only through the http(s) filter
+  assert.ok(/=\w+=>\{if\("string"==typeof \w+\)try\{const\{protocol:\w+\}=new URL\(\w+\);return"http:"===\w+\|\|"https:"===\w+\?\w+:void 0\}catch\{return\}\}/.test(code), "no http(s) filter");
+  assert.ok(/get _nextUrl\(\)\{var \w+;return \w+\(null===\(\w+=this\._client\)\|\|void 0===\w+\?void 0:\w+\.nextUrl\)\}/.test(code), "_nextUrl is not the filtered client.nextUrl");
+  assert.ok(flat.includes("href=${this._nextUrl}") && flat.includes("href=${this._deviceUrl}"), "a Visit Device link does not use the filtered URL");
+  assert.ok(!/href=\$\{this\._client\.nextUrl\}/.test(code), "the raw board-reported URL is in an href again");
+  assert.ok(!/\?\?this\._client\?\.networkState/.test(code), "the unfiltered network-state URL fallback is back");
 });
 
 test("the vendored chooser drops 'Keep current screen setting' after an erase and waits for a real pick (C12 F6)", () => {
