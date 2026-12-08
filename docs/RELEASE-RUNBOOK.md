@@ -208,7 +208,8 @@ into the commit message.
    print("held:", sorted(held), "at", hold["version"], "- served:", main["version"], "- fw/ builds:", sorted(fw["builds"]))
    EOF
    ```
-   Expected: `check_flasher_assets: OK - flasher serves X.Y.Z, ...` and
+   `check_flasher_assets.py` also fails when a firmware image outside `fw/hold/` has the bytes of one inside it (the held ESP8266
+   image sitting under a release name). Expected: `check_flasher_assets: OK - flasher serves X.Y.Z, ...` and
    `held: ['ESP8266'] at 0.3.3 - served: X.Y.Z - fw/ builds: ['esp32', 'esp32c3', 'esp32s3']`.
 4. The ESP Web Tools manifest `version` becomes X.Y.Z for all chips, but the held ESP8266 build keeps its own
    `"version": "0.3.3"` (it lives in `manifest-hold.json`; `--ewt-merge` carries the build over unchanged). The install dialog
