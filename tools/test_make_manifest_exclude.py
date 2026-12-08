@@ -91,20 +91,26 @@ def main():
         rc, log, m = run(tmp, "--no-factory", "--dist", dist)
         check("exit 0", rc == 0, log)
         builds = sorted((m or {}).get("builds", {}))
-        check("builds{} is esp32 + esp32c3 only", builds == ["esp32", "esp32c3"], builds)
+        check("builds{} is esp32 + esp32c3 + esp8266 (esp8266 is no longer excluded)", builds == ["esp32", "esp32c3", "esp8266"], builds)
+        check("esp32s3 is the only env left out", "esp32s3" not in builds and "esp8266" in builds, builds)
         check("channel is prod", (m or {}).get("channel") == "prod", m)
         check("each url is its own chip's app image",
               all((m or {}).get("builds", {}).get(e, {}).get("url", "").endswith("/firmware-%s.bin" % e)
-                  for e in ("esp32", "esp32c3")))
+                  for e in ("esp32", "esp32c3", "esp8266")))
+        check("the esp8266 entry is url + sha256 only (no factory, no rollout)",
+              sorted((m or {}).get("builds", {}).get("esp8266", {})) == ["sha256", "url"], m)
         check("excluded images are still copied for manual flashing",
               all(os.path.isfile(os.path.join(dist, "firmware-%s.bin" % e)) for e in ENVS))
-        check("the exclusion is logged", "esp32s3 left out" in log and "esp8266 left out" in log, log)
+        check("the exclusion is logged for esp32s3 only", "esp32s3 left out" in log and "esp8266 left out" not in log, log)
 
         print("the committed config says what the release relies on:")
         with open(CONFIG, encoding="utf-8") as f:
             cfg = json.load(f)
-        check("prod excludes esp32s3 and esp8266",
-              sorted(cfg["channels"]["prod"]["exclude_from_builds"]) == ["esp32s3", "esp8266"])
+        check("prod excludes esp32s3 only (esp8266 OTA is permanent from 0.4.35)",
+              sorted(cfg["channels"]["prod"]["exclude_from_builds"]) == ["esp32s3"])
+        check("the esp8266 reason text no longer says the chip is held",
+              "no automatic OTA to ESP32-S3 or ESP8266" not in cfg["channels"]["prod"].get("reason", "")
+              and "NOT excluded" in cfg["channels"]["prod"].get("reason", ""))
         check("test excludes nothing", cfg["channels"]["test"]["exclude_from_builds"] == [])
 
         print("--channel test:")
@@ -124,6 +130,12 @@ def main():
         check("factory image still merged",
               os.path.isfile(os.path.join(dist, "firmware-esp32s3-factory.bin")), log)
         check("builds{} empty for the excluded env", (m or {}).get("builds") == {}, m)
+
+        print("CI build-job shape: --only esp8266 (no factory image, one flash slot):")
+        rc, log, m = run(tmp, "--only", "esp8266", "--dist", dist, "--esptool", esptool, "--boot-app0", boot_app0)
+        check("exit 0", rc == 0, log)
+        check("builds{} carries the esp8266 entry", sorted((m or {}).get("builds", {})) == ["esp8266"], m)
+        check("no factory image is made for esp8266", not os.path.isfile(os.path.join(dist, "firmware-esp8266-factory.bin")))
 
         print("a config that names an unknown env is refused:")
         bad = os.path.join(tmp, "bad.json")
