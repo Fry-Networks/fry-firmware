@@ -9,10 +9,17 @@ the same ESP builds as `manifest.json` plus Raspberry Pi Pico W / Pico 2 W and B
 (not `fw/`), and the screen choices offered after an ESP32 / ESP32-S3 install (`screen_presets`).
 `manifest.json` itself stays ESP-only.
 
-## Boards that are not flashed from the ESP button
+The screen chooser exists only on the third button: the fork shows it only for chips that have an entry in the
+manifest's `screen_presets`, and only `manifest-fry.json` has any. The first two buttons install the same ESP32 /
+ESP32-S3 firmware without the chooser, and the board then auto-detects its screen.
 
-No binaries and no manifest entries exist for these here; the page only documents how to flash
-them with the release files from the GitHub releases page.
+ESP8266 is held at 0.3.3: `manifest.json` and `manifest-fry.json` list the same `fw/hold/` part as `manifest-hold.json`,
+so an ESP8266 gets 0.3.3 from every button even though those two manifests are labelled with the current version.
+
+## Boards that are not flashed from the ESP buttons
+
+The third button installs these (`boards/` files, listed in `manifest-fry.json`). The steps below are the manual
+fallback, using the release files from the GitHub releases page.
 
 ### Raspberry Pi Pico W / Pico 2 W (UF2 drag-and-drop)
 
