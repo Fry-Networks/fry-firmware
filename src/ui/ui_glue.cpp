@@ -99,8 +99,9 @@ using namespace fry;
 struct UiPrefs {
   cfg::DisplayMode mode = cfg::DisplayMode::Auto;
   uint8_t preset = 0;
-  bool i2cNone = false;   // dispI2cNone: an earlier boot found nothing on an idle I2C bus (disp::runBootProbe)
-  bool spiTried = false;  // dispSpiTried: the explicit-mode SPI candidate sweep has already run once
+  bool i2cNone = false;    // dispI2cNone: kI2cMissLimit consecutive boots found nothing on an idle I2C bus (disp::runBootProbe)
+  uint8_t i2cMisses = 0;   // dispI2cMiss: the streak so far
+  uint8_t spiTries = 0;    // dispSpiTried: explicit-mode SPI candidate sweeps started so far (at most kSpiSweepLimit)
 };
 
 #if defined(FRY_UI_BARE)
@@ -110,7 +111,8 @@ UiPrefs loadPrefs() { return UiPrefs(); }
 class KvProbeStore : public disp::ProbeStore {
  public:
   bool markI2cNone() override { return false; }
-  bool markSpiTried() override { return false; }
+  bool setI2cMisses(uint8_t) override { return false; }
+  bool setSpiTries(uint8_t) override { return false; }  // fail closed: this image never sweeps SPI candidates
   bool writePresetOnce(uint8_t) override { return false; }
 };
 
@@ -149,15 +151,18 @@ UiPrefs loadPrefs() {
   p.mode = (cfg::DisplayMode)b.mode;
   p.preset = b.preset;
   p.i2cNone = b.i2cNone;
-  p.spiTried = b.spiTried;
+  p.i2cMisses = b.i2cMisses;
+  p.spiTries = b.spiTries;
   return p;
 }
 
-// Persistence of the probe memory (namespace "fry_ui": the NEW keys dispI2cNone / dispSpiTried, and the write-once dispPreset).
+// Persistence of the probe memory (namespace "fry_ui": the NEW keys dispI2cNone / dispI2cMiss / dispSpiTried, and the write-once
+// dispPreset). Every method returns false when the value was not persisted; the policy treats a failed dispSpiTried write as "do not sweep".
 class KvProbeStore : public disp::ProbeStore {
  public:
-  bool markI2cNone() override { return flag(FRY_UI_KEY_I2C_NONE); }
-  bool markSpiTried() override { return flag(FRY_UI_KEY_SPI_TRIED); }
+  bool markI2cNone() override { return put(FRY_UI_KEY_I2C_NONE, 1); }
+  bool setI2cMisses(uint8_t n) override { return put(FRY_UI_KEY_I2C_MISS, n); }
+  bool setSpiTries(uint8_t n) override { return put(FRY_UI_KEY_SPI_TRIED, n); }
   bool writePresetOnce(uint8_t preset) override {
     KvStore kv;
     if (!kv.begin("fry_ui", false)) return false;
@@ -167,10 +172,10 @@ class KvProbeStore : public disp::ProbeStore {
   }
 
  private:
-  static bool flag(const char* key) {
+  static bool put(const char* key, uint8_t value) {
     KvStore kv;
     if (!kv.begin("fry_ui", false)) return false;
-    const bool ok = disp::putProbeFlag(kv, key);
+    const bool ok = disp::putProbeByte(kv, key, value);
     kv.end();
     return ok;
   }
@@ -495,13 +500,15 @@ extern "C" void fry_ui_setup(void) {
   } hook;
   hook.b = &bus;
   const uint8_t configuredPreset = preset;
-  // disp::runBootProbe = bootProbe + the memory rules (lib/fry_ui/display_boot_policy.h): the I2C negative cache, the one-shot SPI
-  // sweep and the write-once preset pin. A stored non-zero dispPreset is never cleared or replaced by any of it.
+  // disp::runBootProbe = bootProbe + the memory rules (lib/fry_ui/display_boot_policy.h): the I2C negative cache (3 consecutive idle
+  // empty boots), the SPI sweep (at most 3, fail-closed counter) and the write-once preset pin. A stored non-zero dispPreset is never
+  // cleared or replaced by any of it.
   disp::BootPrefs bp;
   bp.mode = (uint8_t)prefs.mode;
   bp.preset = prefs.preset;
   bp.i2cNone = prefs.i2cNone;
-  bp.spiTried = prefs.spiTried;
+  bp.i2cMisses = prefs.i2cMisses;
+  bp.spiTries = prefs.spiTries;
   disp::BootPlan plan;
   plan.effPreset = configuredPreset;
   plan.defaultI2c = defaultI2c;
