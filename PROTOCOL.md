@@ -342,9 +342,10 @@ kFryStatusKeyRequired    494d50524f56010429f127013101340134013601300005302e342e3
 - **Manifest additions** (section 6 shape unchanged): optional `"channel":"prod"|"test"`; a missing
   channel reads as `prod`. Firmware 0.4+ ignores a manifest whose channel is not its own.
 - **Left-out chips.** `builds` may omit an environment on purpose. The prod manifest omits the envs
-  listed in `tools/ota_channels.json` (from 0.4.0: `esp32s3`, `esp8266`), except an env the release
-  command line includes with `--include-env` (`release-fw.yml` does that for `esp8266` from 0.4.11,
-  with no rollout key; the config file still lists it). A board whose
+  listed in `tools/ota_channels.json` (0.4.0 to 0.4.34: `esp32s3`, `esp8266`; from 0.4.35 only
+  `esp32s3`, so ESP8266 is in the prod manifest by the config alone, with no rollout key), except an
+  env the release command line includes with `--include-env` (`release-fw.yml` does that for `esp32s3`;
+  make_manifest refuses the flag for an env the channel does not exclude). A board whose
   `FRY_BUILD_ENV` has no entry does not update, and never takes another chip's image; v0.3.1 and
   0.3.3 behave the same (`test/test_legacy_manifest_select`). Their images are still published for
   manual flashing.
@@ -491,15 +492,19 @@ AP restarted FRY-SETUP-<MAC6> after the failed join - /provision accepts a new a
 - **Key recovery.** A board that lost `fry/minerKey` but kept `fry/salt`, and whose key was never
   written by its owner (`keySrc` is not `user`), re-derives the same `SHA256(mac6 || salt)` key at
   boot. It never mints a new key and never re-derives an owner's key.
-- **Held chips.** 0.4.0 is not released for ESP32-S3 and ESP8266: not in any manifest and not
-  attached to any release; the web flasher keeps their 0.3.3 parts in `docs/flash/fw/hold/`
-  (`manifest-hold.json`). Since 0.4.11 ESP8266 is built, attached and in the prod manifest (no
-  rollout key). The 0.3.1/0.3.3 selection code selects that entry; the 0.3.x ESP8266 fleet is
-  bounded only by an operator-run hardware gate (esp6 gate a, 2026-10-22: the 0.3.3 boards completed
-  0 of 6 manifest checks, boot checks skipping at blk 32880 < 36864 and scheduled checks crashing or
-  ending HTTP -5), not by anything in the repo; a 0.3.x board that ever completes a check would take
-  the update. ESP32-S3 stays held, and the flasher keeps ESP8266 on its 0.3.3 parts until a
-  post-canary flasher commit.
+- **ESP8266 over the air (permanent from 0.4.35).** 0.4.0 was not released for ESP32-S3 and ESP8266;
+  the web flasher keeps ESP8266's 0.3.3 parts in `docs/flash/fw/hold/` (`manifest-hold.json`) until a
+  post-canary flasher commit. Since 0.4.11 ESP8266 is built and attached, and since 0.4.35 it is in
+  the prod manifest by the committed config (no `--include-env`, no rollout key), so every 0.4.x
+  ESP8266 board with a key updates over the air like the ESP32 family, except that it has ONE flash
+  slot and no rollback (a bad image is repaired only by a wired flash). The 0.3.1/0.3.3 selection code
+  selects the esp8266 entry (own image only, `test/test_legacy_manifest_select`); the 0.3.x ESP8266
+  fleet is bounded only by an operator-run hardware gate (esp6 gate a, 2026-10-22: the 0.3.3 boards
+  completed 0 of 6 manifest checks, boot checks skipping at blk 32880 < 36864 and scheduled checks
+  crashing or ending HTTP -5), not by anything in the repo; a 0.3.x board that ever completes a check
+  would take the update. The size ceiling is enforced in CI: the esp8266 image must stay below the
+  `eagle.flash.4m1m.ld` irom0 limit (1,044,464 bytes) with margin (`tools/test_esp8266_image_size.py`).
+  ESP32-S3 stays out of the first manifest step and is added by a second, explicit step.
 - **Serial lines added or changed:**
 
 ```
