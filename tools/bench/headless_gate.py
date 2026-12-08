@@ -333,11 +333,22 @@ def _confirms(line, ver):
     return bool(m) and m.group("v") == ver
 
 
+def offending(bad):
+    """The detail of a row that found lines it must not have: the count and the first line itself (redacted: a capture line may carry a key)."""
+    return "%d offending line(s); first: %s" % (len(bad), redact(bad[0]).strip()[:200]) if bad else "0 offending line(s)"
+
+
+WG1_ESP8266_REFUSAL = ("--bench-topology wg1 cannot be combined with --profile esp8266: the ESP8266 release gate (RELEASE-RUNBOOK step 3) needs a board that registers "
+                       "with the production hardwareapi; a refused register call (the wg1 bench topology) is not a way to pass it")
+
+
 def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolerance=2, lab_baseline=False, bench_topology=None):
     """texts: list of capture texts in time order. Returns Report.
     lab_baseline: the baseline image is a *_lab build, so its boot must show `[serial] ready` (also implied by a capture header with set_ota_url=yes). Not asked for the
     prod-like esp8266_test canary of RUNBOOK step 4. bench_topology="wg1": the bench boards register against the WG1 provisioning service (answers 404): the hwapi markers
     become REPORTED-N/A and the register outcome must merely be the same before and after the OTA; NOT proof of hwapi registration."""
+    if bench_topology == "wg1" and profile == "esp8266":
+        raise ValueError(WG1_ESP8266_REFUSAL)
     rep = Report()
     prof = PROFILES[profile]
     raw_lines = []
@@ -345,9 +356,6 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
         raw_lines.extend(clean(x) for x in t.splitlines())
     lines = [x for x in raw_lines if x.strip()]
     rep.info("capture", "%d lines in %d file(s), profile=%s mode=%s" % (len(lines), len(texts), profile, mode))
-    if bench_topology:
-        rep.note = ("bench topology %s: api: registered / poc: are REPORTED-N/A - this run is NOT proof of hwapi registration "
-                    "(the bench boards register against the WG1 provisioning service)" % bench_topology)
     lab_needed = lab_baseline or any(HDR_SET_URL.search(t) for t in texts)
 
     # 0. the secret rule applies to the capture itself
@@ -408,10 +416,10 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
                 "no confirmation line in the last boot (its last [health] up=%s). The capture probably ended inside the settle window: %s"
                 % ("%ds" % ups[-1] if ups else "none", SETTLE_HINT))
         bad = [x for s in boots[1:] for x in s["lines"] if OTA_BAD.search(x)]
-        rep.add("no rollback / strike / abort line after the update (boot-fail limit, ROLLBACK IMPOSSIBLE, no other OTA slot, ...)", not bad, "%d offending line(s)" % len(bad))
+        rep.add("no rollback / strike / abort line after the update (boot-fail limit, ROLLBACK IMPOSSIBLE, no other OTA slot, ...)", not bad, offending(bad))
     else:
         bad = [x for x in last["lines"] if OTA_BAD.search(x)]
-        rep.add("no rollback / strike / abort line in the last boot", not bad, "%d offending line(s)" % len(bad))
+        rep.add("no rollback / strike / abort line in the last boot", not bad, offending(bad))
 
     # 4. faults
     faults = [x for x in all_lines if FAULT.search(x)]
@@ -437,9 +445,24 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
     names = {"wifi": ("wifi connected", WIFI), "api": ("api: registered ... token=present", API), "poc": ("poc: slot=<n> put=2xx lease=true", POC),
              "wg": ("wg: handshake ok", WG), "socks5": ("socks5: relay listening <ip>:1080", SOCKS)}
     wg1 = bench_topology == "wg1"
+
+    def outcomes(seg):
+        res = set()
+        for x in seg["lines"]:
+            m = REG_OUTCOME.search(x)
+            if m:
+                res.add("registered" if m.group("ok") else ("rejected http=%s" % m.group("rej") if m.group("rej") is not None else "failed http=%s" % m.group("fail")))
+        return res
+    # wg1 only excuses the hwapi rows while NO boot of the capture registered: a board that registers must show its token and its PoC like any other (review B7 F3)
+    wg1_mask = wg1 and not any("registered" in outcomes(sg) for sg in boots)
+    if wg1_mask:
+        rep.note = ("bench topology wg1: api: registered / poc: are REPORTED-N/A - this run is NOT proof of hwapi registration "
+                    "(the bench boards register against the WG1 provisioning service)")
+    elif wg1:
+        rep.note = "bench topology wg1: the capture shows `api: registered`, so api: and poc: are judged like any capture (no N/A rows)"
     for key in prof["markers"]:
         label, rx = names[key]
-        if wg1 and key in ("api", "poc"):
+        if wg1_mask and key in ("api", "poc"):
             rep.na("last boot: %s" % label, "wg1 bench topology: the register call goes to the WG1 provisioning service, which answers 404 - not asked, and not proof of hwapi registration")
             continue
         hits = [rx.search(x) for x in last["lines"] if rx.search(x)]
@@ -450,13 +473,6 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
             ok = any(200 <= int(h.group("put")) < 300 and h.group("lease") == "true" for h in hits)
         rep.add("last boot: %s" % label, ok, "marker not seen%s" % (" (or put not 2xx / lease not true)" if key == "poc" else ""))
     if wg1:
-        def outcomes(seg):
-            res = set()
-            for x in seg["lines"]:
-                m = REG_OUTCOME.search(x)
-                if m:
-                    res.add("registered" if m.group("ok") else ("rejected http=%s" % m.group("rej") if m.group("rej") is not None else "failed http=%s" % m.group("fail")))
-            return res
         new_out = outcomes(last)
         if mode == "ota":
             old_out = outcomes(first)
@@ -465,7 +481,7 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
                     % (first["ver"], sorted(old_out) or "none", last["ver"], sorted(new_out) or "none"))
         else:
             rep.add("wg1 topology: the last boot shows a register outcome line (api: registered / register rejected http=N / registration failed http=N)", bool(new_out), "no `api:` register line")
-    if mode == "ota" and wg1:
+    if mode == "ota" and wg1_mask:
         rep.na("PoC before the OTA", "wg1 bench topology: no hwapi, no `poc:` lines")
     elif mode == "ota":
         pre = [POC.search(x) for s in boots[:-1] for x in s["lines"] if POC.search(x)]
@@ -1117,9 +1133,51 @@ def selftest(fw_root=None):
     for name, fn, expect in wg1_muts:
         r = verdict(fn(w), bench_topology="wg1")
         report("control (wg1 topology): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
-    for prof in ("esp32c3", "esp8266"):
-        r = verdict(golden(prof, topology="wg1"), prof, bench_topology="wg1")
-        report("wg1 topology: the %s profile passes a healthy 404-register capture" % prof, not r.failed and any(x[1] == "N/A" for x in r.rows), str([x[0][:50] for x in r.failed]))
+    r = verdict(golden("esp32c3", topology="wg1"), "esp32c3", bench_topology="wg1")
+    report("wg1 topology: the esp32c3 profile passes a healthy 404-register capture", not r.failed and any(x[1] == "N/A" for x in r.rows), str([x[0][:50] for x in r.failed]))
+    # review B7 F4 / B6-3: the ESP8266 release gate is not a wg1 gate
+    try:
+        analyze_text([golden("esp8266", topology="wg1")], "esp8266", "ota", "0.4.34", "0.4.35", lab_baseline=True, bench_topology="wg1")
+        refused = None
+    except ValueError as ex:
+        refused = str(ex)
+    report("wg1 topology with --profile esp8266 is REFUSED (ValueError naming the profile and the production hardwareapi), not judged",
+           refused is not None and "esp8266" in refused and "production hardwareapi" in refused, refused)
+    r = verdict(golden("esp8266"), "esp8266")
+    report("control: the esp8266 profile without the topology flag still passes a healthy registered capture", not r.failed, str([x[0][:50] for x in r.failed]))
+    # review B7 F3: wg1 does not mask a token / PoC regression on a board that DOES register
+    reg = golden("esp32")
+    r = verdict(reg, bench_topology="wg1")
+    report("wg1 flag + a capture where the board registered: api: and poc: are judged like any capture (PASS rows, no N/A) and the note says so",
+           not r.failed and not any(x[1] == "N/A" for x in r.rows) and any(x[1] == "PASS" and x[0].startswith("last boot: api") for x in r.rows)
+           and any(x[1] == "PASS" and x[0].startswith("last boot: poc") for x in r.rows) and "judged like any capture" in (r.note or ""), str([x[0][:50] for x in r.failed] + [(r.note or "")[:60]]))
+    for name, bad_reg, expect in (
+            ("token=absent on the new boot", mutate_last(reg, "token=present", "token=absent"), "last boot: api"),
+            ("poc put=500 lease=false on the new boot", mutate_last(reg, fw_line("poc", 3, 200, "true"), fw_line("poc", 3, 500, "false")), "last boot: poc"),
+            ("no poc line on the new boot", mutate_last(reg, fw_line("poc", 3, 200, "true") + "\n", ""), "last boot: poc"),
+            ("the old boot was rejected (404), the new boot registered", mutate(reg, fw_line("api_ok", "abcd1234ef", "present") + "\n" + fw_line("poc", 3, 200, "true") + "\n",
+                                                                               fw_line("api_rejected", 404, 12, "registration refused by the server", "", 3600) + "\n"), "register outcome")):
+        r = verdict(bad_reg, bench_topology="wg1")
+        report("control (wg1 flag, board registers): %s -> FAIL on %r" % (name, expect), any(expect in x[0] for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
+    rej404 = fw_line("api_rejected", 404, 12, "registration refused by the server", "", 3600)
+    ok_pair = fw_line("api_ok", "abcd1234ef", "present") + "\n" + fw_line("poc", 3, 200, "true") + "\n"
+    r_a = verdict(mutate(reg, ok_pair, rej404 + "\n"), bench_topology="wg1")  # the FIRST boot rejected, the new boot registered
+    r_b = verdict(mutate_last(reg, ok_pair, rej404 + "\n"), bench_topology="wg1")  # the first boot registered, the NEW boot rejected
+    report("wg1 flag, mixed captures (one boot registered, the other was rejected): no N/A rows (the hwapi rows are judged), and the outcome row fails",
+           not any(x[1] == "N/A" for x in r_a.rows + r_b.rows) and any("register outcome" in x[0] for x in r_a.failed) and any("register outcome" in x[0] for x in r_b.failed)
+           and any(x[0].startswith("last boot: api") for x in r_b.failed), str([x[0][:40] for x in r_a.failed + r_b.failed]))
+    # review B6-2: the strike row prints the offending line
+    strike = "ota: previous image keeps strikes for 0.4.35: yes, earlier attempt reached the API: no"
+    confirmed_line = fw_line("ota_confirmed", "0.4.35") + "\n"
+    r = verdict(mutate_last(g, confirmed_line, strike + "\n" + confirmed_line))
+    srow = [x for x in r.failed if x[0].startswith("no rollback / strike / abort line")]
+    report("the strike row names the offending line itself, not only a count", bool(srow) and "keeps strikes for 0.4.35: yes" in srow[0][2] and "1 offending line(s)" in srow[0][2], str(srow)[:200])
+    r = verdict(mutate_last(g, confirmed_line, strike + " FEM-" + "Z" * 32 + "\n" + confirmed_line))
+    srow = [x for x in r.failed if x[0].startswith("no rollback / strike / abort line")]
+    report("...and the printed line is redacted (a capture line that carries a miner key never reaches the report)", bool(srow) and "Z" * 8 not in srow[0][2] and "FEM-<redacted>" in srow[0][2], str(srow)[:200])
+    r = verdict(mutate_last(g, confirmed_line, strike + "\n" + confirmed_line), mode="boot")
+    srow = [x for x in r.failed if x[0].startswith("no rollback / strike / abort line in the last boot")]
+    report("...also in boot mode", bool(srow) and "keeps strikes for 0.4.35: yes" in srow[0][2], str(srow)[:200])
     r = verdict(w, mode="boot", bench_topology="wg1")
     report("wg1 topology (mode boot): a register outcome line on the last boot is asked for and found", not r.failed and any("shows a register outcome" in x[0] and x[1] == "PASS" for x in r.rows),
            str([x[0][:50] for x in r.failed]))
@@ -1244,6 +1302,9 @@ def selftest(fw_root=None):
         rc_a, _ = cli(td, "m.log", golden("esp32", ms_new=10), *o32)
         rc_b, out_b = cli(td, "m.log", golden("esp32", ms_new=10), *o32, "--ms-tolerance", "10")
         report("cli: --ms-tolerance reaches the analysis (a probe 6 ms slower fails at the default 2, passes at 10)", rc_a == 1 and rc_b == 0, (rc_a, rc_b, out_b[-200:]))
+        rc_a, out_a = cli(td, "e.log", golden("esp8266", topology="wg1"), *o8, "--lab-baseline", "--bench-topology", "wg1")
+        report("cli: --bench-topology wg1 with --profile esp8266 exits 2 with a REFUSED message and judges nothing (no RESULT line)",
+               rc_a == 2 and "REFUSED" in out_a and "production hardwareapi" in out_a and "RESULT" not in out_a, (rc_a, out_a[-200:]))
         rc_a, out_a = cli(td, "n.log", golden("esp32"), "--profile", "esp32", "--mode", "ota", "--to", "0.4.35")
         report("cli: --mode ota without --from is refused (exit 2), nothing is judged", rc_a == 2 and "RESULT" not in out_a, (rc_a, out_a[-200:]))
     with open(os.path.realpath(__file__), encoding="utf-8") as me:
@@ -1305,7 +1366,11 @@ def main():
         except OSError as e:
             print("cannot read %s: %s" % (p, e))
             return 2
-    rep = analyze_text(texts, a.profile, a.mode, a.ver_from, a.ver_to, a.min_health, a.ms_tolerance, a.lab_baseline, a.bench_topology)
+    try:
+        rep = analyze_text(texts, a.profile, a.mode, a.ver_from, a.ver_to, a.min_health, a.ms_tolerance, a.lab_baseline, a.bench_topology)
+    except ValueError as ex:
+        print("REFUSED: %s" % ex)
+        return 2
     render(rep)
     return 1 if rep.failed else 0
 

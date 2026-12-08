@@ -18,10 +18,13 @@ How the active slot is derived (ESP-IDF bootloader rules, from the partition tab
   * an otadata entry is {u32 seq, u8 label[20], u32 state, u32 crc}; it counts only if seq != 0xFFFFFFFF and
     crc == crc32(seq, init 0xFFFFFFFF) (zlib.crc32 of the 4 seq bytes with start value 0xFFFFFFFF, the form esp-idf and otatool use);
   * of the entries that count, the highest seq wins: slot = (seq - 1) % number of ota_N partitions, taken from the table;
-  * no entry counts (blank or corrupt): the bootloader boots the factory app if the table has one, else ota_0 (basis=default);
+  * both sectors blank (the board never OTA'd): the bootloader boots the factory app if the table has one, else ota_0 (basis=default);
+  * otadata that is NOT blank but has no entry with a valid CRC (corrupt, or a bad read): the boot state is unknown, so REFUSE (exit 3),
+    never "ota_0" - a board in that state may not even boot, and the owner restores otadata, never the bench;
   * the answer is only safe to write to when the state is VALID or UNDEFINED. NEW, PENDING_VERIFY, INVALID and ABORTED mean the board is
-    on probation or rolling back: the tool still prints the facts but exits 3 (REFUSE) - let the image confirm, or re-read after a boot.
+    on probation or rolling back: the tool exits 3 (REFUSE) - let the image confirm, or re-read after a boot.
 Exit codes: 0 = active slot printed and safe to write; 2 = unreadable or malformed dumps (nothing is guessed); 3 = REFUSE (state above).
+A REFUSE prints NOTHING on stdout (no `active_offset=` line a script could parse and write to): the reason and the facts go to stderr.
 """
 import argparse
 import hashlib
@@ -111,10 +114,11 @@ def active_slot(table, otadata, otadata_offset=OTADATA_OFFSET):
         raise SlotError("the table has otadata but no ota_N app partition")
     counted = [(e, s) for s, e in enumerate(otadata) if e["valid"]]
     if not counted:
-        blank = all(e["blank"] for e in otadata)
         target = factory or apps[0]
-        return pick(target, "default", note="otadata is %s: the bootloader boots %s" % ("blank (never OTA'd)" if blank else "present but no entry has a valid CRC",
-                                                                                      "the factory app" if factory else "ota_0"))
+        if all(e["blank"] for e in otadata):
+            return pick(target, "default", note="otadata is blank (never OTA'd): the bootloader boots %s" % ("the factory app" if factory else "ota_0"))
+        return pick(target, "corrupt-otadata", refuse="otadata is not blank but no entry has a valid CRC (corrupt, or a bad read): the boot state is unknown, so no slot is "
+                    "named. Power-cycle and read the dumps again; if it stays like this the owner restores otadata - never erase or write it from the bench")
     best, sector = max(counted, key=lambda t: (t[0]["seq"], t[1]))
     idx = (best["seq"] - 1) % len(apps)
     part = apps[idx]
@@ -147,8 +151,8 @@ def run(a):
         return 2
     if r["refuse"]:
         print("ota_slot: REFUSE: %s" % r["refuse"], file=sys.stderr)
-        if not a.offset_only:
-            print(describe(r))
+        print("ota_slot: facts: slot=%s seq=%s state=%s otadata_sector=%s basis=%s (no offset is printed on a refusal)"
+              % (r["slot"], "-" if r["seq"] is None else r["seq"], r["state"] or "-", "-" if r["sector"] is None else r["sector"], r["basis"]), file=sys.stderr)
         return 3
     if r["note"]:
         print("ota_slot: note: %s" % r["note"], file=sys.stderr)
@@ -223,11 +227,19 @@ def selftest():
     r = slot(FACTORY, sector(None), sector(None))
     report("blank otadata with a factory app in the table -> the factory app", (r["offset"], r["slot"], r["basis"]) == (0x10000, "factory", "default"), r)
     r = slot(MIN_SPIFFS, sector(2, crc=0x12345678), sector(None))
-    report("a lone entry with a bad CRC does not count -> default app0", (r["basis"], r["offset"]) == ("default", 0x10000) and "no entry has a valid CRC" in r["note"], r)
+    report("a lone entry with a bad CRC is not blank and not valid -> REFUSE (corrupt otadata), not ota_0", (r["basis"], r["refuse"] is not None) == ("corrupt-otadata", True) and "no entry has a valid CRC" in r["refuse"], r)
     r = slot(MIN_SPIFFS, sector(1), sector(2, crc=0))
     report("the NEWEST entry has a bad CRC: it is ignored, the older valid one (seq 1 -> app0) decides", (r["offset"], r["seq"], r["sector"]) == (0x10000, 1, 0), r)
     r = slot(MIN_SPIFFS, sector(5, crc=0), sector(None))
-    report("seq 5 with a wrong CRC is no entry at all (default, not app0 by (5-1)%2)", r["basis"] == "default", r)
+    report("seq 5 with a wrong CRC is no entry at all: REFUSE (not app0 by (5-1)%2, not the default)", r["basis"] == "corrupt-otadata" and r["refuse"] is not None, r)
+    r = slot(FACTORY, sector(2, crc=0x12345678), sector(None))
+    report("corrupt otadata is REFUSED with a factory app in the table too", r["basis"] == "corrupt-otadata" and r["refuse"] is not None, r)
+    r = slot(MIN_SPIFFS, sector(2, crc=0), sector(7, crc=0))
+    report("two corrupt entries (neither valid) -> REFUSE", r["refuse"] is not None, r)
+    r = slot(MIN_SPIFFS, b"\x00" * OTADATA_SECTOR, sector(None))
+    report("a sector of zeros next to a blank one is not blank -> REFUSE", r["refuse"] is not None and r["basis"] == "corrupt-otadata", r)
+    r = slot(MIN_SPIFFS, sector(None), sector(None))
+    report("control: two blank sectors still give the default (no refusal)", r["refuse"] is None and r["basis"] == "default", r)
 
     for st, name in ((0, "NEW"), (1, "PENDING_VERIFY"), (3, "INVALID"), (4, "ABORTED")):
         r = slot(MIN_SPIFFS, sector(1), sector(2, state=st))
@@ -284,7 +296,12 @@ def selftest():
         code, out, err = cli("--table", tp, "--otadata", busy_od, "--offset-only")
         report("cli: a REFUSE exits 3 and prints nothing on stdout under --offset-only (nothing to capture into a write command)", code == 3 and out == "" and "REFUSE" in err, (code, out, err))
         code, out, err = cli("--table", tp, "--otadata", busy_od)
-        report("cli: a REFUSE without --offset-only exits 3, prints the facts and the reason", code == 3 and "active_offset=0x1f0000" in out and "REFUSE" in err, (code, out, err))
+        report("cli: a REFUSE without --offset-only exits 3 and prints NOTHING on stdout (no active_offset= line to parse); the reason and the facts are on stderr",
+               code == 3 and out == "" and "active_offset" not in out and "REFUSE" in err and "state=PENDING_VERIFY" in err and "0x1f0000" not in err, (code, out, err))
+        code, out, err = cli("--table", tp, "--otadata", put("od-garbage.bin", b"\x00" * OTADATA_LEN))
+        report("cli: corrupt (non-blank, all invalid) otadata exits 3, nothing on stdout, the reason says corrupt", code == 3 and out == "" and "not blank" in err and "no entry has a valid CRC" in err, (code, out, err))
+        code, out, err = cli("--table", tp, "--otadata", put("od-garbage2.bin", b"\x00" * OTADATA_LEN), "--offset-only")
+        report("cli: ... also with --offset-only (nothing to capture into a write command)", code == 3 and out == "", (code, out, err))
         code, out, err = cli("--table", tp, "--otadata", put("od-short.bin", sector(1)))
         report("cli: a malformed dump exits 2 with a message, no offset", code == 2 and out == "" and "otadata dump" in err, (code, out, err))
         code, out, err = cli("--table", os.path.join(td, "missing.bin"), "--otadata", ok_od)
