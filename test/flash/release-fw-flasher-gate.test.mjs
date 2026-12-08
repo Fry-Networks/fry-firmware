@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { build, gateScript, root, withSandbox } from "./_gate-sandbox.mjs";
+import { build, flasherVersion, gateScript, root, sha256, withSandbox } from "./_gate-sandbox.mjs";
 
 const SCRIPT = gateScript();
 const flasherJob = () => {
@@ -43,14 +43,14 @@ test("one step runs the checker and then the inline script, under set -eu, in th
   const job = flasherJob();
   assert.equal((job.match(/\n {8}run: \|\n/g) ?? []).length, 1, "one run step");
   assert.ok(job.includes("          set -eu\n"), "set -eu");
-  const checkerAt = job.indexOf("python3 tools/check_flasher_assets.py --expect-version \"$served\"");
+  const checkerAt = job.indexOf("python3 tools/check_flasher_assets.py --expect-version \"$FLASHER_VERSION\"");
   assert.ok(checkerAt >= 0 && checkerAt < job.indexOf("python3 - <<'EOF'"), "the checker runs before the script (and runs at all)");
   const yml = readFileSync(path.join(root, ".github/workflows/release-fw.yml"), "utf8");
   assert.match(yml, /\n  release:\n(?:.*\n)*?    needs: \[[^\]]*flasher-assets[^\]]*\]/, "release needs flasher-assets");
 });
 
 test("the repo's own tree passes the gate script", () => {
-  const r = spawnSync("python3", ["-I", "-"], { input: SCRIPT, cwd: root, encoding: "utf8" });
+  const r = spawnSync("python3", ["-I", "-"], { input: SCRIPT, cwd: root, encoding: "utf8", env: { ...process.env, FLASHER_VERSION: flasherVersion() } });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^held: \['ESP8266'\] at 0\.3\.3 - served: /);
 });
@@ -151,4 +151,62 @@ test("tools/test_release_fw_esp32s3.py: every literal it pins in release-fw.yml 
     const text = q.slice(1, -1).replace(/\\(.)/g, (_, c) => (c === "n" ? "\n" : c));
     assert.equal(wf.includes(text), !negated, `${negated ? "forbidden" : "pinned"} text ${negated ? "is in" : "is not in"} release-fw.yml: ${text.slice(0, 120)}`);
   }
+});
+
+// Review C16-12 (round 8): the expectation of both gates was `served=$(python3 -c ... docs/flash/manifest.json ...)`, the version of the
+// very file under test: a consistent edit of every manifest (to a prerelease, or back to an older release) passed (C16 A16, A17). It is
+// now a literal committed in the job's env, edited in the move commit. It cannot be the tag: the flasher legitimately lags it.
+test("C16-12: the version the gates expect is a literal of the job's env, not read from the manifests it guards", () => {
+  const job = flasherJob();
+  assert.match(job, /\n {8}env:\n(?: {10}#.*\n)+ {10}FLASHER_VERSION: "\d+\.\d+\.\d+"\n {8}run: \|\n/);
+  assert.ok(!/served=\$\(/.test(job), "the checker's expectation is no longer read from docs/flash/manifest.json");
+  assert.ok(!/--expect-version "\$served"/.test(job));
+  assert.ok(SCRIPT.includes('FLASHER = os.environ.get("FLASHER_VERSION", "")'), "the inline script reads the same literal");
+});
+
+test("C16-12: the literal is the version docs/flash/manifest.json serves today (the move commit changes both, or the node suite is red)", () => {
+  const served = JSON.parse(readFileSync(path.join(root, "docs/flash/manifest.json"), "utf8")).version;
+  assert.equal(flasherVersion(), served);
+  assert.match(served, /^\d+\.\d+\.\d+$/, "a prerelease or build suffix is not served as a release");
+});
+
+test("C16-12: a gate run for another version than the literal fails on the unchanged tree (the version is no longer tautological)", withSandbox(({ gate, checker }) => {
+  for (const v of ["0.4.33", "0.4.35", "0.4.34-rc1"]) {
+    const g = gate({ FLASHER_VERSION: v });
+    assert.notEqual(g.status, 0, v);
+    const c = checker(v);
+    assert.equal(c.status, 1, v);
+  }
+  const unset = gate({ FLASHER_VERSION: "" });
+  assert.notEqual(unset.status, 0);
+  assert.match(unset.stderr, /\[version\] FLASHER_VERSION '' is not a plain X\.Y\.Z/);
+  assert.match(checker("0.4.34-rc1").stderr, /\[version\] the version the flasher may serve is '0\.4\.34-rc1', it must be a plain X\.Y\.Z/);
+}));
+
+test("C16-05/07: the PIN table of the inline script is the PINNED table of the checker, entry for entry, and both match the committed files", () => {
+  const py = readFileSync(path.join(root, "tools/check_flasher_assets.py"), "utf8");
+  const pinned = Object.fromEntries([...(/PINNED = \{\n([\s\S]*?)\n\}/.exec(py)?.[1] ?? "").matchAll(/"([^"]+)": "([0-9a-f]{64})"/g)].map((m) => [m[1], m[2]]));
+  const pin = Object.fromEntries([...(/PIN = \{\n([\s\S]*?)\n\}/.exec(SCRIPT)?.[1] ?? "").matchAll(/"([^"]+)": "([0-9a-f]{64})"/g)].map((m) => [m[1], m[2]]));
+  assert.equal(Object.keys(pinned).length, 10, "3 bootloaders, 3 partition tables, 3 boot_app0, the RBL");
+  assert.deepEqual(pin, pinned);
+  for (const [rel, sha] of Object.entries(pinned)) assert.equal(sha256(readFileSync(path.join(root, "docs/flash", rel))), sha, rel);
+});
+
+test("C16-02: manifest-hold.json is pinned like the other two buttons: prompt_erase true, a wait of 1..120 (a node pin next to the gates' own)", () => {
+  for (const f of ["manifest.json", "manifest-fry.json", "manifest-hold.json"]) {
+    const m = JSON.parse(readFileSync(path.join(root, "docs/flash", f), "utf8"));
+    assert.equal(m.new_install_prompt_erase, true, f);
+    assert.ok(Number.isInteger(m.new_install_improv_wait_time) && m.new_install_improv_wait_time >= 1 && m.new_install_improv_wait_time <= 120, f);
+  }
+});
+
+// Review C16-12: the node job runs after the push (the Pages deploy) with `contents: read`, on a pinned node major, and `[skip ci]` in the
+// move commit would skip it: the runbook says so.
+test("C16-12: build.yml's flasher-node-tests job has a read-only token and a pinned node major; the runbook forbids [skip ci] in the move commit", () => {
+  const yml = readFileSync(path.join(root, ".github/workflows/build.yml"), "utf8");
+  const job = /\n {2}flasher-node-tests:\n([\s\S]*?)\n {2}[a-z-]+:\n/.exec(yml)?.[1] ?? "";
+  assert.match(job, /\n {4}permissions:\n {6}contents: read\n/);
+  assert.match(job, /- uses: actions\/setup-node@v\d+\n\s+with:\n\s+node-version: '\d+'\n/);
+  const runbook = readFileSync(path.join(root, "docs/RELEASE-RUNBOOK.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(runbook.includes("Do NOT put `[skip ci]` / `[ci skip]` in the move commit's message"), "runbook: no [skip ci] in the move commit");
 });

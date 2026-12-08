@@ -33,11 +33,12 @@ test("mutant: a manifest-fry.json part with a wrong sha256 stops the block at th
   assert.doesNotMatch(r.stdout, /fw\/ builds:/, "the block must stop at the first failure, not carry on to the end");
 }));
 
-test("mutant: fw/manifest.json lists a build the flasher must not serve -> the block's own script fails", withSandbox((s) => {
+test("mutant: fw/manifest.json lists a build the flasher must not serve -> the block stops (round 8: at the checker, which reads that file now)", withSandbox((s) => {
   const fw = s.j("fw/manifest.json");
   fw.builds.esp8266 = { ...fw.builds.esp32 };
   s.w("fw/manifest.json", fw);
   const r = runRunbookGate(s);
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /AssertionError: \['esp32', 'esp32c3', 'esp32s3', 'esp8266'\]/);
+  assert.match(r.stderr, /\[ota\] fw\/manifest\.json builds are \['esp32', 'esp32c3', 'esp32s3', 'esp8266'\], expected exactly \['esp32', 'esp32c3', 'esp32s3'\]/);
+  assert.doesNotMatch(r.stdout, /fw\/ builds:/);
 }));

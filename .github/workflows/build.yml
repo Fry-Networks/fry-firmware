@@ -107,14 +107,24 @@ jobs:
   # push (and on every PR). The suite includes the release gates run on the tree itself (test/flash/release-fw-flasher-gate.test.mjs,
   # test/flash/check-flasher-assets-held.test.mjs) and C14's 21 mutants of the flasher tree against both
   # (test/flash/flasher-gates-all-manifests.test.mjs), next to the page and manifest tests.
+  #
+  # It cannot publish anything (read-only token) and it is in no `needs`: it runs AFTER the push, and the push to main is the Pages
+  # deploy, so it is the second line, not the first. The first is the local gate of the runbook (section 5, step 3). A commit message with
+  # `[skip ci]` / `[ci skip]` skips this job: the flasher move commit must not carry either (review C16-12).
   flasher-node-tests:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Flasher node tests
         run: node --test test/flash/*.test.mjs
