@@ -494,8 +494,9 @@ AP restarted FRY-SETUP-<MAC6> after the failed join - /provision accepts a new a
   boot. It never mints a new key and never re-derives an owner's key.
 - **ESP8266 over the air (permanent from 0.4.35).** 0.4.0 was not released for ESP32-S3 and ESP8266;
   the web flasher keeps ESP8266's 0.3.3 parts in `docs/flash/fw/hold/` (`manifest-hold.json`) until a
-  post-canary flasher commit. Since 0.4.11 ESP8266 is built and attached, and since 0.4.35 it is in
-  the prod manifest by the committed config (no `--include-env`, no rollout key), so every 0.4.x
+  post-canary flasher commit. Since 0.4.11 ESP8266 is built, attached and in every `fw-v*` prod manifest (via
+  `--include-env esp8266` in `release-fw.yml`); since 0.4.35 it is in the prod manifest by the committed config (no
+  `--include-env`, no rollout key), so every 0.4.x
   ESP8266 board with a key updates over the air like the ESP32 family, except that it has ONE flash
   slot and no rollback (a bad image is repaired only by a wired flash). The 0.3.1/0.3.3 selection code
   selects the esp8266 entry (own image only, `test/test_legacy_manifest_select`); the 0.3.x ESP8266

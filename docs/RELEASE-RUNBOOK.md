@@ -59,24 +59,42 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
    [ "$size" -le $((1044464 - 65536)) ] && echo "size $size <= 978928" || { echo "TOO BIG: $size > 978928"; exit 1; }
    ```
    The size bound is the irom0 limit (1,044,464) minus the 64 KiB margin of `tools/test_esp8266_image_size.py`.
-   Then, on the bench (the LAN OTA tools: `serve_manifest.py`, `headless_gate.py`, procedure in
-   `lan_ota_server.md` next to them), with a bench ESP8266 running **0.4.34** (`esp8266_lab` build or a prod board):
-   serve exactly that file, `serve_manifest.py --bind <LAN-IP> --allow-client <board-IP> --version X.Y.Z --image esp8266=draft-assets/firmware-esp8266.bin`
-   (it refuses a public bind address and an image that does not contain the version string), let the board
-   take it over the air, capture the serial log, and require
-   `headless_gate.py analyze --profile esp8266` to print PASS (the new `software_version` after exactly one
-   reboot, no rollback / strike / abort line; the ESP8266 has no rollback, so the gate is the only check).
-   Record the image sha256 and the PASS line in the release notes. A mismatch, an oversized image or a FAIL
-   stops the release: the draft stays a draft, do not run step 5.
+   Then, on the bench, with the LAN OTA tools `tools/bench/serve_manifest.py` and `tools/bench/headless_gate.py` (full procedure:
+   `docs/BENCH-OTA.md`; both have offline selftests that run in CI). The bench board is an **`esp8266_lab` build** running the previous
+   release `<from>`: only lab builds understand the `set_ota_url` serial command, so a prod board cannot be pointed at the LAN
+   server and cannot be used for this gate.
+   1. Serve exactly the downloaded file:
+      `python3 tools/bench/serve_manifest.py --bind <LAN-IP> --allow-client <board-IP> --version X.Y.Z --image esp8266=draft-assets/firmware-esp8266.bin`
+      (it refuses a public bind address and an image that does not carry the version as a NUL-delimited string).
+   2. Capture while the board takes it over the air:
+      `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url http://<LAN-IP>:8765/manifest.json`.
+   3. Require PASS from
+      `python3 tools/bench/headless_gate.py analyze <log> --profile esp8266 --mode ota --from <from> --to X.Y.Z`
+      (`--from` / `--to` are mandatory parameters, there is no default version: exactly one apply, exactly one boot of the new image, no
+      rollback / strike / abort line; the ESP8266 has no rollback, so this gate is the only check).
+   4. **Restore the bench board.** It now runs the draft's PROD image, which has no `set_ota_url`, and still holds the plain-http LAN URL
+      in NVS: re-flash the `<from>` lab image (`esptool ... write_flash 0x0`), then
+      `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url "" --seconds 60` to restore the compiled default URL.
+      Never leave a bench board on a LAN URL.
+   Record the image sha256, the PASS line and the coverage limit in the release notes: the bench is plain http with its own compact
+   manifest, so it proves download, sha check, apply, reboot, version guard and confirm on the exact bytes, but not the HTTPS / BearSSL
+   path, the GitHub redirect, or a device reading the full prod manifest (the 4096-byte cap assertions and the `blk >= 29808` marker
+   stand in for that). A mismatch, an oversized image or a FAIL stops the release: the draft stays a draft, do not run step 5.
 4. **Canary.** From the tag (`--ref` takes a branch or tag, not a SHA; the dispatch only works once
    test-channel.yml is on the default branch): `gh workflow run test-channel.yml --repo $REPO --ref fw-vX.Y.Z -f fault=0`
    (the `ota-test` prerelease must exist and stay a prerelease; the job refuses if
    `releases/latest` is `ota-test`). Bench boards run the `*_test` images and read only `ota-test`.
-   Run the canary journeys (a fresh flash, an OTA from 0.3.x, a rollback with `fault=1`/`2`/`3`).
+   Run the canary journeys (a fresh flash, an OTA from 0.3.x, a rollback with `fault=1`/`2`/`3`). The ESP32 family has all three. For
+   the ESP8266 only one exists: flash an older `esp8266_test` build, let it take `ota-test`, and require
+   `headless_gate.py analyze --profile esp8266 --mode ota --from <older> --to X.Y.Z` to PASS (0.3.x boards cannot read the test channel and a
+   fault image is refused for the ESP8266, which has one slot and no rollback).
    Preconditions before the next step: hardwareapi healthy (a transport-level outage rolls every
    pending board back after 20 min of Wi-Fi and 0.3.x re-downloads), the ops tripwire owner
    warned, and the kill switch of section 2 rehearsed once on a fork.
-5. **Publish.** `gh release edit fw-vX.Y.Z --repo $REPO --draft=false --latest`. `--latest` is
+5. **Publish.** First capture `latest_tag` and write it down: the release that is `releases/latest` now is the rollback target (the
+   kill switch of section 2 re-points `latest` at it). Publishing `fw-vX.Y.Z` makes its `builds.esp8266` entry what every 0.3.x ESP8266
+   board reads at `releases/latest` (a legacy `v*` latest has none); nothing in the repository bounds those boards, only their heap
+   gate (step 2, esp6 gate a). Then `gh release edit fw-vX.Y.Z --repo $REPO --draft=false --latest`. `--latest` is
    not optional: GitHub otherwise picks "latest" by the tagged commit's date, which is exactly the
    ambiguity the kill switch must never depend on.
 6. **Verify (paste the output into the release notes / run log):**
