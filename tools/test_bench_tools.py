@@ -143,7 +143,8 @@ def main():
         check("BENCH-OTA.md says never to erase or write otadata / NVS", "Never erase or write otadata" in bench_doc)
         with open(os.path.join(ROOT, "platformio.ini"), encoding="utf-8") as f:
             check("platformio.ini still uses min_spiffs.csv (the two-slot layout ota_slot.py's fixtures and the doc quote)", "board_build.partitions = min_spiffs.csv" in f.read())
-        # C: the pending-verification window. Every reset restarts the settle timer and costs an install attempt; the doc number comes from the firmware sources
+        # C: the pending-verification window. On an ESP32 ANY reset before the confirmation is a rollback (the install-attempt counter does not protect);
+        # the doc number comes from the firmware sources
         with open(os.path.join(ROOT, "src", "core", "ota_client.cpp"), encoding="utf-8") as f:
             settle = re.search(r"kMarkValidSettleMs = POC_INTERVAL_MS \+ (\d+)UL;", f.read())
         with open(os.path.join(ROOT, "include", "config.h"), encoding="utf-8") as f:
@@ -153,9 +154,24 @@ def main():
               and "660 s" in bench_doc and "660 s" in gate, secs)
         check("BENCH-OTA.md: ONE capture kept open about 800 s past the new image's boot, --seconds 1500",
               "open ONE capture BEFORE the OTA" in bench_doc and "about 800 s" in bench_doc and "--seconds 1500" in bench_doc)
-        check("BENCH-OTA.md: no esptool / provision.py / port re-open until the confirmation; an early end costs an install attempt",
-              "do NOT run esptool or `provision.py`" in bench_doc and "costs an install attempt" in bench_doc and "kMarkValidSettleMs" in bench_doc)
+        check("BENCH-OTA.md: nothing touches the port until the confirmation; on an ESP32 any reset before it is a rollback that the install-attempt counter does not prevent",
+              "do NOT run esptool or `provision.py`" in bench_doc and "nothing may touch the port" in bench_doc and "ANY reset before the confirmation is a rollback" in bench_doc
+              and "does NOT protect against this" in bench_doc and "START OVER" in bench_doc and "kMarkValidSettleMs" in bench_doc)
         check("RELEASE-RUNBOOK step 3 keeps ONE capture open until the image confirmed", "Keep this ONE capture open until the new image has confirmed" in runbook)
+        # D: the analyze flags and the bench topology are documented, and scoped the way the runbook needs
+        step3 = re.findall(r"`((?:python3 tools/bench/)?headless_gate\.py analyze [^`]*--mode ota[^`]*)`", runbook)  # the commands, not the prose around them
+        check("RELEASE-RUNBOOK: the step 3 analyze line (lab baseline) has --lab-baseline, the step 4 canary line (prod-like esp8266_test baseline) does not",
+              len(step3) == 2 and "--lab-baseline" in step3[0] and "--lab-baseline" not in step3[1] and "from <older>" in step3[1], step3)
+        check("RELEASE-RUNBOOK step 3: the capture line is the BENCH-OTA one (--seconds 1500 --stop-after-health 8) and a PASS needs a board registered with the production hardwareapi",
+              "--set-ota-url http://<LAN-IP>:8765/manifest.json --seconds 1500 --stop-after-health 8" in runbook and "registered with a reachable production hardwareapi" in runbook
+              and "NOT proof of registration" in runbook)
+        check("BENCH-OTA.md: --lab-baseline on the analyze lines, the canary exception, and the wg1 topology (N/A rows, same register outcome, NOT proof of hwapi registration)",
+              "--mode ota --from <from> --to <to> --lab-baseline" in bench_doc and "no `--lab-baseline`" in bench_doc and "--bench-topology wg1" in bench_doc
+              and "NOT proof of hwapi registration" in bench_doc and "IDENTICAL register outcome" in bench_doc and "never as PASS" in bench_doc)
+        check("BENCH-OTA.md: the ESP32 socks5 line is `socks5: relay listening` (the ESP8266 `socks5: listening :1080` is named as the other chip's line)",
+              "`socks5: relay listening <ip>:1080` after the OTA" in bench_doc and "the ESP8266 prints `socks5: listening :1080`" in bench_doc)
+        check("BENCH-OTA.md: the ESP8266-only 20 s first-check gate is labelled as such and the NVS dump line says umask 077",
+              "ota_first_check.h`, ESP8266 only" in bench_doc and "`umask 077`" in bench_doc and "0600, contains secrets" not in bench_doc)
         check("headless_gate analyze has no hard-coded release versions (--from / --to are parameters)",
               'default="0.4.34"' not in gate and 'default="0.4.35"' not in gate and "ver_from" in gate)
     finally:

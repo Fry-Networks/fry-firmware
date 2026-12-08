@@ -105,16 +105,27 @@ SLOT_HINT = ("An ESP32 that has OTA'd before boots the OTHER app slot, so an app
              "read the partition table (0x8000) and otadata (0xE000) and write to the ACTIVE slot (tools/bench/ota_slot.py, docs/BENCH-OTA.md step 2); never erase otadata or NVS")
 LAB_HINT = ("no `[serial] ready` in the baseline boot: the board does not run a *_lab image (only lab builds have set_ota_url), or the capture did not see the boot "
             "(the baseline write may have landed in the inactive app slot - tools/bench/ota_slot.py - or the board did not reset when the port opened: power-cycle it with the capture running)")
-SETTLE_HINT = ("the new image confirms only after kMarkValidSettleMs (POC_INTERVAL_MS 600 s + 60 s = 660 s after its boot, src/core/ota_client.cpp). EVERY reset in that "
-               "window restarts that timer and spends one of the 3 install attempts, and on a CH340 / CP2102 board every serial port open or close and every esptool call IS a "
-               "reset: keep ONE capture open at least ~800 s past the new image's boot (--seconds 1500), run no esptool and do not re-open the port until `confirmed` / "
-               "`marked valid` is in the capture (docs/BENCH-OTA.md step 4)")
+SETTLE_HINT = ("the new image is only confirmed after kMarkValidSettleMs (POC_INTERVAL_MS 600 s + 60 s = 660 s after its boot, src/core/ota_client.cpp), and until then it is "
+               "PENDING_VERIFY: on an ESP32 ANY reset in that window (an esptool call, or a serial port open / close on a CH340 / CP2102 board, whose RTS / DTR line IS a reset) makes the "
+               "bootloader ROLL THE IMAGE BACK to the previous one at once - the app's `install attempt N of 3` counter does NOT protect against it. Keep ONE capture open at least "
+               "~800 s past the new image's boot (--seconds 1500) and touch the port in no other way (no esptool, no capture re-open) until `confirmed` / `marked valid` is in the "
+               "capture (docs/BENCH-OTA.md step 4)")
+ROLLBACK_HINT = ("the previous image booted again after `ota: applied`: the bootloader rolled the pending image back. On an ESP32 ANY reset before `ota: <v> confirmed` / `marked valid` does "
+                 "that (an esptool call, a serial port open / close on a CH340 / CP2102 board, a power cut); the app's `install attempt N of 3` counter does not protect against it. "
+                 "Start the bench over: re-read the partition table and otadata (tools/bench/ota_slot.py), write the baseline to the ACTIVE slot, open ONE capture and leave the port alone "
+                 "until the confirmation (docs/BENCH-OTA.md step 4)")
 SERIAL_READY = re.compile(r"\[serial\] ready")  # src/core/serial_commands.cpp fry_serial_init (FRY_SERIAL_PROVISION builds only)
 WIFI = re.compile(r"wifi connected ip=\S+ rssi=-?\d+")
 API = re.compile(r"api: registered install=\S+ token=(?P<tok>\S+)")
 POC = re.compile(r"poc: slot=(?P<slot>-?\d+) put=(?P<put>-?\d+) lease=(?P<lease>true|false)")
 WG = re.compile(r"wg: handshake ok peer=\S+ endpoint=\S+")
-SOCKS = re.compile(r"socks5: listening :1080\b")
+# ESP32 / ESP32-C3 print `socks5: relay listening <ip>:<port> peers=...` (src/esp32/vpn_wireguard.cpp); `socks5: listening :%u` is the ESP8266 line
+# (src/esp8266/vpn_socks5.cpp) and is not part of any profile. Every marker regex is pinned to the firmware source by FW_FMT / marker_pin_check below.
+SOCKS = re.compile(r"socks5: relay listening \S+:1080\b")
+# the three outcomes of a registration attempt (src/core/hardwareapi_client.cpp): registered / `register rejected http=N` / `registration failed ... http=N`
+REG_OUTCOME = re.compile(r"api: (?:(?P<ok>registered) install=\S+|register rejected http=(?P<rej>-?\d+)|registration failed install=\S+ http=(?P<fail>-?\d+))")
+# the first line of a capture file written by `capture` (main_capture): set_ota_url=yes means the capture drove a lab baseline
+HDR_SET_URL = re.compile(r"^# headless_gate capture .*\bset_ota_url=yes\b", re.M)
 HEALTH = re.compile(r"\[health\] up=(?P<up>\d+)s heap=(?P<heap>\d+) blk=(?P<blk>\d+) rssi=(?P<rssi>-?\d+) vpn=(?P<vpn>up|down) relayed=(?P<rel>\d+) temp=\S+")
 # src/ui/ui_glue.cpp:521 (+ the scope suffix of lib/fry_ui/display_boot_policy.cpp:174) and :493 / :546
 UI_PROBE = re.compile(r"\[ui\] probe stored_preset=(?P<sp>\d+) mode=(?P<mode>\d+) preset=(?P<preset>\S+) panel=(?P<panel>\S+) id=0x(?P<id>[0-9A-Fa-f]+) "
@@ -126,6 +137,128 @@ UI_RAW = re.compile(r"\[ui\] probe raw")
 UI_RESTART = re.compile(r"display preset stored - restarting|FRY\+DISPLAY")
 UI_SPI_PINS = re.compile(r"sck=14 mosi=13 miso=12 cs=15 dc=2")
 ANY_UI = re.compile(r"\[ui\]")
+
+# ------------------------------------------------------------------------------------------------- firmware printf formats
+# Every marker line the gate looks for is the printf FORMAT of a firmware source literal. The golden capture (selftest) is built from these formats, and
+# marker_pin_check() greps the sources for each one, so a regex (or a golden line) that no real firmware prints - the `socks5: listening :1080` defect of
+# the ESP32 profile, found on the bench - fails the selftest instead of hiding behind a synthetic line.
+# key -> (source files that must hold the literal, the format with `\n` dropped, the regex analyze uses for it or None)
+FW_FMT = {
+    "banner": (("src/main.cpp", "src/boards/main_boards.cpp"), "FRY boot v%s chip=%s mac=%s minerkey=%s", BANNER),
+    "serial_ready": (("src/core/serial_commands.cpp",), "[serial] ready", SERIAL_READY),
+    "boot_ready": (("src/main.cpp", "src/boards/main_boards.cpp"), "[boot] ready", None),
+    "wifi32": (("src/esp32/wifi_connect.cpp",), "wifi connected ip=%s rssi=%d tx=%d", WIFI),
+    "wifi8266": (("src/esp8266/wifi_connect.cpp",), "wifi connected ip=%s rssi=%d", WIFI),
+    "api_ok": (("src/core/hardwareapi_client.cpp",), "api: registered install=%s token=%s", API),
+    "api_rejected": (("src/core/hardwareapi_client.cpp",), 'api: register rejected http=%d detail=%u (%s) server="%s" next=%lus', REG_OUTCOME),
+    "api_failed": (("src/core/hardwareapi_client.cpp",), "api: registration failed install=%s http=%d detail=%u (%s) next=%lus", REG_OUTCOME),
+    "poc": (("src/core/hardwareapi_client.cpp",), "poc: slot=%d put=%d lease=%s", POC),
+    "wg": (("src/esp32/vpn_wireguard.cpp", "src/boards/vpn_wireguard_boards.cpp"), "wg: handshake ok peer=%s endpoint=%s:%u", WG),
+    "socks5": (("src/esp32/vpn_wireguard.cpp",), "socks5: relay listening %s:%u peers=%s slots=%d h5=%d h7=%d hc=%d fg=%u", SOCKS),
+    "health": (("src/main.cpp", "src/boards/main_boards.cpp"), "[health] up=%lus heap=%u blk=%u rssi=%d vpn=%s relayed=%u temp=na", HEALTH),
+    "ui_probe": (("src/ui/ui_glue.cpp",), "[ui] probe stored_preset=%u mode=%u preset=%s panel=%s id=0x%06X touch=%s taddr=0x%02X ms=%u%s", UI_PROBE),
+    "ui_scope": (("lib/fry_ui/display_boot_policy.cpp",), " scope=%s pins=%s idle=%s recover=%d", None),
+    "ui_none": (("lib/fry_ui/display_presets.cpp",), "[ui] mode=%s panel=%s touch=%s drv=%s sda=%s scl=%s sck=%s mosi=%s miso=%s cs=%s dc=%s rst=%s bl=%s tcs=%s tirq=%s tsda=%s tscl=%s", UI_NONE_LINE),
+    "ui_off": (("src/ui/ui_glue.cpp",), "[ui] no display - UI off, zero polling", UI_OFF),
+    "ota_check": (("src/core/ota_client.cpp",), "ota: manifest check cur=%s latest=%s action=%s", OTA_CHECK),
+    "ota_download": (("src/core/ota_client.cpp",), "ota: downloading %u/%d KB", None),
+    "ota_applied": (("src/core/ota_client.cpp",), "ota: applied %s sha=ok", OTA_APPLIED),
+    "ota_attempt": (("lib/fry_core/ota_boot_flow.cpp",), "ota: install attempt %u of %s (decision at attempt %u)", None),
+    "ota_confirmed": (("src/core/ota_client.cpp",), "ota: %s confirmed", OTA_CONFIRMED),
+}
+# sample arguments that instantiate each format (marker_pin_check renders them and the analyze regex must match the result)
+FW_SAMPLE = {
+    "banner": ("0.4.34", "ESP32", "02:00:00:00:00:01", "FEM-\u2026ABCD"), "serial_ready": (), "boot_ready": (), "wifi32": ("192.0.2.10", -55, 78), "wifi8266": ("192.0.2.10", -55),
+    "api_ok": ("abcd1234ef", "present"), "api_rejected": (404, 12, "registration refused by the server", "", 3600),
+    "api_failed": ("abcd1234ef", 500, 3, "server error", 60), "poc": (3, 200, "true"), "wg": ("ab12cd34", "10.0.0.1", 51820),
+    "socks5": ("10.77.1.1", 1080, "server:10.77.0.1/32,subnet:10.77.1.1/24", 4, 1, 1, 0, 500),
+    "health": (30, 150000, 90000, -55, "up", 100),
+    "ui_probe": (0, 0, "none", "none", 0, "none", 0, 4, ""), "ui_scope": ("I2cDefault", "21,22", "1", 0),
+    "ui_none": ("NONE", "none", "none") + ("-",) * 14, "ui_off": (),
+    "ota_check": ("0.4.34", "0.4.35", "update"), "ota_download": (100, 1500), "ota_applied": ("0.4.35",), "ota_attempt": (1, "0.4.35", 3), "ota_confirmed": ("0.4.35",),
+}
+
+
+def render_args(fmt, args):
+    """The printf `fmt` filled with `args` in order (C length modifiers dropped, `u` read as `d`); raises when the argument count is wrong."""
+    it = iter(args)
+    n = [0]
+
+    def one(m):
+        spec = m.group(0)
+        conv = spec[-1]
+        core = re.sub(r"(?:hh|h|ll|l|z)(?=[a-zA-Z]$)", "", spec)
+        n[0] += 1
+        return (core[:-1] + ("d" if conv in "iu" else conv)) % next(it)
+    out = SPEC.sub(one, fmt)
+    if n[0] != len(args):
+        raise ValueError("%r takes %d arguments, %d given" % (fmt, n[0], len(args)))
+    return out
+
+
+def fw_line(key, *args):
+    """A line exactly as the firmware prints it (the printf format of FW_FMT[key] filled with args)."""
+    return render_args(FW_FMT[key][1], args)
+
+
+def c_literals(text):
+    """Every C string literal of a source text (adjacent literals concatenated; `\\n` dropped, `\\"` unescaped); comments and char literals are skipped."""
+    out = []
+    i, n = 0, len(text)
+    cur = None
+    while i < n:
+        ch = text[i]
+        if ch == "/" and text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif ch == "/" and text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif ch == "'":
+            i += 4 if text.startswith("\\", i + 1) else 3
+        elif ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"' and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            cur = (cur or "") + text[i + 1:j]
+            i = j + 1
+            k = i
+            while k < n and text[k] in " \t\r\n":
+                k += 1
+            if k < n and text[k] == '"':
+                i = k
+                continue
+            out.append(cur.replace('\\"', '"').replace("\\n", ""))
+            cur = None
+        else:
+            i += 1
+    return out
+
+
+def marker_pin_check(root, table=None):
+    """(problems, stats): every FW_FMT format is a literal of each of its source files, and its analyze regex matches the rendered sample line."""
+    table = FW_FMT if table is None else table
+    probs = []
+    cache = {}
+    n_files = 0
+    for key, (files, fmt, rx) in sorted(table.items()):
+        for rel in files:
+            if rel not in cache:
+                with open(os.path.join(root, rel), encoding="utf-8") as f:
+                    cache[rel] = set(c_literals(f.read()))
+            n_files += 1
+            if fmt not in cache[rel]:
+                probs.append("%s: the literal %r is not in %s (the firmware text changed or the marker never existed)" % (key, fmt[:60], rel))
+        if rx is not None:
+            try:
+                line = render_args(fmt, FW_SAMPLE[key])
+            except (KeyError, ValueError, TypeError) as ex:
+                probs.append("%s: cannot render the sample (%s)" % (key, ex))
+                continue
+            if not rx.search(line):
+                probs.append("%s: the analyze regex does not match the firmware's own line %r" % (key, line[:80]))
+    return probs, dict(markers=len(table), literal_checks=n_files)
+
 
 PROFILES = {
     # headless ESP32 WROOM: display code present, must stay dark
@@ -140,7 +273,8 @@ PROFILES = {
 # --------------------------------------------------------------------------------------------------------------- analysis
 class Report:
     def __init__(self):
-        self.rows = []  # (name, status, detail) status in PASS FAIL SKIP INFO
+        self.rows = []  # (name, status, detail) status in PASS FAIL SKIP INFO N/A
+        self.note = ""  # printed on the RESULT line (the bench topology)
 
     def add(self, name, ok, detail=""):
         self.rows.append((name, "PASS" if ok else "FAIL", detail))
@@ -150,6 +284,10 @@ class Report:
 
     def info(self, name, detail):
         self.rows.append((name, "INFO", detail))
+
+    def na(self, name, why):
+        """REPORTED-N/A: the check does not apply to this topology. Never a PASS (it proves nothing) and never a FAIL."""
+        self.rows.append((name, "N/A", why))
 
     @property
     def failed(self):
@@ -193,8 +331,11 @@ def _confirms(line, ver):
     return bool(m) and m.group("v") == ver
 
 
-def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolerance=2):
-    """texts: list of capture texts in time order. Returns Report."""
+def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolerance=2, lab_baseline=False, bench_topology=None):
+    """texts: list of capture texts in time order. Returns Report.
+    lab_baseline: the baseline image is a *_lab build, so its boot must show `[serial] ready` (also implied by a capture header with set_ota_url=yes). Not asked for the
+    prod-like esp8266_test canary of RUNBOOK step 4. bench_topology="wg1": the bench boards register against the WG1 provisioning service (answers 404): the hwapi markers
+    become REPORTED-N/A and the register outcome must merely be the same before and after the OTA; NOT proof of hwapi registration."""
     rep = Report()
     prof = PROFILES[profile]
     raw_lines = []
@@ -202,6 +343,10 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
         raw_lines.extend(clean(x) for x in t.splitlines())
     lines = [x for x in raw_lines if x.strip()]
     rep.info("capture", "%d lines in %d file(s), profile=%s mode=%s" % (len(lines), len(texts), profile, mode))
+    if bench_topology:
+        rep.note = ("bench topology %s: api: registered / poc: are REPORTED-N/A - this run is NOT proof of hwapi registration "
+                    "(the bench boards register against the WG1 provisioning service)" % bench_topology)
+    lab_needed = lab_baseline or any(HDR_SET_URL.search(t) for t in texts)
 
     # 0. the secret rule applies to the capture itself
     leaked = [i for i, ln in enumerate(lines) if FULL_KEY.search(ln)]
@@ -220,7 +365,11 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
         rep.add("at least two boots in the capture (before and after the OTA)", len(boots) >= 2, "%d boot banner(s)" % len(boots))
         rep.add("first boot runs %s (the baseline write took)" % ver_from, first["ver"] == ver_from,
                 "first boot is v%s, expected v%s. %s" % (first["ver"], ver_from, SLOT_HINT))
-        rep.add("the first boot is a lab build (`[serial] ready` seen in it)", any(SERIAL_READY.search(x) for x in first["lines"]), LAB_HINT)
+        if lab_needed:
+            rep.add("the first boot is a lab build (`[serial] ready` seen in it)", any(SERIAL_READY.search(x) for x in first["lines"]), LAB_HINT)
+        else:
+            rep.skip("the first boot is a lab build", "not asked: pass --lab-baseline for a *_lab baseline (a capture made with --set-ota-url asks for it by itself). "
+                     "The prod-like esp8266_test canary baseline of RUNBOOK step 4 has no `[serial] ready`")
     rep.add("last boot runs %s" % ver_to, last["ver"] == ver_to, "last boot is v%s" % last["ver"])
 
     # 2. identity: same chip / mac / masked key on every boot, and a real key (not NONE / FEM-PENDING)
@@ -241,6 +390,9 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
         # the apply happens on the old image and the very next boot is the new one
         ai = next((i for i, b in enumerate(boots) if any(OTA_APPLIED.search(x) for x in b["lines"])), None)
         seq_ok = ai is not None and boots[ai]["ver"] == ver_from and ai + 1 < len(boots) and boots[ai + 1]["ver"] == ver_to
+        back = [b for b in boots[ai + 1:] if b["ver"] == ver_from] if ai is not None else []
+        rep.add("no rollback to %s after the apply (a reset before the confirmation rolls an ESP32 back)" % ver_from, not back,
+                "v%s booted %d time(s) after `ota: applied`. %s" % (ver_from, len(back), ROLLBACK_HINT))
         rep.add("the apply happened on the old image and the next boot is the new one", seq_ok, "boot sequence around the apply")
         applies = sum(1 for x in all_lines if (m := OTA_APPLIED.search(x)) and m.group("v") == ver_to)
         rep.add("ota: applied %s exactly once (no update loop)" % ver_to, applies == 1, "%d `ota: applied` line(s) for v%s" % (applies, ver_to))
@@ -281,9 +433,13 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
 
     # 5. mining / PoC / relay markers on the last boot (and the PoC baseline on the first)
     names = {"wifi": ("wifi connected", WIFI), "api": ("api: registered ... token=present", API), "poc": ("poc: slot=<n> put=2xx lease=true", POC),
-             "wg": ("wg: handshake ok", WG), "socks5": ("socks5: listening :1080", SOCKS)}
+             "wg": ("wg: handshake ok", WG), "socks5": ("socks5: relay listening <ip>:1080", SOCKS)}
+    wg1 = bench_topology == "wg1"
     for key in prof["markers"]:
         label, rx = names[key]
+        if wg1 and key in ("api", "poc"):
+            rep.na("last boot: %s" % label, "wg1 bench topology: the register call goes to the WG1 provisioning service, which answers 404 - not asked, and not proof of hwapi registration")
+            continue
         hits = [rx.search(x) for x in last["lines"] if rx.search(x)]
         ok = bool(hits)
         if key == "api" and ok:
@@ -291,7 +447,25 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
         if key == "poc" and ok:
             ok = any(200 <= int(h.group("put")) < 300 and h.group("lease") == "true" for h in hits)
         rep.add("last boot: %s" % label, ok, "marker not seen%s" % (" (or put not 2xx / lease not true)" if key == "poc" else ""))
-    if mode == "ota":
+    if wg1:
+        def outcomes(seg):
+            res = set()
+            for x in seg["lines"]:
+                m = REG_OUTCOME.search(x)
+                if m:
+                    res.add("registered" if m.group("ok") else ("rejected http=%s" % m.group("rej") if m.group("rej") is not None else "failed http=%s" % m.group("fail")))
+            return res
+        new_out = outcomes(last)
+        if mode == "ota":
+            old_out = outcomes(first)
+            rep.add("wg1 topology: the register outcome is identical on the old and the new boot (same kind, same http code)", bool(old_out) and old_out == new_out,
+                    "old boot (v%s): %s; new boot (v%s): %s (a missing outcome or a different http code means the OTA changed what the board sends to the server)"
+                    % (first["ver"], sorted(old_out) or "none", last["ver"], sorted(new_out) or "none"))
+        else:
+            rep.add("wg1 topology: the last boot shows a register outcome line (api: registered / register rejected http=N / registration failed http=N)", bool(new_out), "no `api:` register line")
+    if mode == "ota" and wg1:
+        rep.na("PoC before the OTA", "wg1 bench topology: no hwapi, no `poc:` lines")
+    elif mode == "ota":
         pre = [POC.search(x) for s in boots[:-1] for x in s["lines"] if POC.search(x)]
         if pre:
             rep.add("PoC was healthy before the OTA too (put 2xx, lease true)", any(200 <= int(h.group("put")) < 300 and h.group("lease") == "true" for h in pre), "baseline poc line is not healthy")
@@ -355,7 +529,9 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
 def render(rep, out=sys.stdout):
     for name, st, d in rep.rows:
         out.write("%-4s %s%s\n" % (st, name, ("  - " + d) if d and st != "PASS" else ""))
-    out.write("RESULT %s (%d checks, %d failed)\n" % ("FAIL" if rep.failed else "PASS", sum(1 for r in rep.rows if r[1] in ("PASS", "FAIL")), len(rep.failed)))
+    n_na = sum(1 for r in rep.rows if r[1] == "N/A")
+    out.write("RESULT %s (%d checks, %d failed%s)%s\n" % ("FAIL" if rep.failed else "PASS", sum(1 for r in rep.rows if r[1] in ("PASS", "FAIL")), len(rep.failed),
+                                                     ", %d reported N/A" % n_na if n_na else "", "  [%s]" % rep.note if rep.note else ""))
 
 
 def control_text(text):
@@ -457,7 +633,8 @@ def pending_warning(stats):
     """What capture says when it ends with an applied image that has not confirmed (None otherwise)."""
     if stats.get("applied") is not None and not stats["confirmed"]:
         return ("WARNING: v%s was applied but its confirmation was not seen: the board is still in the pending-verification window. " % stats["applied"] + SETTLE_HINT +
-                ". If this capture ended early, the NEXT port open or esptool call costs one install attempt: open ONE new capture and let it run until it confirms.")
+                ". If this capture ended early, the NEXT port open or esptool call is a reset inside the window and the ESP32 bootloader rolls the image back: check the version of the next boot, "
+                "and if it is the old one start over with ONE capture that runs until it confirms.")
     return None
 
 
@@ -518,42 +695,48 @@ def main_capture(a):
 KEYMASK = "FEM-…ABCD"
 
 
-def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2cDefault pins=21,22 idle=1 recover=0", ms_old=4, ms_new=4):
-    """A synthetic, healthy capture of an OTA from `frm` to `to` (strings only; no key material)."""
+def golden(profile="esp32", frm="0.4.34", to="0.4.35", health=8, scope_first="I2cDefault pins=21,22 idle=1 recover=0", ms_old=4, ms_new=4, lab=True, topology=None):
+    """A synthetic, healthy capture of an OTA from `frm` to `to`: no key material, but every marker line is the firmware's own printf format (FW_FMT).
+    lab=False is a prod-like baseline (no `[serial] ready`, e.g. the esp8266_test canary); topology="wg1" is the bench topology where the register call is
+    answered with a 404 by the WG1 provisioning service (`api: register rejected http=404`, no `poc:` line)."""
     L = []
     esp32 = profile in ("esp32", "esp32c3")
     ui = profile == "esp32"
+    chip = {"esp32": "ESP32", "esp32c3": "ESP32-C3", "esp8266": "ESP8266"}[profile]
 
     def boot(ver, scope=None, ms=4, reset="rst:0x1 (POWERON_RESET)"):
         if esp32:
             L.append("%s,boot:0x13 (SPI_FAST_FLASH_BOOT)" % reset)
-        L.append("FRY boot v%s chip=%s mac=02:00:00:00:00:01 minerkey=%s" % (ver, {"esp32": "ESP32", "esp32c3": "ESP32-C3", "esp8266": "ESP8266"}[profile], KEYMASK))
-        if ver == frm:
-            L.append("[serial] ready")  # the baseline is a *_lab image: fry_serial_init prints this (the capture waits for it before set_ota_url)
+        L.append(fw_line("banner", ver, chip, "02:00:00:00:00:01", KEYMASK))
+        if ver == frm and lab:
+            L.append(fw_line("serial_ready"))  # the baseline is a *_lab image: fry_serial_init prints this (the capture waits for it before set_ota_url)
         L.append("[boot] ready")
         if ui:
-            L.append("[ui] probe stored_preset=0 mode=0 preset=none panel=none id=0x000000 touch=none taddr=0x00 ms=%d%s" % (ms, (" scope=" + scope) if scope else ""))
-            L.append("[ui] mode=NONE panel=none touch=none drv=- sda=- scl=- sck=- mosi=- miso=- cs=- dc=- rst=- bl=- tcs=- tirq=- tsda=- tscl=-")
-            L.append("[ui] no display - UI off, zero polling")
-        L.append("wifi connected ip=192.0.2.10 rssi=-55")
-        L.append("api: registered install=abcd1234ef token=present")
-        L.append("poc: slot=3 put=200 lease=true")
+            L.append(fw_line("ui_probe", 0, 0, "none", "none", 0, "none", 0, ms, (" scope=" + scope) if scope else ""))
+            L.append(fw_line("ui_none", "NONE", "none", "none", *(["-"] * 14)))
+            L.append(fw_line("ui_off"))
+        L.append(fw_line("wifi32", "192.0.2.10", -55, 78) if esp32 else fw_line("wifi8266", "192.0.2.10", -55))
+        if topology == "wg1":
+            L.append(fw_line("api_rejected", 404, 12, "registration refused by the server", "", 3600))
+        else:
+            L.append(fw_line("api_ok", "abcd1234ef", "present"))
+            L.append(fw_line("poc", 3, 200, "true"))
         if profile != "esp8266":
-            L.append("wg: handshake ok peer=ab12cd34 endpoint=10.0.0.1:51820")
-            L.append("socks5: listening :1080")
+            L.append(fw_line("wg", "ab12cd34", "10.0.0.1", 51820))
+            L.append(fw_line("socks5", "10.77.1.1", 1080, "server:10.77.0.1/32,subnet:10.77.1.1/24", 4, 1, 1, 0, 500))
 
     def healths(n, up0=30, rel0=100):
         for i in range(n):
-            L.append("[health] up=%ds heap=150000 blk=%d rssi=-55 vpn=up relayed=%d temp=na" % (up0 + 30 * i, 31000 if profile == "esp8266" else 90000, rel0 + 10 * i))
+            L.append(fw_line("health", up0 + 30 * i, 150000, 31000 if profile == "esp8266" else 90000, -55, "up", rel0 + 10 * i))
 
     boot(frm, ms=ms_old)
     healths(2)
-    L.append("ota: manifest check cur=%s latest=%s action=update" % (frm, to))
-    L.append("ota: downloading 100/1500 KB")
-    L.append("ota: applied %s sha=ok" % to)
+    L.append(fw_line("ota_check", frm, to, "update"))
+    L.append(fw_line("ota_download", 100, 1500))
+    L.append(fw_line("ota_applied", to))
     boot(to, scope=scope_first if ui else None, ms=ms_new, reset="rst:0xc (SW_CPU_RESET)")
-    L.append("ota: install attempt 1 of %s (decision at attempt 3)" % to)
-    L.append("ota: %s confirmed" % to)
+    L.append(fw_line("ota_attempt", 1, to, 3))
+    L.append(fw_line("ota_confirmed", to))
     healths(health)
     return "\n".join(L) + "\n"
 
@@ -705,6 +888,7 @@ def selftest(fw_root=None):
         bad += 0 if ok else 1
 
     def verdict(text, profile="esp32", mode="ota", **kw):
+        kw.setdefault("lab_baseline", True)  # the goldens start from a *_lab baseline; the canary / header cases call analyze_text directly
         return analyze_text([text], profile, mode, "0.4.34", "0.4.35", **kw)
 
     for prof in ("esp32", "esp32c3", "esp8266"):
@@ -757,8 +941,8 @@ def selftest(fw_root=None):
         report("control: %s -> FAIL on %r" % (name, expect), bool(hit), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE (gate did not notice)"))
     r = verdict(mutate(g, "ota: 0.4.35 confirmed\n", ""))
     cf = [x for x in r.rows if x[1] == "FAIL" and "confirmed" in x[0]]
-    report("a missing confirmation names the settle window, the attempts and the last health uptime",
-           bool(cf) and "kMarkValidSettleMs" in cf[0][2] and "install attempts" in cf[0][2] and "[health] up=" in cf[0][2] and "800 s" in cf[0][2], str(cf))
+    report("a missing confirmation names the settle window, the bootloader rollback, the attempt counter and the last health uptime",
+           bool(cf) and "kMarkValidSettleMs" in cf[0][2] and "install attempt" in cf[0][2] and "ROLL THE IMAGE BACK" in cf[0][2] and "[health] up=" in cf[0][2] and "800 s" in cf[0][2], str(cf))
     # the failure text of the baseline checks sends the operator to the active-slot check, and boot mode does not ask for a baseline
     r = verdict(mutate(g, "FRY boot v0.4.34", "FRY boot v0.4.35"))
     first_row = [x for x in r.rows if x[1] == "FAIL" and x[0].startswith("first boot runs")]
@@ -828,6 +1012,102 @@ def selftest(fw_root=None):
           "[ui] probe raw d3=00 04=00 xpt=00\n[ui] mode=TOUCHSCREEN panel=ILI9341 touch=XPT2046 drv=lgfx sda=- scl=- sck=14 mosi=13 miso=12 cs=15 dc=2 rst=- bl=21\n"
     report("control: the CYD capture shows what the gate greps for (raw line + sck=14 mosi=13 miso=12 cs=15 dc=2)", control_text(cyd) == (True, True))
     report("control: the headless golden shows neither", control_text(g) == (False, False))
+    # --- fix round 3: every marker is a firmware printf format; the lab check is scoped; a rollback to <from> is named; the wg1 bench topology
+    root3 = fw_root or DEFAULT_FW_ROOT
+    try:
+        mprobs, mst = marker_pin_check(root3)
+    except OSError as ex:
+        mprobs, mst = ["cannot read the firmware sources under %s (%s); pass --fw-root" % (root3, ex)], dict(markers=0, literal_checks=0)
+    report("marker pin: every marker line of the golden capture is a printf format of the firmware sources and its analyze regex matches it (%d markers, %d source checks)"
+           % (mst["markers"], mst["literal_checks"]), not mprobs, "; ".join(mprobs[:5]))
+    report("marker pin control: the grep sees the strings it greps for (>= 21 markers, >= 24 literal checks)", mst["markers"] >= 21 and mst["literal_checks"] >= 24, str(mst))
+    if mst["markers"]:
+        wrong = dict(FW_FMT)
+        wrong["socks5"] = (FW_FMT["socks5"][0], "socks5: listening :%u", SOCKS)  # the marker the ESP32 profile used to expect (the ESP8266 line)
+        wprobs, _ = marker_pin_check(root3, wrong)
+        report("marker pin control: the old wrong ESP32 marker `socks5: listening :%u` is reported as not in src/esp32/vpn_wireguard.cpp",
+               any(x.startswith("socks5:") and "not in src/esp32/vpn_wireguard.cpp" in x for x in wprobs), str(wprobs[:2]))
+        drift = dict(FW_FMT)
+        drift["socks5"] = (FW_FMT["socks5"][0], FW_FMT["socks5"][1], re.compile(r"socks5: listening :1080\b"))
+        dprobs, _ = marker_pin_check(root3, drift)
+        report("marker pin control: a regex that does not match the firmware's own line is reported", any("does not match the firmware's own line" in x for x in dprobs), str(dprobs[:2]))
+        hidden = dict(FW_FMT)
+        hidden["boot_ready"] = (("src/core/ota_client.cpp",), "[boot] ready", None)  # a literal that exists, but not in this file
+        hprobs, _ = marker_pin_check(root3, hidden)
+        report("marker pin control: a format that is not in the named source file is reported", any(x.startswith("boot_ready:") for x in hprobs), str(hprobs[:2]))
+    # two lines copied verbatim from the real WROOM bench capture (no identifiers in them): the sample arguments reproduce them and the regexes match them
+    real_socks = "socks5: relay listening 10.77.1.1:1080 peers=server:10.77.0.1/32,subnet:10.77.1.1/24 slots=4 h5=1 h7=1 hc=0 fg=500"
+    real_reg = 'api: register rejected http=404 detail=12 (registration refused by the server) server="" next=3600s'
+    report("real bench lines: the ESP32 socks5 relay line and the 404 register line are what the samples render and what the regexes match",
+           fw_line("socks5", *FW_SAMPLE["socks5"]) == real_socks and fw_line("api_rejected", *FW_SAMPLE["api_rejected"]) == real_reg
+           and bool(SOCKS.search(real_socks)) and bool(REG_OUTCOME.search(real_reg)), "%r / %r" % (fw_line("socks5", *FW_SAMPLE["socks5"])[:60], fw_line("api_rejected", *FW_SAMPLE["api_rejected"])[:60]))
+    assert real_socks in g, "the golden capture must print the real socks5 relay line"
+    old_socks = g.replace(real_socks, "socks5: listening :1080")  # every boot
+    r = verdict(old_socks)
+    report("control: the ESP8266-style `socks5: listening :1080` does NOT satisfy the ESP32 profile (FAIL on socks5)", any("socks5" in x[0] for x in r.failed) and "socks5: listening :1080" in old_socks,
+           str([x[0][:40] for x in r.failed]))
+    # the lab check is asked for by --lab-baseline or by a capture made with --set-ota-url, never for the prod-like canary
+    canary = golden("esp8266", lab=False)
+    r = analyze_text([canary], "esp8266", "ota", "0.4.34", "0.4.35")
+    report("a prod-like baseline (no `[serial] ready`: the esp8266_test canary of RUNBOOK step 4) passes --mode ota when no lab baseline is asked for",
+           not r.failed and any(x[1] == "SKIP" and "lab build" in x[0] for x in r.rows), str([x[0][:50] for x in r.failed]))
+    r = analyze_text([canary], "esp8266", "ota", "0.4.34", "0.4.35", lab_baseline=True)
+    report("...the same capture FAILs on the lab check with --lab-baseline", any("lab build" in x[0] for x in r.failed), str([x[:2] for x in r.rows if "lab" in x[0]]))
+    hdr = "# headless_gate capture port=/dev/ttyUSB9 start=2026-12-08T13:09:31Z set_ota_url=%s\n"
+    r = analyze_text([hdr % "yes" + canary], "esp8266", "ota", "0.4.34", "0.4.35")
+    report("...and a capture made with --set-ota-url (header set_ota_url=yes) asks for the lab marker by itself", any("lab build" in x[0] for x in r.failed), str([x[:2] for x in r.rows if "lab" in x[0]]))
+    r = analyze_text([hdr % "no" + canary], "esp8266", "ota", "0.4.34", "0.4.35")
+    report("...while a header with set_ota_url=no does not", not r.failed, str([x[0][:50] for x in r.failed]))
+    r = analyze_text([hdr % "yes" + golden("esp8266")], "esp8266", "ota", "0.4.34", "0.4.35")
+    report("a lab baseline (the golden prints `[serial] ready`) passes with the header", not r.failed and any(x[1] == "PASS" and "lab build" in x[0] for x in r.rows), str([x[0][:50] for x in r.failed]))
+    # a rollback to <from> after the apply is named
+    rb = mutate(golden("esp32", health=0), fw_line("ota_confirmed", "0.4.35") + "\n", "")
+    rb += "rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\n" + fw_line("banner", "0.4.34", "ESP32", "02:00:00:00:00:01", KEYMASK) + "\n" + fw_line("serial_ready") + "\n"
+    r = verdict(rb)
+    rbrow = [x for x in r.failed if x[0].startswith("no rollback to 0.4.34")]
+    report("a capture that shows <from> booting again after `ota: applied` FAILs `no rollback to <from>` and says why (ANY reset, install attempt counter, start over, ota_slot.py)",
+           bool(rbrow) and all(k in rbrow[0][2] for k in ("ANY reset", "install attempt", "Start the bench over", "ota_slot.py", "rolled the pending image back")), str(rbrow)[:200])
+    report("a healthy capture has that row as a PASS", any(x[1] == "PASS" and x[0].startswith("no rollback to 0.4.34") for x in verdict(g).rows), "row missing")
+    # the wg1 bench topology
+    w = golden("esp32", topology="wg1")
+    r = verdict(w, bench_topology="wg1")
+    na_rows = [x for x in r.rows if x[1] == "N/A"]
+    report("wg1 topology: a healthy 404-register capture passes; api: and poc: are REPORTED-N/A rows (not PASS) and the register-outcome row is a PASS",
+           not r.failed and len(na_rows) >= 3 and not any(x[1] == "PASS" and (x[0].startswith("last boot: api") or x[0].startswith("last boot: poc")) for x in r.rows)
+           and any(x[1] == "PASS" and "register outcome is identical" in x[0] for x in r.rows), str([x[0][:50] for x in r.failed] + [x[:2] for x in na_rows]))
+    out = Out()
+    render(r, out)
+    report("...the output prints the N/A rows and says the run is NOT proof of hwapi registration",
+           "N/A  last boot: api" in out.text() and "NOT proof of hwapi registration" in out.text() and "reported N/A" in out.text(), out.text()[-300:])
+    r = verdict(w)
+    report("default behaviour unchanged: the same 404-register capture without --bench-topology FAILs on the api: and poc: markers",
+           any(x[0].startswith("last boot: api") for x in r.failed) and any(x[0].startswith("last boot: poc") for x in r.failed), str([x[0][:40] for x in r.failed]))
+    rej = fw_line("api_rejected", 404, 12, "registration refused by the server", "", 3600)
+    wg1_muts = [
+        ("the register http code differs after the OTA (404 -> 500)", lambda t: mutate_last(t, "http=404", "http=500"), "register outcome"),
+        ("the register call succeeded only after the OTA", lambda t: mutate_last(t, rej, fw_line("api_ok", "abcd1234ef", "present")), "register outcome"),
+        ("no register outcome line in the new boot", lambda t: mutate_last(t, rej + "\n", ""), "register outcome"),
+        ("no register outcome line in the old boot", lambda t: mutate(t, rej + "\n", ""), "register outcome"),
+        ("no wg handshake", lambda t: mutate_last(t, fw_line("wg", "ab12cd34", "10.0.0.1", 51820) + "\n", ""), "wg: handshake"),
+        ("no socks5 relay line", lambda t: mutate_last(t, fw_line("socks5", *FW_SAMPLE["socks5"]) + "\n", ""), "socks5"),
+        ("vpn down in the middle of the health run", lambda t: mutate(t, "vpn=up relayed=130", "vpn=down relayed=130"), "consecutive"),
+        ("only 5 health lines", lambda t: golden("esp32", health=5, topology="wg1"), "consecutive"),
+        ("no confirmation", lambda t: mutate(t, fw_line("ota_confirmed", "0.4.35") + "\n", ""), "confirmed"),
+    ]
+    for name, fn, expect in wg1_muts:
+        r = verdict(fn(w), bench_topology="wg1")
+        report("control (wg1 topology): %s -> FAIL on %r" % (name, expect), any(expect.lower() in x[0].lower() for x in r.failed), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE"))
+    for prof in ("esp32c3", "esp8266"):
+        r = verdict(golden(prof, topology="wg1"), prof, bench_topology="wg1")
+        report("wg1 topology: the %s profile passes a healthy 404-register capture" % prof, not r.failed and any(x[1] == "N/A" for x in r.rows), str([x[0][:50] for x in r.failed]))
+    r = verdict(w, mode="boot", bench_topology="wg1")
+    report("wg1 topology (mode boot): a register outcome line on the last boot is asked for and found", not r.failed and any("shows a register outcome" in x[0] and x[1] == "PASS" for x in r.rows),
+           str([x[0][:50] for x in r.failed]))
+    r = verdict(mutate_last(w, rej + "\n", ""), mode="boot", bench_topology="wg1")
+    report("control (wg1 topology, mode boot): no register outcome line on the last boot -> FAIL", any("shows a register outcome" in x[0] for x in r.failed), str([x[0][:50] for x in r.failed]))
+    me = src_self_text()
+    report("analyze exposes --lab-baseline and --bench-topology (choices wg1) and passes both to analyze_text",
+           '"--lab-baseline"' in me and '"--bench-topology", choices=("wg1",)' in me and "a.lab_baseline, a.bench_topology" in me)
     # redaction
     red2 = redact("a IOT-%s b PSK=Hunter2 Password=Hunter3 SECRET=Hunter4 Passphrase=Hunter5 FEM-PENDING" % ("Q" * 32))
     report("redaction hides an IOT- key and upper-case PSK= / Password= / SECRET= / Passphrase= values, keeps FEM-PENDING",
@@ -886,8 +1166,8 @@ def selftest(fw_root=None):
     report("capture does not stop on the BASELINE's confirmation + health lines before any `ota: applied` (--set-ota-url)", not early and not st_["confirmed"], (st_, early))
     code_, st_, early = stop_case(base + applied + [bnr("0.4.35")] + hl(6), url)
     report("capture does not stop on the health count alone while the new image is unconfirmed", not early and not st_["confirmed"] and st_["applied"] == "0.4.35", (st_, early))
-    report("...and it ends with the pending warning that names the settle window and the install attempts", pending_warning(st_) is not None and "kMarkValidSettleMs" in pending_warning(st_)
-           and "install attempt" in pending_warning(st_) and "ONE new capture" in pending_warning(st_), pending_warning(st_))
+    report("...and it ends with the pending warning that names the settle window, the bootloader rollback and the install attempt counter", pending_warning(st_) is not None and "kMarkValidSettleMs" in pending_warning(st_)
+           and "install attempt" in pending_warning(st_) and "rolls the image back" in pending_warning(st_) and "ONE capture" in pending_warning(st_), pending_warning(st_))
     code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(2), url)
     report("capture stops after the NEW image's confirmation plus 2 health lines (exit 0, no warning)", early and st_["confirmed"] and code_ == 0 and pending_warning(st_) is None, (code_, st_, early))
     code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(1), url)
@@ -949,6 +1229,10 @@ def main():
     n.add_argument("--to", dest="ver_to", default=None, help="the version under test (required)")
     n.add_argument("--min-health", type=int, default=6)
     n.add_argument("--ms-tolerance", type=int, default=2)
+    n.add_argument("--lab-baseline", action="store_true", help="the baseline image is a *_lab build: its first boot must show `[serial] ready` (implied by a capture made with --set-ota-url; "
+                   "not asked for the prod-like esp8266_test canary)")
+    n.add_argument("--bench-topology", choices=("wg1",), default=None, help="wg1: the bench boards register against the WG1 provisioning service (answers 404); api: registered / poc: "
+                   "become REPORTED-N/A and the register outcome must be the same before and after the OTA. NOT proof of hwapi registration")
     k = sub.add_parser("control", help="negative control: a CYD capture must show the SPI probe markers")
     k.add_argument("capture")
     t = sub.add_parser("selftest", help="offline self-test with synthetic captures and mutated controls, plus the firmware-source pin of the OTA log strings")
@@ -973,7 +1257,7 @@ def main():
         except OSError as e:
             print("cannot read %s: %s" % (p, e))
             return 2
-    rep = analyze_text(texts, a.profile, a.mode, a.ver_from, a.ver_to, a.min_health, a.ms_tolerance)
+    rep = analyze_text(texts, a.profile, a.mode, a.ver_from, a.ver_to, a.min_health, a.ms_tolerance, a.lab_baseline, a.bench_topology)
     render(rep)
     return 1 if rep.failed else 0
 

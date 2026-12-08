@@ -564,8 +564,8 @@ def manifest_envs_problems(text):
             body = "\n".join(c for c in cmd if not c.strip().startswith("#"))  # comments may name the flag
             if "tools/make_manifest.py" not in body:
                 return ["the manifest step does not run tools/make_manifest.py"]
-            # --envs, its argparse abbreviation --env, and the --envs=LIST form; argparse keeps the LAST one, so more than one is refused
-            found = re.findall(r"--env(?:s)?(?:=|\s+)(\S+)", body)
+            # --envs, every argparse abbreviation of it (--env, --en; --e is ambiguous) and the --envs=LIST form; argparse keeps the LAST one, so more than one is refused
+            found = re.findall(r"--en(?:vs?)?(?:=|\s+)(\S+)", body)
             if not found:
                 return ["the manifest step has no --envs list: esp8266 would enter the immediately published OTA manifest"]
             if len(found) != 1:
@@ -595,6 +595,10 @@ def selftest_manifest_envs():
     expect("manifest envs sample: a REPEATED --envs (the last one wins) is caught", rep != good and manifest_envs_problems(rep) != [], str(manifest_envs_problems(rep)))
     rep2 = good.replace("--envs esp32,esp32c3,esp32s3", "--envs esp32,esp32c3,esp32s3 --env esp32,esp32c3,esp8266")
     expect("manifest envs sample: the abbreviation --env after --envs is caught", rep2 != good and manifest_envs_problems(rep2) != [], str(manifest_envs_problems(rep2)))
+    rep2b = good.replace("--envs esp32,esp32c3,esp32s3", "--envs esp32,esp32c3,esp32s3 --en esp32,esp32c3,esp8266")
+    expect("manifest envs sample: the shortest abbreviation --en after --envs is caught", rep2b != good and manifest_envs_problems(rep2b) != [], str(manifest_envs_problems(rep2b)))
+    rep2c = good.replace("--envs esp32,esp32c3,esp32s3", "--en esp32,esp32c3,esp8266")
+    expect("manifest envs sample: --en LIST is read like --envs (esp8266 in it is caught)", rep2c != good and manifest_envs_problems(rep2c) != [], str(manifest_envs_problems(rep2c)))
     rep3 = good.replace("--envs esp32,esp32c3,esp32s3", "--envs=esp32,esp32c3,esp8266")
     expect("manifest envs sample: the --envs=LIST form is read too (esp8266 in it is caught)", rep3 != good and manifest_envs_problems(rep3) != [], str(manifest_envs_problems(rep3)))
     rep4 = good.replace("--envs esp32,esp32c3,esp32s3", "--envs=esp32,esp32c3,esp32s3")

@@ -48,7 +48,8 @@ ESP32 WROOM (headless, key present): read-only first, then the app region only, 
 An ESP32 that has taken an over-the-air update boots the OTHER app slot: otadata holds a sequence number and the active slot is
 `(seq - 1) % 2` (app0 = 0x10000, app1 = 0x1f0000 in `min_spiffs.csv`). An app-only write at `0x10000` to a board that boots app1 (otadata
 seq 2, state VALID) lands in the INACTIVE slot and the board keeps running its old image. **Every OTA flips the slot, so read the active
-slot again before EVERY app-only write** (the baseline, the restore of step 7.1 and the prod-candidate write of step 7.2):
+slot again before EVERY app-only write** (the baseline, the restore of step 7.1 and the prod-candidate write of step 7.2). Run these under
+`umask 077` (esptool creates its dumps with the process umask, and the NVS dump holds the miner key and the Wi-Fi password):
 ```
 esptool --chip esp32 --port <port> flash_id                                        # read-only
 esptool --chip esp32 --port <port> read_flash 0x8000 0xC00  <dir>/ptable.bin       # read-only: the partition table
@@ -57,7 +58,7 @@ python3 -I tools/bench/ota_slot.py --table <dir>/ptable.bin --otadata <dir>/otad
     # prints e.g.  active_offset=0x1f0000 label=app1 slot=ota_1 seq=2 state=VALID otadata_sector=1 basis=otadata
     # exit 0 = write there; exit 3 = REFUSE (the image is NEW / PENDING_VERIFY / INVALID / ABORTED: let it confirm, power-cycle, read again);
     # exit 2 = a dump is not what the commands above produce: stop, do not guess. Blank otadata (never OTA'd) prints basis=default and 0x10000.
-esptool --chip esp32 --port <port> read_flash 0x9000 0x5000 <dir>/nvs-before.bin   # read-only, 0600, contains secrets: never print
+esptool --chip esp32 --port <port> read_flash 0x9000 0x5000 <dir>/nvs-before.bin   # read-only, holds secrets (umask 077 above): never print
 esptool --chip esp32 --port <port> --baud 460800 write_flash <active_offset> <from-lab-image>/firmware.bin
 ```
 `ota_slot.py --offset-only` prints just the offset (nothing on stdout when it refuses), for `write_flash $(...)`. Never erase or write otadata
@@ -98,7 +99,7 @@ python3 -I tools/bench/headless_gate.py capture <port> <dir>/<board>-lan-a.log \
 ```
 What happens: opening the port usually resets a CH340 / CP2102 / native-USB board; the tool waits for the lab firmware's `[serial] ready`,
 sends the single `set_ota_url` line, and waits for `[serial] {"status":"ok","cmd":"set_ota_url"}` (exit 3 if that never comes: not a lab
-image, the baseline write landed in the INACTIVE app slot of an ESP32 that has OTA'd before (step 2, `ota_slot.py`), or the board did not reset on open). The board's first manifest check runs >= 20 s after boot (`ota_first_check.h`), so the very first
+image, the baseline write landed in the INACTIVE app slot of an ESP32 that has OTA'd before (step 2, `ota_slot.py`), or the board did not reset on open). On the ESP8266 the first manifest check runs >= 20 s after boot (`ota_first_check.h`, ESP8266 only), so the very first
 check already uses the LAN URL; on the server terminal you see `GET /manifest.json` then `GET /firmware-<env>.bin`. The capture stops by
 itself only after the image it applied has CONFIRMED and 8 `[health]` lines followed (a confirmation of another version, or the baseline's, does
 not count, and neither does the health count alone; otherwise it runs to `--seconds`, default 1500).
@@ -107,20 +108,24 @@ If the board did not reset on open and no check happened, close the capture, sen
 by VID:PID), then start the capture again WITHOUT `--set-ota-url` (the override is already stored in the board's NVS). This fallback is for BEFORE the
 apply only: after `ota: applied` do not close or re-open anything (next paragraph).
 
-**The pending-verification window (do not reset the board).** The new image boots in PENDING_VERIFY and confirms only after `kMarkValidSettleMs`
+**The pending-verification window (nothing may touch the port).** The new image boots in PENDING_VERIFY and confirms only after `kMarkValidSettleMs`
 (`POC_INTERVAL_MS` 600 s + 60 s = 660 s after its boot, `src/core/ota_client.cpp`; earlier when the early-confirm path applies) with the hardwareapi
-answering and one PoC/lease cycle done. EVERY reset inside that window restarts the settle timer and spends one of the 3 install attempts
-(`ota: install attempt N of <to> (decision at attempt 3)`), and on a CH340 / CP2102 board every serial port open or close (POWERON_RESET) and every
-esptool call (RTS hard reset on exit, `read_flash` included) IS a reset. A capture that ended at 540 s, followed by an esptool `read_flash` of otadata,
-found the board still PENDING_VERIFY and cost attempts. So:
+answering and one PoC/lease cycle done. **On an ESP32, ANY reset before the confirmation is a rollback**: the bootloader boots the previous image again
+at once (seen on the WROOM bench: one esptool `read_flash` during PENDING_VERIFY, and the next boot was `<from>`). The firmware's own
+`ota: install attempt N of <to> (decision at attempt 3)` counter does NOT protect against this. On a CH340 / CP2102 board every serial port open or
+close (POWERON_RESET) and every esptool call (RTS hard reset on exit, `read_flash` included) IS a reset. A capture that ended at 540 s, followed by an
+esptool `read_flash` of otadata, found the board still PENDING_VERIFY and then rolled back. So:
 * open ONE capture BEFORE the OTA and keep it open at least `kMarkValidSettleMs` + margin (about 800 s) past the new image's boot: `--seconds 1500`
-  (also the default) covers the first check (>= 20 s), the download and the settle window;
-* do NOT run esptool or `provision.py`, and do not close or re-open the port, until `ota: <to> confirmed` or `ota: image <to> marked valid` is in the
-  capture (`capture` prints it as `confirmed=True` when it stops);
-* if the capture ends early (timeout, cable, closed terminal) the board is still pending: `capture` says so (`WARNING: ... pending-verification window`)
-  and the NEXT port open or esptool call costs an install attempt. Open ONE new capture and let it run until the confirmation; do not read otadata with
-  esptool while it may still say PENDING_VERIFY (`ota_slot.py` REFUSES such a state, so wait and read again after the confirmation);
-* `analyze` reports a missing confirmation with the last `[health] up=` of the capture, so an early end is recognisable.
+  (also the default) covers the first check, the download and the settle window;
+* during probation nothing may touch the port: do NOT run esptool or `provision.py` (no `read_flash`, no `ota_now`), and do not close or re-open the
+  port, until `ota: <to> confirmed` or `ota: image <to> marked valid` is in the capture (`capture` prints `confirmed=True` when it stops);
+* if the capture ends early (timeout, cable, closed terminal) the board is still pending: `capture` says so (`WARNING: ... pending-verification window`),
+  and the NEXT port open or esptool call is a reset inside the window, i.e. a rollback. A premature reset shows up as a rollback (the next boot is `<from>`);
+  the bench must then START OVER: read the partition table and otadata again (`ota_slot.py`, step 2), write the baseline to the ACTIVE slot, open ONE new
+  capture and let it run until the confirmation. Do not read otadata with esptool while the image may still say PENDING_VERIFY (`ota_slot.py` REFUSES such
+  a state, so wait for the confirmation and read again);
+* `analyze` reports it both ways: a missing confirmation is reported with the last `[health] up=` of the capture (an early end is recognisable), and a
+  `<from>` boot after `ota: applied` fails the row `no rollback to <from> after the apply`, naming the cause above.
 The capture file is created 0600 (an existing file is tightened to 0600) and redacted on ingest (miner key `FEM-` and `IOT-` families,
 WireGuard-style keys, psk/priv/password values; install id cut to 4 chars). `fry_test_bench.py` writes its out file and its `.trace` 0600 and
 redacts both key families as well. Never `cat` a capture into a report: use `analyze`.
@@ -145,12 +150,14 @@ reading the full prod manifest (that read is covered by the manifest size assert
 ## 5. Decide (offline, reads the capture only; never prints a key, not even its tail)
 
 ```
-python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp32   --mode ota --from <from> --to <to>
-python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp8266 --mode ota --from <from> --to <to>
+python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp32   --mode ota --from <from> --to <to> --lab-baseline
+python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp8266 --mode ota --from <from> --to <to> --lab-baseline
 ```
 `--from` and `--to` have no default (a stale default would judge the wrong release); `--mode boot` needs `--to` only. In `--mode ota` the FIRST
-boot in the captures must run `<from>` and print `[serial] ready` (a lab image): otherwise the gate fails with the reason and points at the
-active-slot check of step 2 (the baseline write went to the wrong app slot, or the board is not a lab build, or the capture missed the boot). `--profile esp32c3`
+boot in the captures must run `<from>`; with `--lab-baseline` it must also print `[serial] ready` (a lab image; a capture made with `--set-ota-url` asks
+for it by itself, its header says `set_ota_url=yes`): otherwise the gate fails with the reason and points at the active-slot check of step 2 (the baseline
+write went to the wrong app slot, or the board is not a lab build, or the capture missed the boot). The lab check is NOT asked for a prod-like
+baseline: the `esp8266_test` canary of RUNBOOK step 4 has no `[serial] ready`, so its analyze line has no `--lab-baseline`. `--profile esp32c3`
 for the C3 (no display lines allowed). The gate also requires exactly one `ota: applied` line and exactly one boot of the new image after it,
 and any rollback / strike / abort line after the update fails (case-insensitive; the pattern list is derived from every `ota:` string of
 `ota_client.cpp` / `ota_boot_flow.cpp` and pinned by `headless_gate.py selftest`, which greps the sources). Several captures can be given in
@@ -158,7 +165,8 @@ time order (`analyze before.log after.log`). Exit 0 = PASS, 1 = a check failed (
 
 What PASS means for the headless WROOM (all from the firmware's own lines): OTA check/apply/confirm; identical chip, mac and
 masked key on every boot (the key is never printed); `wifi connected`, `api: registered ... token=present`, `poc: ... put=2xx lease=true`,
-`wg: handshake ok`, `socks5: listening :1080` after the OTA; >= 6 consecutive `[health]` lines with `vpn=up`, uptime rising, `relayed`
+`wg: handshake ok`, `socks5: relay listening <ip>:1080` after the OTA (the ESP32 / C3 line; the ESP8266 prints `socks5: listening :1080` and its profile
+does not ask for it; every marker is the printf format of a firmware source literal, pinned by `headless_gate.py selftest`, which greps the sources); >= 6 consecutive `[health]` lines with `vpn=up`, uptime rising, `relayed`
 non-decreasing; no panic / watchdog line and no reset other than the planned software restart; and for the display: one
 `[ui] probe stored_preset=0 mode=0 preset=none panel=none ...` line per boot, the `[ui] mode=NONE ... sda=- scl=- ...` line,
 `no display - UI off, zero polling`, NO `[ui] probe raw`, no preset-stored restart, a `scope=I2cDefault pins=21,22 idle=1 recover=0`
@@ -166,6 +174,18 @@ non-decreasing; no panic / watchdog line and no reset other than the planned sof
 (+2 ms jitter). Limit to state in the report: there is no logic analyser on the bench, so "no new GPIO activity" rests on the host tests,
 the `scope=... recover=0` line and `ms=`. The ESP8266 profile has no display lines and no rollback; its crash banners are matched by text
 (`Soft WDT reset`, `Fatal exception`, `Exception (n):`, `wdt reset`), and the gate also fails on a second boot of the new image.
+
+**Bench topology `wg1`.** The bench boards deliberately keep a non-production `apiBase` in NVS, pointing at the WG1 provisioning service, which
+answers the `register` call with 404 (the production fleet registers normally). With `--bench-topology wg1` the gate stops asking for what that topology
+cannot give: `api: registered ... token=present` and `poc: ... put=2xx lease=true` (and the PoC-before-the-OTA row) are printed as `N/A` lines,
+counted in the RESULT line as "reported N/A", never as PASS. In their place it requires an IDENTICAL register outcome on the old and the new boot (the
+same `api: register rejected http=N` / `registration failed ... http=N` / `registered`, same http code), and, as always, `wg: handshake ok`,
+`socks5: relay listening`, >= 6 consecutive `[health]` lines with `vpn=up`, and the confirmation. Everything else (rollback lines, resets, display
+lines) is judged as before; the default without the option is unchanged. **A wg1-topology run is NOT proof of hwapi registration**: the RESULT line says
+so, and registration against the real hardwareapi has to be shown separately (RUNBOOK step 3 on a registered board, the step 4 canary). Example:
+```
+python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp32 --mode ota --from <from> --to <to> --lab-baseline --bench-topology wg1
+```
 
 ## 6. Negative controls (a zero needs a control)
 
