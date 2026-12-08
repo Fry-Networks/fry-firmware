@@ -119,7 +119,7 @@ inline bool putProbeByte(Kv& kv, const char* key, uint8_t value) {
 
 // dispPreset = preset ONLY while the stored value is still 0 (re-read here, not trusted from an earlier read). A non-zero stored preset,
 // valid for this chip or not, is left exactly as it is. There is deliberately no clearing counterpart: only storeDisplaySetting() below,
-// i.e. the owner's own FRY+DISPLAY / settings action, may change or clear a stored preset.
+// i.e. the owner's own FRY+DISPLAY command (USB serial / the web flasher), may change or clear a stored preset.
 template <class Kv>
 inline bool writePresetOnceKv(Kv& kv, uint8_t preset) {
   if (!preset) return false;
