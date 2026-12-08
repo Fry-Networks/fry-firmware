@@ -62,9 +62,14 @@ overwritten** by any boot, OTA or probe path: only the owner's `FRY+DISPLAY` / s
 ## Reading a boot log
 
 ```
-[ui] probe mode=NONE ... scope=I2cDefault pins=21,22 idle=1 recover=0     first boot, empty idle bus: nothing driven but two pulled-up reads
-[ui] probe mode=NONE ... scope=Off(cached) pins=21,22 idle=- recover=0     every later boot: zero bus calls
-[ui] probe mode=SCREEN_ONLY ... scope=I2cDefault pins=21,22 idle=1 recover=0   OLED found at 0x3C
+[ui] probe stored_preset=0 mode=0 preset=none panel=none id=0x000000 touch=none taddr=0x00 ms=<small> scope=I2cDefault pins=21,22 idle=1 recover=0
+[ui] probe stored_preset=0 mode=0 preset=none panel=none id=0x000000 touch=none taddr=0x00 ms=<small> scope=Off(cached) pins=- idle=- recover=0
 ```
 
+The first line is a first boot with nothing on an idle bus: two pulled-up reads on 21/22 and nothing driven. The second is every later
+boot of the same board: zero bus calls. A board with an OLED reports `panel=SSD1306_128x64` (or `_128x32`) on the first line and `scope=I2cDefault
+pins=21,22 idle=1 recover=0` too. `idle=0` (a bus that did not read idle) is the only case where `recover` may be above 0.
+
 A board that prints `scope=Candidates` or `scope=Preset` was told to by the owner (explicit mode or a stored / compiled preset).
+`[ui] probe raw ...` appears only when raw SPI / touch bytes were read, so a headless board never prints it: grep for it, and for
+the `scope=` suffix, across an OTA to show the board stayed dark.
