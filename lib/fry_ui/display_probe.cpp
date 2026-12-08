@@ -358,6 +358,12 @@ Info probe(const BoardPins& pins, BusOps& bus, uint32_t budgetMs) {
   }
 
   // 3b. I2C touch, only when a display answered (nothing is driven for a board with no screen).
+  // Fleet safety, reachability of the c.recover() calls inside detectI2cTouch: they need (a) a display panel that already answered on
+  // this scope's own pins, (b) a separate touch I2C bus declared by the scope (only PRESET_ESP32S3_CAPTOUCH has one; the no-preset
+  // I2cDefault scope strips it in i2cOnlyPins, so Auto can never get here), (c) that bus to have passed i2cOpen's idle gate, and (d) a
+  // controller that ACKed its address but failed the register read. A board with no stored preset reaches them only in the owner's
+  // explicit mode 2/3 sweep (at most 3 sweeps), past a matched panel. They are open-drain and capped by kMaxRecoveries per probe.
+  // Pinned by test/test_display_scope (test_*touch*recovery*).
   if (r.panel != Panel::None) {
     const bool sepI2c = pins.touchSda >= 0 && pins.touchScl >= 0;
     const int tsda = sepI2c ? pins.touchSda : pins.sda;

@@ -258,6 +258,64 @@ void test_s3_default_i2c_pins_also_skip_recovery_on_an_idle_bus() {
   for (int i = 0; i < b.nPins; i++) TEST_ASSERT_TRUE(b.pinsUsed[i] == 8 || b.pinsUsed[i] == 9);
 }
 
+// ---- F6: where the touch-path recovery pulses can run -----------------------------------------------------------------------------
+// detectI2cTouch() recovers the bus when a touch controller ACKed but its register read failed. That code is reached only after a
+// display panel answered on the scope's own pins AND the scope declares a separate touch I2C bus (only PRESET_ESP32S3_CAPTOUCH does).
+// The no-preset Auto scope strips the touch pins (i2cOnlyPins), so an unknown board can never get there; the owner's explicit
+// mode 2/3 sweep gets there only past a matched panel. Every zero below has a positive control (the last test).
+
+void test_no_preset_auto_never_reaches_the_touch_path_even_with_a_touch_controller_that_acks() {
+  disptest::MockBus b;
+  b.busIdle = true;
+  b.oled3C = true;             // a display on the default I2C pins ...
+  b.addReg(0x15, 0xA7, 0xB5);  // ... and a controller that ACKs at 0x15 but whose reads fail (a stuck slave)
+  b.ackOnlyNoRead = true;
+  Info best;
+  BoardPins pins;
+  bool have = false;
+  const uint8_t r = bootProbe(0, (uint8_t)DisplayMode::Auto, PRESET_ESP32S3_OLED, kS3Cands, 3, b, nullptr, 400, best, pins, have);
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32S3_OLED, r);
+  TEST_ASSERT_EQUAL_UINT8(FRY_DISP_SCREEN_ONLY, best.mode);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, b.recovers, "no touch-path recovery may run on a no-preset board in Auto");
+  TEST_ASSERT_EQUAL_INT_MESSAGE(1, b.i2cProbes, "only the OLED address is probed: the touch addresses are never asked");
+  TEST_ASSERT_EQUAL_INT(0, b.i2cReads);
+  TEST_ASSERT_FALSE(b.pinWasUsed(4));
+  TEST_ASSERT_FALSE(b.pinWasUsed(5));
+  TEST_ASSERT_FALSE(b.pinWasUsed(6));
+}
+
+void test_explicit_sweep_without_a_matched_panel_never_runs_a_touch_recovery() {
+  disptest::MockBus b;
+  b.busIdle = true;
+  b.addReg(0x15, 0xA7, 0xB5);  // a controller that would ACK, but there is no display for it
+  b.ackOnlyNoRead = true;
+  Info best;
+  BoardPins pins;
+  bool have = false;
+  const uint8_t r = bootProbe(0, (uint8_t)DisplayMode::Touch, PRESET_ESP32S3_OLED, kS3Cands, 3, b, nullptr, 400, best, pins, have);
+  TEST_ASSERT_EQUAL_UINT8(0, r);
+  TEST_ASSERT_EQUAL_INT(0, b.recovers);
+  TEST_ASSERT_FALSE_MESSAGE(b.pinWasUsed(4) || b.pinWasUsed(5) || b.pinWasUsed(6), "the touch bus is not opened without a panel");
+}
+
+void test_touch_recovery_runs_only_with_a_matched_panel_on_a_declared_touch_bus_and_is_bounded() {
+  // The positive control for the two tests above: preset CAPTOUCH, panel present, controller ACKs but reads fail.
+  disptest::MockBus b;
+  b.busIdle = true;
+  b.tftMode = 1;
+  b.idD3[0] = 0x00; b.idD3[1] = 0x93; b.idD3[2] = 0x41;
+  b.id04[0] = 0x00; b.id04[1] = 0x93; b.id04[2] = 0x41;
+  b.addReg(0x15, 0xA7, 0xB5);
+  b.ackOnlyNoRead = true;
+  Info best;
+  BoardPins pins;
+  bool have = false;
+  bootProbe(PRESET_ESP32S3_CAPTOUCH, (uint8_t)DisplayMode::Auto, PRESET_ESP32S3_OLED, kS3Cands, 3, b, nullptr, 400, best, pins, have);
+  TEST_ASSERT_TRUE_MESSAGE(b.recovers >= 1, "control: the recovery path exists and is reachable here");
+  TEST_ASSERT_TRUE(b.recovers <= 3);
+  TEST_ASSERT_TRUE(b.pinWasUsed(4) && b.pinWasUsed(5));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_scope_policy);
@@ -275,5 +333,8 @@ int main(int, char**) {
   RUN_TEST(test_busy_bus_without_a_stuck_slave_keeps_the_old_path);
   RUN_TEST(test_oled_on_idle_bus_still_detected);
   RUN_TEST(test_s3_default_i2c_pins_also_skip_recovery_on_an_idle_bus);
+  RUN_TEST(test_no_preset_auto_never_reaches_the_touch_path_even_with_a_touch_controller_that_acks);
+  RUN_TEST(test_explicit_sweep_without_a_matched_panel_never_runs_a_touch_recovery);
+  RUN_TEST(test_touch_recovery_runs_only_with_a_matched_panel_on_a_declared_touch_bus_and_is_bounded);
   return UNITY_END();
 }
