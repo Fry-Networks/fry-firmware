@@ -728,6 +728,54 @@ void test_factory_reset_leaves_fry_ui_alone() {
   TEST_ASSERT_TRUE(body.find("dispSpiTried") == std::string::npos);
 }
 
+namespace {
+// The text of one function: from its signature to the first line that is just "}".
+bool functionBody(const std::string& src, const char* signature, std::string& body) {
+  const size_t at = src.find(signature);
+  if (at == std::string::npos) return false;
+  const size_t end = src.find("\n}\n", at);
+  if (end == std::string::npos) return false;
+  body = src.substr(at, end - at);
+  return true;
+}
+}  // namespace
+
+void test_bus_idle_check_is_read_only_and_recovery_is_open_drain_in_the_device_bus() {
+  // The device Bus cannot run on the host, so the two hardware claims are pinned from its source.
+  std::string src, idle, recover, low;
+  TEST_ASSERT_TRUE(loadSource("src/display/display_bus.cpp", src));
+  TEST_ASSERT_TRUE_MESSAGE(functionBody(src, "bool Bus::i2cBusIdle(", idle), "cannot find Bus::i2cBusIdle");
+  TEST_ASSERT_TRUE_MESSAGE(functionBody(src, "void Bus::i2cRecover() {", recover), "cannot find Bus::i2cRecover");
+  TEST_ASSERT_TRUE_MESSAGE(functionBody(src, "inline void odLow(int pin) {", low), "cannot find odLow");
+  // read-only: no output mode, no write, no pulse; only input pull-ups and reads
+  TEST_ASSERT_TRUE(idle.find("digitalWrite") == std::string::npos);
+  TEST_ASSERT_TRUE(idle.find("OUTPUT") == std::string::npos);
+  TEST_ASSERT_TRUE(idle.find("odLow") == std::string::npos);
+  TEST_ASSERT_TRUE(idle.find("pinMode(sda, INPUT_PULLUP)") != std::string::npos);
+  TEST_ASSERT_TRUE(idle.find("digitalRead(sda) && digitalRead(scl)") != std::string::npos);
+  // recovery: every low pulse goes through the open-drain helper, never a push-pull OUTPUT of SDA / SCL
+  TEST_ASSERT_TRUE(recover.find("pinMode(scl_, OUTPUT)") == std::string::npos);
+  TEST_ASSERT_TRUE(recover.find("pinMode(sda_, OUTPUT)") == std::string::npos);
+  TEST_ASSERT_TRUE(recover.find("digitalWrite") == std::string::npos);
+  TEST_ASSERT_TRUE(recover.find("odLow(scl_)") != std::string::npos);
+  TEST_ASSERT_TRUE(recover.find("odLow(sda_)") != std::string::npos);
+  // and on the ESP32 family the helper selects the hardware open-drain mode
+  TEST_ASSERT_TRUE(low.find("OUTPUT_OPEN_DRAIN") != std::string::npos);
+  TEST_ASSERT_TRUE(low.find("ARDUINO_ARCH_ESP32") != std::string::npos);
+}
+
+void test_probe_calls_the_idle_check_before_it_opens_the_bus_in_the_source() {
+  std::string src, open;
+  TEST_ASSERT_TRUE(loadSource("lib/fry_ui/display_probe.cpp", src));
+  TEST_ASSERT_TRUE(functionBody(src, "bool i2cOpen(Ctx& c, int sda, int scl) {", open));
+  const size_t idleAt = open.find("c.bus.i2cBusIdle(sda, scl)");
+  const size_t beginAt = open.find("c.bus.i2cBegin(");
+  const size_t skipAt = open.find("if (idle) return true;");
+  const size_t recoverAt = open.find("c.recover();");
+  TEST_ASSERT_TRUE(idleAt != std::string::npos && beginAt != std::string::npos && skipAt != std::string::npos && recoverAt != std::string::npos);
+  TEST_ASSERT_TRUE(idleAt < beginAt && beginAt < skipAt && skipAt < recoverAt);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_negative_cache_means_zero_bus_calls);
@@ -751,5 +799,7 @@ int main(int, char**) {
   RUN_TEST(test_scope_pins_cover_every_pin_actually_used);
   RUN_TEST(test_only_the_policy_and_the_owner_action_write_dispPreset_and_ota_never_opens_fry_ui);
   RUN_TEST(test_factory_reset_leaves_fry_ui_alone);
+  RUN_TEST(test_bus_idle_check_is_read_only_and_recovery_is_open_drain_in_the_device_bus);
+  RUN_TEST(test_probe_calls_the_idle_check_before_it_opens_the_bus_in_the_source);
   return UNITY_END();
 }
