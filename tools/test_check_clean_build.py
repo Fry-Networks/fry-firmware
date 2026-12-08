@@ -49,6 +49,7 @@ const char* scope(int i) { return i ? "Off(cached)" : "I2cDefault(spi-tried)"; }
 const char* scope2() { return "I2cDefault(spi-store-failed)"; }  // the newest literal
 // "not a literal at all, a comment"
 const char* fmt() { return " scope=%s pins=%s idle=%s recover=%d"; }
+const char* dash() { return "-"; }  // too short to be a stamp
 '''
 
 
@@ -166,9 +167,9 @@ def main():
         rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-"])
         check("verify: a shipped image that differs from the clean build is a MISMATCH (exit 1) and names both shas", rc == 1 and "MISMATCH esp32/firmware.bin" in text and "DIFFER" in text, (rc, text[-300:]))
         with open(os.path.join(shipped, "9.9.9-esp32", "firmware.bin"), "wb") as f:
-            f.write(open(os.path.join(out1, "esp32", "firmware.bin"), "rb").read().replace(b"I2cDefault(spi-store-failed)", b"I2cDefault(spi-STALE-----------)"))
+            f.write(open(os.path.join(out1, "esp32", "firmware.bin"), "rb").read().replace(b"I2cDefault(spi-store-failed)", b"I2cDefault(spi-STALE-------)"))
         rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-"])
-        check("verify: an image of the same size built from older code (one literal changed) is a MISMATCH", rc == 1 and "MISMATCH esp32/firmware.bin" in text, (rc, text[-300:]))
+        check("verify: an image of the SAME SIZE built from older code (one literal changed, same length) is a MISMATCH", len(b"I2cDefault(spi-store-failed)") == len(b"I2cDefault(spi-STALE-------)") and rc == 1 and "MISMATCH esp32/firmware.bin" in text, (rc, text[-300:]))
         os.rename(os.path.join(shipped, "9.9.9-esp8266", "firmware.bin"), os.path.join(shipped, "9.9.9-esp8266", "firmware.moved"))
         rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-", "--envs", "esp8266"])
         check("verify: a missing shipped file is reported (exit 1)", rc == 1 and "MISSING  esp8266/firmware.bin" in text, (rc, text[-300:]))
@@ -178,20 +179,29 @@ def main():
         rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-stale"), "--out", os.path.join(base, "out-stale"), "--envs", "esp32,esp8266"], env=stale_env)
         check("build: an esp32 image lacking a display literal fails the content check (exit 1), the esp8266 image is not judged",
               rc == 1 and "FAIL esp32: stale objects?" in text and "FAIL esp8266" not in text, (rc, text[-300:]))
+        rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-ver"), "--out", os.path.join(base, "out-ver"), "--envs", "esp32", "--expect-version", "1.2.3"])
+        check("build: an image without the expected version string fails (exit 1)", rc == 1 and "version string 1.2.3 is not in firmware.bin" in text, (rc, text[-200:]))
         rc, text = tool(["stamps", "--repo", repo, "--env", "esp32", os.path.join(out1, "esp32", "firmware.bin")])
         check("stamps: a clean image passes", rc == 0 and "all present" in text, (rc, text[-200:]))
         with open(os.path.join(base, "old.bin"), "wb") as f:
             f.write(open(os.path.join(out1, "esp32", "firmware.bin"), "rb").read().replace(b"I2cDefault(spi-store-failed)", b""))
         rc, text = tool(["stamps", "--repo", repo, "--env", "esp32", os.path.join(base, "old.bin")])
         check("stamps: an image from before the fix fails and names the literal", rc == 1 and "I2cDefault(spi-store-failed)" in text, (rc, text[-200:]))
+        os.makedirs(os.path.join(base, "third", "repo", ".pio", "build", "esp32"))  # a repository that tracks a build directory
+        with open(os.path.join(base, "third", "repo", ".pio", "build", "esp32", "old.o"), "wb") as f:
+            f.write(b"old object")
+        repo3 = make_repo(os.path.join(base, "third"))
+        rc, text = tool(["build", "--repo", repo3, "--pio", pio, "--work", os.path.join(base, "work-tracked"), "--out", os.path.join(base, "out-tracked"), "--envs", "esp32"])
+        check("a fresh work tree that already has a .pio directory (tracked build objects) is REFUSED", rc == 2 and ".pio" in text, (rc, text[-200:]))
         os.makedirs(os.path.join(base, "second"))
         repo2 = make_repo(os.path.join(base, "second"), "\n[platformio]\nbuild_cache_dir = /shared/cache\n")
         rc, text = tool(["build", "--repo", repo2, "--pio", pio, "--work", os.path.join(base, "work-cache"), "--out", os.path.join(base, "out-cache"), "--envs", "esp32"])
         check("a platformio.ini that sets build_cache_dir is REFUSED", rc == 2 and "build cache" in text, (rc, text[-200:]))
         patch = os.path.join(base, "m.patch")
         with open(patch, "w", encoding="utf-8") as f:
-            f.write("--- a/lib/fry_ui/display_boot_policy.cpp\n+++ b/lib/fry_ui/display_boot_policy.cpp\n@@ -4,2 +4,3 @@\n // \"not a literal at all, a comment\"\n"
-                    " const char* fmt() { return \" scope=%s pins=%s idle=%s recover=%d\"; }\n+const char* extra() { return \"a patched literal\"; }\n")
+            f.write("--- a/lib/fry_ui/display_boot_policy.cpp\n+++ b/lib/fry_ui/display_boot_policy.cpp\n@@ -4,3 +4,4 @@\n // \"not a literal at all, a comment\"\n"
+                    " const char* fmt() { return \" scope=%s pins=%s idle=%s recover=%d\"; }\n"
+                    " const char* dash() { return \"-\"; }  // too short to be a stamp\n+const char* extra() { return \"a patched literal\"; }\n")
         rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-patch"), "--out", os.path.join(base, "out-patch"), "--envs", "esp32", "--patch", patch])
         prov_p = open(os.path.join(base, "out-patch", "PROVENANCE.txt"), encoding="utf-8").read() if rc == 0 else ""
         check("build --patch applies the patch to the fresh tree and records its sha256 and that it is not a release image", rc == 0 and re.search(r"^patch sha256 [0-9a-f]{64} ", prov_p, re.M) is not None
