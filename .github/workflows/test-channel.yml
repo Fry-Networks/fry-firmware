@@ -53,8 +53,10 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        # Round 2 (R5): ESP32-S3 and ESP8266 0.4 are held back entirely, test channel included.
-        env: [esp32_test, esp32c3_test]
+        # esp32, esp32c3 and esp8266 are the prod chip set (tools/ota_channels.json); esp32s3 is held out of prod
+        # and out of this canary. esp8266_test is here so the bench ESP8266 can take a test-channel image over the
+        # air before the prod release is published (one flash slot, no rollback: docs/RELEASE-RUNBOOK.md section 1).
+        env: [esp32_test, esp32c3_test, esp8266_test]
     steps:
       - uses: actions/checkout@v4
 
@@ -70,10 +72,17 @@ jobs:
           FAULT: ${{ inputs.fault }}
         run: |
           set -eu
-          if [ "$FAULT" != "0" ]; then
+          # A fault image is for the ESP32 family only: tools/fry_prebuild.py refuses FRY_TEST_FAULT on esp8266
+          # (one slot, no rollback: a fault image there would crash-loop until a wired flash). esp8266_test is
+          # therefore always the clean image, whatever `fault` is.
+          if [ "$FAULT" != "0" ] && [ "${{ matrix.env }}" != "esp8266_test" ]; then
             export FRY_TEST_FAULT="$FAULT"
           fi
           pio run -e ${{ matrix.env }}
+
+      - name: ESP8266 test image fits the irom0 limit and the OTA staging area
+        if: matrix.env == 'esp8266_test'
+        run: FRY_REQUIRE_BUILT=1 python3 tools/test_esp8266_image_size.py .pio/build/esp8266_test/firmware.bin
 
       - name: No token compiled in
         run: python3 tools/check_no_token.py
@@ -113,15 +122,29 @@ jobs:
           set -eu
           VERSION=$(python3 -c "import re; print(re.search(r\"FRY_FIRMWARE_VERSION='\\\"([^\\\"]+)\\\"'\", open('platformio.ini').read()).group(1))")
           mkdir -p release
-          for env in esp32 esp32c3; do
+          for env in esp32 esp32c3 esp8266; do
             mkdir -p "manifest_input/$env"
             cp "artifacts/fwtest-${env}_test/firmware-$env.bin" "manifest_input/$env/firmware.bin"
           done
           python3 tools/make_manifest.py --version "$VERSION" --channel test --no-factory \
-            --envs esp32,esp32c3 \
+            --envs esp32,esp32c3,esp8266 \
             --release-base "https://github.com/${{ github.repository }}/releases/download/ota-test" \
             --build-dir manifest_input --out ota/manifest.json --dist release
           cat ota/manifest.json
+          python3 - <<'EOF'
+          import json
+          raw = open("ota/manifest.json", "rb").read()
+          # the ESP8266 reads at most kManifestMaxBytes (lib/fry_core/ota_manifest_read.h) of the body: a longer one is never parsed
+          assert len(raw) <= 4096, len(raw)
+          m = json.loads(raw)
+          assert m["channel"] == "test", m
+          assert set(m["builds"]) == {"esp32", "esp32c3", "esp8266"}, sorted(m["builds"])
+          for env, b in m["builds"].items():
+              assert b["url"] and len(b["sha256"]) == 64, (env, b)
+              assert "rollout" not in b, (env, b)
+          assert "rollout" not in m, m
+          print("test manifest builds:", sorted(m["builds"]), "bytes:", len(raw))
+          EOF
 
       - name: Upload to the ota-test prerelease
         env:
@@ -134,4 +157,4 @@ jobs:
             exit 1
           fi
           gh release upload ota-test --repo "${{ github.repository }}" --clobber \
-            release/firmware-esp32.bin release/firmware-esp32c3.bin ota/manifest.json
+            release/firmware-esp32.bin release/firmware-esp32c3.bin release/firmware-esp8266.bin ota/manifest.json

@@ -159,9 +159,14 @@ def main():
     got_version = manifest.get("firmware_version")
     if got_version != expected:
         failures.append(
-            "flasher manifest says firmware_version=%r but the release is %r. Rebuild the assets:\n"
-            "    py -3 tools/make_manifest.py --version %s --release-base fw \\\n"
-            "        --build-dir .pio/build --dist docs/flash/fw --out docs/flash/fw/manifest.json"
+            "flasher manifest says firmware_version=%r but the release is %r. Rebuild the assets "
+            "(docs/RELEASE-RUNBOOK.md, section 5; the published firmware-<env>.bin laid out as manifest_input/<env>/firmware.bin, "
+            "the held chips carried over from docs/flash/manifest-hold.json):\n"
+            "    python3 tools/make_manifest.py --version %s --channel prod --envs esp32,esp32c3,esp32s3 \\\n"
+            "        --include-env esp32s3 --release-base fw --build-dir manifest_input \\\n"
+            "        --out docs/flash/fw/manifest.json --dist docs/flash/fw \\\n"
+            "        --ewt-out docs/flash/manifest.json --ewt-merge docs/flash/manifest-hold.json \\\n"
+            "        --boot-app0 <copy of boot_app0.bin outside docs/flash/fw>"
             % (got_version, expected, expected))
 
     for env, build in sorted(manifest.get("builds", {}).items()):

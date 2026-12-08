@@ -42,14 +42,33 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
    bounds it is an operator-run hardware gate (esp6 gate a, 2026-10-22): the 0.3.3 boards completed
    0 of 6 manifest checks (boot checks skip at blk 32880 < 36864; scheduled checks crash or end
    HTTP -5). A 0.3.x board that ever completes a check would take the update. A draft never resolves
-   at `releases/latest`, so nothing ships until step 4. The legacy `build.yml` `v*` route keeps esp8266
+   at `releases/latest`, so nothing ships until step 5. The legacy `build.yml` `v*` route keeps esp8266
    OUT of its (immediately published, token-carrying) manifest with an explicit `--envs` list
    (`tools/test_build_yml_artifacts.py` pins it); never tag `v*` anyway.
-   **ESP8266 has one flash slot and no rollback.** Before step 4, a bench 0.4.x ESP8266
-   (`esp8266_lab` build or a prod board) must take this exact image over the air from a manifest
-   it can reach and report the new `software_version` after the reboot; the CI size test
+   **ESP8266 has one flash slot and no rollback.** Step 3 is the gate for it; the CI size test
    (`tools/test_esp8266_image_size.py`) already refuses an image that cannot fit the OTA staging area.
-3. **Canary.** From the tag (`--ref` takes a branch or tag, not a SHA; the dispatch only works once
+3. **ESP8266 bench gate on the DRAFT's own bytes (before `--latest`).** What boards will install is the
+   draft's `firmware-esp8266.bin` plus its `manifest.json`, so those are the bytes to bench, not a local rebuild.
+   ```sh
+   mkdir -p draft-assets && cd draft-assets
+   gh release download fw-vX.Y.Z --repo $REPO -p firmware-esp8266.bin -p manifest.json   # a draft: needs the repo token
+   want=$(python3 -c "import json; print(json.load(open('manifest.json'))['builds']['esp8266']['sha256'])")
+   have=$(sha256sum firmware-esp8266.bin | cut -d' ' -f1)
+   [ "$want" = "$have" ] && echo "sha256 matches the draft manifest: $have" || { echo "MISMATCH $want $have"; exit 1; }
+   size=$(stat -c %s firmware-esp8266.bin)
+   [ "$size" -le $((1044464 - 65536)) ] && echo "size $size <= 978928" || { echo "TOO BIG: $size > 978928"; exit 1; }
+   ```
+   The size bound is the irom0 limit (1,044,464) minus the 64 KiB margin of `tools/test_esp8266_image_size.py`.
+   Then, on the bench (the LAN OTA tools: `serve_manifest.py`, `headless_gate.py`, procedure in
+   `lan_ota_server.md` next to them), with a bench ESP8266 running **0.4.34** (`esp8266_lab` build or a prod board):
+   serve exactly that file, `serve_manifest.py --bind <LAN-IP> --allow-client <board-IP> --version X.Y.Z --image esp8266=draft-assets/firmware-esp8266.bin`
+   (it refuses a public bind address and an image that does not contain the version string), let the board
+   take it over the air, capture the serial log, and require
+   `headless_gate.py analyze --profile esp8266` to print PASS (the new `software_version` after exactly one
+   reboot, no rollback / strike / abort line; the ESP8266 has no rollback, so the gate is the only check).
+   Record the image sha256 and the PASS line in the release notes. A mismatch, an oversized image or a FAIL
+   stops the release: the draft stays a draft, do not run step 5.
+4. **Canary.** From the tag (`--ref` takes a branch or tag, not a SHA; the dispatch only works once
    test-channel.yml is on the default branch): `gh workflow run test-channel.yml --repo $REPO --ref fw-vX.Y.Z -f fault=0`
    (the `ota-test` prerelease must exist and stay a prerelease; the job refuses if
    `releases/latest` is `ota-test`). Bench boards run the `*_test` images and read only `ota-test`.
@@ -57,10 +76,10 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
    Preconditions before the next step: hardwareapi healthy (a transport-level outage rolls every
    pending board back after 20 min of Wi-Fi and 0.3.x re-downloads), the ops tripwire owner
    warned, and the kill switch of section 2 rehearsed once on a fork.
-4. **Publish.** `gh release edit fw-vX.Y.Z --repo $REPO --draft=false --latest`. `--latest` is
+5. **Publish.** `gh release edit fw-vX.Y.Z --repo $REPO --draft=false --latest`. `--latest` is
    not optional: GitHub otherwise picks "latest" by the tagged commit's date, which is exactly the
    ambiguity the kill switch must never depend on.
-5. **Verify (paste the output into the release notes / run log):**
+6. **Verify (paste the output into the release notes / run log):**
    ```sh
    latest_tag                       # must print fw-vX.Y.Z
    latest_manifest_location         # must point under releases/download/fw-vX.Y.Z/
