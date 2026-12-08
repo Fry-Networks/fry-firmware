@@ -6,6 +6,7 @@
 // - Screensaver idle transition + wake-tap consumption
 // - 3000 ms continuous hold-to-reset (abort at 2999 ms, execute at 3000 ms preserving minerKey)
 // - Opt-in TouchUI::beginV2(...) entry point + strict onboarding validation
+#include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
@@ -316,6 +317,37 @@ void test_3s_hold_to_reset_aborts_at_2999ms_and_fires_at_3000ms_preserving_key()
   TEST_ASSERT_EQUAL_STRING(kValidKey, r.store.key);
 }
 
+// The FRY_TEST bench runner (tests/track-b/fry_test_bench.py, run on the CYD bench board) turns these rects into TAP_RAW coordinates through a
+// Python mirror of the geometry. Both sides pin the same numbers (320x240), so a layout change fails here before it makes the bench report
+// dead buttons, and a wrong mirror fails there.
+static void expectRect(const char* name, Rect r, int x, int y, int w, int h) {
+  char msg[96];
+  snprintf(msg, sizeof(msg), "%s is (%d,%d,%d,%d), pinned (%d,%d,%d,%d)", name, r.x, r.y, r.w, r.h, x, y, w, h);
+  TEST_ASSERT_TRUE_MESSAGE(r.x == x && r.y == y && r.w == w && r.h == h, msg);
+}
+
+void test_v2_button_rects_at_320x240_match_the_bench_runner_pin_table() {
+  const int W = 320, H = 240;
+  expectRect("welcome.screen", gridBtn(kChoiceScreen, 1, 3, W, H), 6, 34, 302, 60);
+  expectRect("welcome.app", gridBtn(kChoiceApp, 1, 3, W, H), 6, 100, 302, 60);
+  expectRect("app_qr.back", backBtn(W, H), 6, 206, 84, 28);
+  expectRect("app_qr.use", v2AppQrUseScreenRect(W, H), 98, 206, 216, 28);
+  expectRect("tab0", v2TabRect(HomeTab::Status, W, H), 0, 206, 80, 34);
+  expectRect("tab3", v2TabRect(HomeTab::Settings, W, H), 240, 206, 80, 34);
+  expectRect("settings.dim", v2SettingsDimRect(W, H), 8, 30, 148, 24);
+  expectRect("settings.reset", v2SettingsResetRect(W, H), 164, 142, 148, 24);
+  expectRect("hold", v2HoldResetBtnRect(W, H), 164, 194, 148, 38);
+  expectRect("hold_cancel", v2HoldCancelBtnRect(W, H), 8, 194, 148, 38);
+  expectRect("consent_accept", v2ConsentAcceptRect(W, H), 164, 198, 148, 34);
+  expectRect("keep_key", v2KeepKeyRect(W, H), 8, 156, 304, 34);
+  // the Home sub-screen rows are literals in touch_ui_v2.cpp (tapped at rect centres by the bench runner)
+  expectRect("net_change", Rect{8, (int16_t)(H - 72), (int16_t)(W - 16), 28}, 8, 168, 304, 28);
+  expectRect("miner_olo", Rect{8, (int16_t)(H - 70), (int16_t)(W - 16), 26}, 8, 170, 304, 26);
+  // keyboard geometry the runner mirrors: key (row 1, col 0 of 10) and function keys
+  expectRect("kb.key.r1c0", kbKey(1, 0, 10, W, H), 0, 74, 30, 36);
+  expectRect("kb.fn.ok", kbFn(kFnOk, W, H), 270, 188, 43, 36);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_olostep_exact_disclosure_and_optin_consent_gate_reversible);
@@ -323,5 +355,6 @@ int main(int, char**) {
   RUN_TEST(test_4_tab_home_switching_and_brightness_clamping);
   RUN_TEST(test_screensaver_idle_transition_and_wake_tap_consumed);
   RUN_TEST(test_3s_hold_to_reset_aborts_at_2999ms_and_fires_at_3000ms_preserving_key);
+  RUN_TEST(test_v2_button_rects_at_320x240_match_the_bench_runner_pin_table);
   return UNITY_END();
 }
