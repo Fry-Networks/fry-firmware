@@ -1035,6 +1035,20 @@ def selftest(fw_root=None):
         hidden["boot_ready"] = (("src/core/ota_client.cpp",), "[boot] ready", None)  # a literal that exists, but not in this file
         hprobs, _ = marker_pin_check(root3, hidden)
         report("marker pin control: a format that is not in the named source file is reported", any(x.startswith("boot_ready:") for x in hprobs), str(hprobs[:2]))
+    lits_t = c_literals('#include "a.h"\nf("x%s" "y\\n"); // "no"\n/* "no" */ g(\'"\', "z\\"q");\n')
+    report("c_literals: adjacent literals are concatenated, \\n is dropped, \\\" is unescaped, comments and the char literal '\"' are skipped", lits_t == ["a.h", "x%sy", "z\"q"], lits_t)
+    try:
+        too_many = render_args("a %s", ("x", "y")) is None
+    except ValueError:
+        too_many = False
+    report("render_args: a wrong argument count raises, and C length modifiers / %06X are rendered", not too_many and render_args("n=%lu %06X %s %d", (5, 255, "z", -3)) == "n=5 0000FF z -3",
+           render_args("n=%lu %06X %s %d", (5, 255, "z", -3)))
+    if mst["markers"]:
+        second = dict(FW_FMT)
+        second["wg"] = (("src/esp32/vpn_wireguard.cpp", "src/core/ota_client.cpp"), FW_FMT["wg"][1], WG)  # the SECOND file lacks the literal
+        sprobs, _ = marker_pin_check(root3, second)
+        report("marker pin control: every source file of a pin is checked, not only the first (the second one lacks the literal)",
+               any(x.startswith("wg:") and "src/core/ota_client.cpp" in x for x in sprobs), str(sprobs[:2]))
     # two lines copied verbatim from the real WROOM bench capture (no identifiers in them): the sample arguments reproduce them and the regexes match them
     real_socks = "socks5: relay listening 10.77.1.1:1080 peers=server:10.77.0.1/32,subnet:10.77.1.1/24 slots=4 h5=1 h7=1 hc=0 fg=500"
     real_reg = 'api: register rejected http=404 detail=12 (registration refused by the server) server="" next=3600s'
@@ -1088,6 +1102,7 @@ def selftest(fw_root=None):
         ("the register call succeeded only after the OTA", lambda t: mutate_last(t, rej, fw_line("api_ok", "abcd1234ef", "present")), "register outcome"),
         ("no register outcome line in the new boot", lambda t: mutate_last(t, rej + "\n", ""), "register outcome"),
         ("no register outcome line in the old boot", lambda t: mutate(t, rej + "\n", ""), "register outcome"),
+        ("no register outcome line in EITHER boot", lambda t: t.replace(rej + "\n", ""), "register outcome"),
         ("no wg handshake", lambda t: mutate_last(t, fw_line("wg", "ab12cd34", "10.0.0.1", 51820) + "\n", ""), "wg: handshake"),
         ("no socks5 relay line", lambda t: mutate_last(t, fw_line("socks5", *FW_SAMPLE["socks5"]) + "\n", ""), "socks5"),
         ("vpn down in the middle of the health run", lambda t: mutate(t, "vpn=up relayed=130", "vpn=down relayed=130"), "consecutive"),

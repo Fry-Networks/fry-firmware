@@ -35,7 +35,7 @@ failed = 0
 TOOLS = {
     "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 68,
                           ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
-    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 236,
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 240,
                          ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
     "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 23,
                           ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
@@ -165,8 +165,10 @@ def main():
         check("RELEASE-RUNBOOK step 3: the capture line is the BENCH-OTA one (--seconds 1500 --stop-after-health 8) and a PASS needs a board registered with the production hardwareapi",
               "--set-ota-url http://<LAN-IP>:8765/manifest.json --seconds 1500 --stop-after-health 8" in runbook and "registered with a reachable production hardwareapi" in runbook
               and "NOT proof of registration" in runbook)
-        check("BENCH-OTA.md: --lab-baseline on the analyze lines, the canary exception, and the wg1 topology (N/A rows, same register outcome, NOT proof of hwapi registration)",
-              "--mode ota --from <from> --to <to> --lab-baseline" in bench_doc and "no `--lab-baseline`" in bench_doc and "--bench-topology wg1" in bench_doc
+        bench_an = re.findall(r"^python3 -I tools/bench/headless_gate\.py analyze [^\n]*--mode ota[^\n]*$", bench_doc, re.M)
+        check("BENCH-OTA.md: all three ota-mode analyze lines (esp32, esp8266, the wg1 example) ask for --lab-baseline", len(bench_an) == 3 and all("--lab-baseline" in x for x in bench_an), bench_an)
+        check("BENCH-OTA.md: the canary exception, and the wg1 topology (N/A rows, same register outcome, NOT proof of hwapi registration)",
+              "no `--lab-baseline`" in bench_doc and "--bench-topology wg1" in bench_doc
               and "NOT proof of hwapi registration" in bench_doc and "IDENTICAL register outcome" in bench_doc and "never as PASS" in bench_doc)
         check("BENCH-OTA.md: the ESP32 socks5 line is `socks5: relay listening` (the ESP8266 `socks5: listening :1080` is named as the other chip's line)",
               "`socks5: relay listening <ip>:1080` after the OTA" in bench_doc and "the ESP8266 prints `socks5: listening :1080`" in bench_doc)
