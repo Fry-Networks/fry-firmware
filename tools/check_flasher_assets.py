@@ -48,6 +48,22 @@ manifest-hold.json (the "Downgrade to 0.3.3" button) are flashed from just as we
  13. manifest-fry.json's screen_presets are the ones the firmware command accepts, and no other manifest has any.
 tools/update_fry_manifest.py writes manifest-fry.json from manifest.json and the files in boards/ at a flasher move.
 
+Round 8 (review C16) made the checks look INSIDE the files and at every key the dialog reads. Each failure line carries a tag:
+ [json]    a manifest is not JSON the browser's JSON.parse accepts (NaN, Infinity, a BOM, a syntax error),
+ [version] the version the flasher may serve is not a plain X.Y.Z (a prerelease is not served as a release),
+ [keys]    a manifest, build or part has a key the dialog does not read, or lacks one it does (the key sets are exact),
+ [erase]   new_install_prompt_erase is not the JSON boolean true (without it a board that does not answer Improv is ERASED),
+ [wait]    new_install_improv_wait_time is not an integer in 1..120 (0 switches Improv, and with it the downgrade guard, off),
+ [value]   funding_url is not an http(s) URL, or home_assistant_domain is not a plain domain name,
+ [pin]     bootloader / partition table / boot_app0 / the BK7231N RBL is not the pinned file (sha256 of the published asset),
+ [image]   an ESP image fails its own structure: segment walk, XOR checksum byte, appended SHA-256, no trailing bytes,
+ [marker]  an image lacks what the real firmware carries (its version, "Fry Firmware", IMPROV, FRY+DISPLAY) or carries a lab build's
+           serial provisioning command,
+ [factory] the factory image of the OTA manifest is not the four parts merged at their offsets,
+ [ota]     fw/manifest.json has another shape, channel or olostep_kill than the prod release,
+ [uf2]     a Pico UF2 is not one contiguous image from 0x10000000 inside the app window (flash end minus the 1 MiB filesystem),
+           has no valid boot2 CRC (RP2040) / IMAGE_DEF (RP2350), or does not carry the version being served.
+
 Usage:
     py -3 tools/check_flasher_assets.py --expect-version 0.3.0
     py -3 tools/check_flasher_assets.py --expect-version "$GITHUB_REF_NAME"   # accepts a v-prefix
@@ -59,6 +75,8 @@ import os
 import re
 import struct
 import sys
+from functools import reduce
+from operator import xor
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tools"))
@@ -208,6 +226,168 @@ def rbl_problem(data):
     return None
 
 
+# ---- round 8 (review C16): pins, key sets and the inside of every served file -------------------------------------------------
+# PINS. The bootloader, the partition table and boot_app0 of a chip, and the BK7231N RBL, are the files of the PUBLISHED release: edit
+# these in the flasher move commit (RELEASE-RUNBOOK.md section 5), from the release's own assets, and only then. (The partition tables
+# and the boot_app0 files are the same bytes for the three chips today; they are pinned per file all the same.)
+PINNED = {
+    "fw/bootloader-esp32.bin": "3d234a7471f67b013686dabd4dee7c1fa915c9928463616a94bc9297acf1abf8",
+    "fw/bootloader-esp32c3.bin": "30d47ab1f344cfa69f6b2f718ffa72fc7baea6db047eaabefea162db29e6821c",
+    "fw/bootloader-esp32s3.bin": "e01a2300de23c8d601e9f2a37684b5dbc83ae37132d5a8833e23520afd895f92",
+    "fw/partitions-esp32.bin": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+    "fw/partitions-esp32c3.bin": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+    "fw/partitions-esp32s3.bin": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+    "fw/boot_app0-esp32.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+    "fw/boot_app0-esp32c3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+    "fw/boot_app0-esp32s3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+    "boards/fry-bk7231n-app.0x011000.rbl": "39fce1dec2be7453b4be13216ebf64aba4ac008d5c469de240b22c3799773822",
+}
+TOP_KEYS = {  # the keys each manifest must have (and may not exceed, beyond MANIFEST_OPTIONAL): the dialog reads exactly these
+    "manifest.json": {"name", "version", "builds", "new_install_prompt_erase", "new_install_improv_wait_time"},
+    "manifest-fry.json": {"name", "version", "builds", "new_install_prompt_erase", "new_install_improv_wait_time", "screen_presets"},
+    "manifest-hold.json": {"name", "version", "builds", "new_install_prompt_erase", "new_install_improv_wait_time", "allow_downgrade"},
+}
+MANIFEST_OPTIONAL = {"funding_url", "home_assistant_domain"}
+BUILD_KEYS = {"chipFamily", "parts"}  # an ESP8266 build may also carry "version" (the held build must); nothing else, serialType included
+PART_KEYS = {"path", "offset", "sha256"}
+OTA_ENV_FAMILY = {"esp32": "ESP32", "esp32c3": "ESP32-C3", "esp32s3": "ESP32-S3"}
+ESP32_LAYOUT = (0x8000, 0xE000, 0x10000)  # partition table, boot_app0 (otadata), first app; the bootloader's offset is per chip
+# the Pico firmware's flash window: the app may use everything but the 1 MiB filesystem at the end of the flash (platformio board_build.filesystem_size)
+UF2_APP_END = {"RP2040": 0x10100000, "RP2350": 0x10300000}
+LAB_MARKER = b"set_wg"  # the serial provisioning command of a lab / bench build: never in a released image
+VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+
+
+def _no_constant(name):
+    raise ValueError("%s is not valid JSON (the browser's JSON.parse rejects it)" % name)
+
+
+def load_json(path):
+    """json.load that refuses what JSON.parse refuses and Python tolerates (NaN, Infinity, -Infinity)."""
+    with open(path, encoding="utf-8") as f:
+        return json.load(f, parse_constant=_no_constant)
+
+
+def xor_fold(data):
+    """XOR of all bytes of `data`, fast: eight bytes at a time, then the 64-bit result folded."""
+    n8 = len(data) // 8 * 8
+    acc = reduce(xor, memoryview(data)[:n8].cast("Q"), 0) if n8 else 0
+    out = 0
+    for shift in range(0, 64, 8):
+        out ^= (acc >> shift) & 0xFF
+    for byte in data[n8:]:
+        out ^= byte
+    return out
+
+
+def esp_image_problem(data):
+    """None when `data` is a whole ESP32-family application image: header, segments that stay inside the file, the XOR checksum byte
+    (seed 0xEF), the appended SHA-256 of everything before it, and nothing after (esp-idf image format)."""
+    if len(data) < 32 or data[0] != 0xE9:
+        return "is not an ESP image (it does not start with 0xe9)"
+    nseg, hashed = data[1], data[23]
+    if not 1 <= nseg <= 16:
+        return "says it has %d segments" % nseg
+    pos, check = 24, 0xEF
+    for i in range(nseg):
+        if pos + 8 > len(data):
+            return "segment %d header runs past the end of the file" % i
+        size = struct.unpack_from("<I", data, pos + 4)[0]
+        pos += 8
+        if pos + size > len(data):
+            return "segment %d (%d bytes) runs past the end of the %d-byte file" % (i, size, len(data))
+        check ^= xor_fold(data[pos:pos + size])
+        pos += size
+    at = pos + (-(pos + 1)) % 16  # the checksum is the last byte of the 16-byte row after the segments
+    if at >= len(data):
+        return "ends before its checksum byte"
+    if data[at] != check:
+        return "checksum byte is 0x%02x, its segments XOR to 0x%02x" % (data[at], check)
+    end = at + 1
+    if hashed != 1:
+        return "has no appended SHA-256 (header byte 23 is %d)" % hashed
+    if len(data) != end + 32:
+        return "is %d bytes, its image (checksum and SHA-256 included) ends at %d" % (len(data), end + 32)
+    if hashlib.sha256(data[:end]).digest() != data[end:]:
+        return "appended SHA-256 does not match its content"
+    return None
+
+
+def marker_problems(data, token, needs, label):
+    """Why `data` is not the released image `token` names: the token must occur exactly once, every marker of `needs` at least once,
+    and the lab build's provisioning command never."""
+    out = []
+    if data.count(token) != 1:
+        out.append("%s carries %r %d times, a build of the served version has it once" % (label, token, data.count(token)))
+    for marker in needs:
+        if marker not in data:
+            out.append("%s does not contain %r" % (label, marker))
+    if LAB_MARKER in data:
+        out.append("%s contains %r, the serial provisioning command of a lab build" % (label, LAB_MARKER))
+    return out
+
+
+def crc32_mpeg2(data):
+    """CRC-32/MPEG-2 (poly 0x04C11DB7, init 0xFFFFFFFF, no reflection, no final xor): the RP2040 boot2 checksum."""
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if crc & 0x80000000 else (crc << 1) & 0xFFFFFFFF
+    return crc
+
+
+def uf2_payload(data):
+    """(payload bytes, problem) of a UF2 that passed uf2_problem: its blocks must be ONE image from 0x10000000, contiguous."""
+    pieces, at = [], 0x10000000
+    for i in range(len(data) // 512):
+        addr, size = struct.unpack_from("<II", data, i * 512 + 12)
+        if addr != at or not 0 < size <= 476:
+            return None, "block %d is at 0x%08x (%d bytes) where a contiguous image from 0x10000000 continues at 0x%08x" % (i, addr, size, at)
+        pieces.append(data[i * 512 + 32:i * 512 + 32 + size])
+        at += size
+    return b"".join(pieces), None
+
+
+def uf2_content_problems(family, data, version):
+    """Problems inside a Pico UF2 whose blocks passed uf2_problem: one contiguous image inside the app window, a boot2 / IMAGE_DEF that
+    the chip's boot ROM accepts, and the markers of the served version."""
+    payload, problem = uf2_payload(data)
+    if problem:
+        return [problem]
+    out = []
+    if 0x10000000 + len(payload) > UF2_APP_END[family]:
+        out.append("ends at 0x%08x, past the app window end 0x%08x (the last 1 MiB is the filesystem)" % (0x10000000 + len(payload), UF2_APP_END[family]))
+    if family == "RP2040":
+        if len(payload) < 256 or crc32_mpeg2(payload[:252]) != struct.unpack_from("<I", payload, 252)[0]:
+            out.append("has no valid boot2 (the CRC-32 of its first 252 bytes is not the word at 252)")
+    elif b"\xd3\xde\xff\xff" not in payload[:4096]:
+        out.append("has no IMAGE_DEF block in its first 4 KiB (the RP2350 boot ROM would not start it)")
+    token = ('"fw":"%s","chip":"%s"' % (version, family)).encode()
+    out.extend(marker_problems(payload, token, (b"Fry Firmware", b"IMPROV"), "its image"))
+    return out
+
+
+def pin_failure(label, rel_path, data):
+    """A message when the file `rel_path` is not the pinned published file."""
+    want = PINNED.get(rel_path)
+    got = hashlib.sha256(data).hexdigest()
+    if want and got != want:
+        return ("[pin] %s: %s is not the pinned published file (sha256 %s, pinned %s). If the release really changed it, edit PINNED in "
+                "tools/check_flasher_assets.py and the same table in release-fw.yml from the release's own asset (RELEASE-RUNBOOK.md section 5)"
+                % (label, rel_path, got, want))
+    return None
+
+
+def factory_image(bootloader_offset, parts):
+    """The merged flash image of the four parts at their offsets, 0xFF between them: what make_manifest.py writes as the factory file."""
+    image = bytearray()
+    for offset, data in zip((bootloader_offset,) + ESP32_LAYOUT, parts):
+        image += b"\xff" * (offset - len(image))
+        image[offset:offset + len(data)] = data
+    return bytes(image)
+
+
 def read_parts(label, build, failures):
     """Validates the shape of build["parts"], that every file exists and has the sha256 claimed, and that none is held bytes
     under a release name. Returns [(path, offset, abspath, size)] for the parts that are present."""
@@ -217,6 +397,8 @@ def read_parts(label, build, failures):
         return []
     out = []
     for part in parts:
+        if isinstance(part, dict) and set(part) != PART_KEYS:
+            failures.append("[keys] %s: part %r has keys %r, a part is exactly %r" % (label, part.get("path"), sorted(part), sorted(PART_KEYS)))
         path, offset, want = (part.get("path"), part.get("offset"), part.get("sha256")) if isinstance(part, dict) else (None,) * 3
         if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
             failures.append("%s: a part (%r) is missing path or offset, or the offset is not a non-negative integer" % (label, path))
@@ -244,8 +426,8 @@ def read_parts(label, build, failures):
     return out
 
 
-def check_esp32_build(label, family, build, failures):
-    """One ESP32-family build: the four parts, the chip they are for and where they sit."""
+def check_esp32_build(label, family, build, failures, version):
+    """One ESP32-family build: the four parts, the chip they are for and where they sit, and what is inside them."""
     suffix, boot_offset, chip_id = ESP32_CHIPS[family]
     want_paths = ["fw/%s-%s.bin" % (kind, suffix) for kind in ESP_PART_ORDER]
     resolved = read_parts(label, build, failures)
@@ -308,6 +490,20 @@ def check_esp32_build(label, family, build, failures):
     for (s1, e1, n1), (s2, e2, n2) in zip(spans, spans[1:]):
         if s2 < e1:
             failures.append("%s: parts %s (0x%x..0x%x) and %s (0x%x..0x%x) overlap" % (label, n1, s1, e1, n2, s2, e2))
+    # round 8: the three small parts are the published files, and the app is a whole image of THIS release
+    for path, _off, abspath, _size in resolved[:3]:
+        with open(abspath, "rb") as f:
+            msg = pin_failure(label, path, f.read())
+        if msg:
+            failures.append(msg)
+    with open(a_abs, "rb") as f:
+        app = f.read()
+    problem = esp_image_problem(app)
+    if problem:
+        failures.append("[image] %s: %s %s" % (label, a_path, problem))
+    needs = (b"Fry Firmware", b"IMPROV") + ((b"FRY+DISPLAY",) if family in ("ESP32", "ESP32-S3") else ())
+    for msg in marker_problems(app, b"\0" + version.encode() + b"\0", needs, a_path):
+        failures.append("[marker] %s: %s" % (label, msg))
     return len(resolved)
 
 
@@ -337,7 +533,7 @@ def check_esp8266_build(label, build, manifest_version, failures):
     return len(resolved)
 
 
-def check_catalog_build(label, family, build, failures):
+def check_catalog_build(label, family, build, failures, version):
     """The Pico W / Pico 2 W UF2 and the BK7231N RBL named by manifest-fry.json."""
     if family in UF2_CATALOG:
         want_path, family_id, flash_end = UF2_CATALOG[family]
@@ -356,6 +552,13 @@ def check_catalog_build(label, family, build, failures):
         problem = uf2_problem(data, family_id, flash_end) if family in UF2_CATALOG else rbl_problem(data)
         if problem:
             failures.append("%s: %s %s" % (label, want_path, problem))
+        elif family in UF2_CATALOG:
+            for msg in uf2_content_problems(family, data, version):
+                failures.append("[uf2] %s: %s %s" % (label, want_path, msg))
+        if family not in UF2_CATALOG:
+            msg = pin_failure(label, want_path, data)
+            if msg:
+                failures.append(msg)
     return len(resolved)
 
 
@@ -368,11 +571,30 @@ def check_web_manifests(expected, failures):
         if not os.path.isfile(path):
             failures.append("%s does not exist" % path)
             continue
-        with open(path, encoding="utf-8") as f:
-            loaded[name] = json.load(f)
+        try:
+            loaded[name] = load_json(path)
+        except ValueError as e:  # JSONDecodeError is one; so is a refused NaN / Infinity, and a BOM or bad UTF-8
+            failures.append("[json] %s: %s" % (name, e))
 
     checked = 0
     for name, manifest in loaded.items():
+        keys = set(manifest)
+        if not TOP_KEYS[name] <= keys <= TOP_KEYS[name] | MANIFEST_OPTIONAL:
+            failures.append("[keys] %s: top-level keys are %r, the dialog reads exactly %r (and may read %r)"
+                            % (name, sorted(keys), sorted(TOP_KEYS[name]), sorted(MANIFEST_OPTIONAL)))
+        if manifest.get("new_install_prompt_erase") is not True:
+            failures.append("[erase] %s: new_install_prompt_erase is %r, it must be the JSON boolean true (without it a board that does not "
+                            "answer Improv is erased, the miner key with it)" % (name, manifest.get("new_install_prompt_erase")))
+        wait = manifest.get("new_install_improv_wait_time")
+        if not isinstance(wait, int) or isinstance(wait, bool) or not 1 <= wait <= 120:
+            failures.append("[wait] %s: new_install_improv_wait_time is %r, it must be an integer in 1..120 (0 turns Improv, and with it the "
+                            "downgrade guard, off)" % (name, wait))
+        if "funding_url" in manifest and not (isinstance(manifest["funding_url"], str)
+                                              and re.fullmatch(r"https?://[^\s\"'<>`\\]+", manifest["funding_url"])):
+            failures.append("[value] %s: funding_url %r is not an http(s) URL" % (name, manifest["funding_url"]))
+        if "home_assistant_domain" in manifest and not (isinstance(manifest["home_assistant_domain"], str)
+                                                        and re.fullmatch(r"[A-Za-z0-9_]+", manifest["home_assistant_domain"])):
+            failures.append("[value] %s: home_assistant_domain %r is not a plain domain name" % (name, manifest["home_assistant_domain"]))
         want_version = HELD_ESP8266["version"] if name == "manifest-hold.json" else expected
         if manifest.get("version") != want_version:
             failures.append("web manifest %s says version=%r but %s is %r"
@@ -408,14 +630,18 @@ def check_web_manifests(expected, failures):
         for build in builds:
             family = build.get("chipFamily") if isinstance(build, dict) else None
             label = family if name == "manifest.json" else "%s %s" % (name, family)
+            if isinstance(build, dict):
+                allowed = BUILD_KEYS | ({"version"} if family == "ESP8266" else set())
+                if not BUILD_KEYS <= set(build) <= allowed:
+                    failures.append("[keys] %s: build keys are %r, a %s build has exactly %r" % (label, sorted(build), family, sorted(allowed)))
             if family in ESP32_CHIPS:
-                checked += check_esp32_build(label, family, build, failures)
+                checked += check_esp32_build(label, family, build, failures, expected)
                 if build.get("version") not in (None, manifest.get("version")):
                     failures.append("%s: build says version %r, the manifest says %r" % (label, build.get("version"), manifest.get("version")))
             elif family == "ESP8266":
                 checked += check_esp8266_build(label, build, manifest.get("version"), failures)
             elif family in UF2_CATALOG or family == "BK7231N":
-                checked += check_catalog_build(label, family, build, failures)
+                checked += check_catalog_build(label, family, build, failures, expected)
 
     # The two buttons that install this release flash the same ESP builds, and the dedicated downgrade button is the held build.
     main, fry, hold = (loaded.get(n) for n in ("manifest.json", "manifest-fry.json", "manifest-hold.json"))
@@ -433,6 +659,43 @@ def check_web_manifests(expected, failures):
     return checked
 
 
+def check_ota_manifest(manifest, failures):
+    """fw/manifest.json (the OTA manifest the release publishes): the prod channel, the three environments, and a factory image that is
+    the four web-manifest parts merged at their offsets (so the bytes the boards' OTA and the web flasher write are the same bytes)."""
+    if set(manifest) != {"builds", "channel", "firmware_version", "olostep_kill"}:
+        failures.append("[ota] fw/manifest.json has keys %r, the release manifest has exactly builds, channel, firmware_version, olostep_kill"
+                        % sorted(manifest))
+    if manifest.get("channel") != "prod" or manifest.get("olostep_kill") is not False:
+        failures.append("[ota] fw/manifest.json says channel=%r olostep_kill=%r, a release is channel 'prod' with olostep_kill false"
+                        % (manifest.get("channel"), manifest.get("olostep_kill")))
+    builds = manifest.get("builds")
+    if not isinstance(builds, dict) or set(builds) != set(OTA_ENV_FAMILY):
+        failures.append("[ota] fw/manifest.json builds are %r, expected exactly %r" % (sorted(builds) if isinstance(builds, dict) else builds, sorted(OTA_ENV_FAMILY)))
+        return
+    for env, family in sorted(OTA_ENV_FAMILY.items()):
+        suffix, boot_offset, _chip = ESP32_CHIPS[family]
+        entry = builds[env]
+        factory = entry.get("factory") if isinstance(entry, dict) else None
+        want_url, want_factory = "fw/firmware-%s.bin" % suffix, "fw/firmware-%s-factory.bin" % suffix
+        if (not isinstance(entry, dict) or set(entry) != {"factory", "sha256", "url"} or not isinstance(factory, dict)
+                or set(factory) != {"sha256", "url"} or entry["url"] != want_url or factory["url"] != want_factory):
+            failures.append("[ota] fw/manifest.json %s: expected url %s and factory %s, nothing else" % (env, want_url, want_factory))
+            continue
+        paths = ["fw/%s-%s.bin" % (kind, suffix) for kind in ESP_PART_ORDER]
+        if not all(os.path.isfile(os.path.join(FLASH_DIR, p)) for p in paths + [want_factory]):
+            continue  # a missing file is reported by the per-file checks
+        parts = []
+        for p in paths:
+            with open(os.path.join(FLASH_DIR, p), "rb") as f:
+                parts.append(f.read())
+        with open(os.path.join(FLASH_DIR, want_factory), "rb") as f:
+            factory_bytes = f.read()
+        merged = factory_image(boot_offset, parts)
+        if merged != factory_bytes:
+            failures.append("[factory] %s: %s is not the four parts %s merged at their offsets (0xff between): it is %d bytes, the merge is %d"
+                            % (env, want_factory, paths, len(factory_bytes), len(merged)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--expect-version", required=True,
@@ -443,10 +706,14 @@ def main():
     if not os.path.isfile(MANIFEST):
         sys.exit("check_flasher_assets: %s does not exist" % MANIFEST)
 
-    with open(MANIFEST, encoding="utf-8") as f:
-        manifest = json.load(f)
-
     failures = []
+    if not VERSION_RE.fullmatch(expected):
+        failures.append("[version] the version the flasher may serve is %r, it must be a plain X.Y.Z (a prerelease or build suffix is "
+                        "not served as a release)" % expected)
+    try:
+        manifest = load_json(MANIFEST)
+    except ValueError as e:
+        sys.exit("check_flasher_assets: [json] %s: %s" % (MANIFEST, e))
 
     got_version = manifest.get("firmware_version")
     if got_version != expected:
@@ -480,6 +747,7 @@ def main():
                 if held_msg:
                     failures.append(held_msg)
 
+    check_ota_manifest(manifest, failures)
     ewt_checked = check_web_manifests(expected, failures)
 
     if failures:
