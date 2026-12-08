@@ -105,6 +105,10 @@ SLOT_HINT = ("An ESP32 that has OTA'd before boots the OTHER app slot, so an app
              "read the partition table (0x8000) and otadata (0xE000) and write to the ACTIVE slot (tools/bench/ota_slot.py, docs/BENCH-OTA.md step 2); never erase otadata or NVS")
 LAB_HINT = ("no `[serial] ready` in the baseline boot: the board does not run a *_lab image (only lab builds have set_ota_url), or the capture did not see the boot "
             "(the baseline write may have landed in the inactive app slot - tools/bench/ota_slot.py - or the board did not reset when the port opened: power-cycle it with the capture running)")
+SETTLE_HINT = ("the new image confirms only after kMarkValidSettleMs (POC_INTERVAL_MS 600 s + 60 s = 660 s after its boot, src/core/ota_client.cpp). EVERY reset in that "
+               "window restarts that timer and spends one of the 3 install attempts, and on a CH340 / CP2102 board every serial port open or close and every esptool call IS a "
+               "reset: keep ONE capture open at least ~800 s past the new image's boot (--seconds 1500), run no esptool and do not re-open the port until `confirmed` / "
+               "`marked valid` is in the capture (docs/BENCH-OTA.md step 4)")
 SERIAL_READY = re.compile(r"\[serial\] ready")  # src/core/serial_commands.cpp fry_serial_init (FRY_SERIAL_PROVISION builds only)
 WIFI = re.compile(r"wifi connected ip=\S+ rssi=-?\d+")
 API = re.compile(r"api: registered install=\S+ token=(?P<tok>\S+)")
@@ -245,7 +249,10 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
                 "%d boot banner(s) of v%s" % (new_boots, ver_to))
     confirmed = any(_confirms(x, ver_to) for x in last["lines"])
     if mode == "ota":
-        rep.add("ota: %s confirmed (or marked valid) after the reboot" % ver_to, confirmed, "no confirmation line in the last boot")
+        ups = [int(m.group("up")) for x in last["lines"] if (m := HEALTH.search(x))]
+        rep.add("ota: %s confirmed (or marked valid) after the reboot" % ver_to, confirmed,
+                "no confirmation line in the last boot (its last [health] up=%s). The capture probably ended inside the settle window: %s"
+                % ("%ds" % ups[-1] if ups else "none", SETTLE_HINT))
         bad = [x for s in boots[1:] for x in s["lines"] if OTA_BAD.search(x)]
         rep.add("no rollback / strike / abort line after the update (boot-fail limit, ROLLBACK IMPOSSIBLE, no other OTA slot, ...)", not bad, "%d offending line(s)" % len(bad))
     else:
@@ -391,7 +398,7 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
     """Read lines from `ser` (readline() -> bytes), write redacted lines to `outf` (text, file-like). Returns (exit code, stats).
     The only thing this ever writes to `ser` is set_ota_url_line(set_url), once, and only when set_url is not None."""
     t0 = now()
-    stats = dict(lines=0, boots=0, health=0, acked=None, confirmed=False)
+    stats = dict(lines=0, boots=0, health=0, acked=None, confirmed=False, applied=None)
     pending_send = set_url is not None
     t_sent = None
     deadline = t0 + seconds
@@ -412,7 +419,14 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
                 stats["confirmed"] = False
             if HEALTH.search(ln):
                 stats["health"] += 1
-            if OTA_CONFIRMED.search(ln) or OTA_VALID.search(ln):
+            ma = OTA_APPLIED.search(ln)
+            if ma:
+                stats["applied"] = ma.group("v")
+            mc = OTA_CONFIRMED.search(ln) or OTA_VALID.search(ln)
+            # only the confirmation of the image this capture applied counts; in a capture that is told to drive the OTA (--set-ota-url) a confirmation
+            # before any `ota: applied` belongs to the baseline and counts for nothing; a capture that joined an OTA already in flight (no
+            # --set-ota-url, no apply seen) takes any confirmation
+            if mc and (mc.group("v") == stats["applied"] if (stats["applied"] is not None or set_url is not None) else True):
                 stats["confirmed"] = True
             if t_sent is not None and stats["acked"] is None:
                 if ack_ok.search(ln):
@@ -437,6 +451,14 @@ def run_capture(ser, outf, seconds, set_url, stop_after_health, boot_wait, now=t
     if set_url is not None and not stats["acked"]:
         return 3, stats
     return 0, stats
+
+
+def pending_warning(stats):
+    """What capture says when it ends with an applied image that has not confirmed (None otherwise)."""
+    if stats.get("applied") is not None and not stats["confirmed"]:
+        return ("WARNING: v%s was applied but its confirmation was not seen: the board is still in the pending-verification window. " % stats["applied"] + SETTLE_HINT +
+                ". If this capture ended early, the NEXT port open or esptool call costs one install attempt: open ONE new capture and let it run until it confirms.")
+    return None
 
 
 def rc3_message():
@@ -482,7 +504,11 @@ def main_capture(a):
                                    progress=lambda s: print("progress: lines=%d boots=%d health=%d confirmed=%s" % (s["lines"], s["boots"], s["health"], s["confirmed"])))
         finally:
             ser.close()
-    print("capture done: lines=%d boots=%d health_on_last_boot=%d confirmed=%s set_ota_url_acked=%s -> %s" % (st["lines"], st["boots"], st["health"], st["confirmed"], st["acked"], a.out))
+    print("capture done: lines=%d boots=%d health_on_last_boot=%d applied=%s confirmed=%s set_ota_url_acked=%s -> %s"
+          % (st["lines"], st["boots"], st["health"], st["applied"], st["confirmed"], st["acked"], a.out))
+    warn = pending_warning(st)
+    if warn:
+        print(warn)
     if code == 3:
         print(rc3_message())
     return code
@@ -665,6 +691,11 @@ class Out:
         return "".join(self.buf)
 
 
+def src_self_text():
+    with open(os.path.realpath(__file__), encoding="utf-8") as me:
+        return me.read()
+
+
 def selftest(fw_root=None):
     bad = 0
 
@@ -724,6 +755,10 @@ def selftest(fw_root=None):
         r = verdict(txt)
         hit = [x[0] for x in r.failed if expect.lower() in x[0].lower()]
         report("control: %s -> FAIL on %r" % (name, expect), bool(hit), "failed checks: %s" % ([x[0][:50] for x in r.failed] or "NONE (gate did not notice)"))
+    r = verdict(mutate(g, "ota: 0.4.35 confirmed\n", ""))
+    cf = [x for x in r.rows if x[1] == "FAIL" and "confirmed" in x[0]]
+    report("a missing confirmation names the settle window, the attempts and the last health uptime",
+           bool(cf) and "kMarkValidSettleMs" in cf[0][2] and "install attempts" in cf[0][2] and "[health] up=" in cf[0][2] and "800 s" in cf[0][2], str(cf))
     # the failure text of the baseline checks sends the operator to the active-slot check, and boot mode does not ask for a baseline
     r = verdict(mutate(g, "FRY boot v0.4.34", "FRY boot v0.4.35"))
     first_row = [x for x in r.rows if x[1] == "FAIL" and x[0].startswith("first boot runs")]
@@ -825,6 +860,48 @@ def selftest(fw_root=None):
     t[0] = 0.0
     code, st = run_capture(port, Out(), 30, url, 0, 20, now=clock)
     report("capture exits 3 when set_ota_url is not acknowledged (prod image / no lab firmware)", code == 3, "code=%s" % code)
+
+    # capture stop logic around the pending-verification window: --stop-after-health stops ONLY after the confirmation of the image this capture
+    # applied (never on the health count alone), and a reset (a new banner) restarts both the confirmation and the health count
+    def bnr(v):
+        return b"FRY boot v" + v.encode() + b" chip=ESP32 mac=02:00:00:00:00:01 minerkey=" + KEYMASK.encode() + b"\r\n"
+
+    def hl(n, up0=30):
+        return [b"[health] up=%ds heap=150000 blk=90000 rssi=-55 vpn=up relayed=%d temp=na\r\n" % (up0 + 30 * i, 100 + 10 * i) for i in range(n)]
+
+    def stop_case(script, set_url, stop_n=2, seconds=300):
+        clk = [0.0]
+
+        def now():
+            clk[0] += 0.5
+            return clk[0]
+
+        pt = FakePort(script + [b""] * 400, reply=ACK if set_url else None)
+        code_, st_ = run_capture(pt, Out(), seconds, set_url, stop_n, 20, now=now)
+        return code_, st_, clk[0] < seconds  # (exit code, stats, stopped before the deadline)
+
+    base = [bnr("0.4.34"), b"[serial] ready\r\n"]
+    applied = [b"ota: manifest check cur=0.4.34 latest=0.4.35 action=update\r\n", b"ota: applied 0.4.35 sha=ok\r\n"]
+    code_, st_, early = stop_case(base + [b"ota: 0.4.34 confirmed\r\n"] + hl(4), url)
+    report("capture does not stop on the BASELINE's confirmation + health lines before any `ota: applied` (--set-ota-url)", not early and not st_["confirmed"], (st_, early))
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35")] + hl(6), url)
+    report("capture does not stop on the health count alone while the new image is unconfirmed", not early and not st_["confirmed"] and st_["applied"] == "0.4.35", (st_, early))
+    report("...and it ends with the pending warning that names the settle window and the install attempts", pending_warning(st_) is not None and "kMarkValidSettleMs" in pending_warning(st_)
+           and "install attempt" in pending_warning(st_) and "ONE new capture" in pending_warning(st_), pending_warning(st_))
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(2), url)
+    report("capture stops after the NEW image's confirmation plus 2 health lines (exit 0, no warning)", early and st_["confirmed"] and code_ == 0 and pending_warning(st_) is None, (code_, st_, early))
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(1), url)
+    report("capture does not stop on the confirmation plus too few health lines (1 of 2)", not early and st_["confirmed"], (st_, early))
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.34 confirmed\r\n"] + hl(4), url)
+    report("a confirmation of ANOTHER version after the apply does not count", not early and not st_["confirmed"], (st_, early))
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: image 0.4.35 marked valid after 120s (hardwareapi answered, last http=200; x)\r\n"] + hl(2), url)
+    report("`ota: image <v> marked valid after ...` counts as the confirmation", early and st_["confirmed"], (st_, early))
+    code_, st_, early = stop_case(base + applied + [bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(1) + [bnr("0.4.35")] + hl(3), url)
+    report("a reset after the confirmation (a new banner) restarts the confirmation and the health count: no stop",
+           not early and not st_["confirmed"] and st_["boots"] == 3, (st_, early))
+    code_, st_, early = stop_case([bnr("0.4.35"), b"ota: 0.4.35 confirmed\r\n"] + hl(2), None)
+    report("a capture that joined an OTA in flight (no --set-ota-url, no apply seen) stops on the confirmation of its boot", early and st_["confirmed"], (st_, early))
+    report("capture's --seconds default covers the settle window (1500)", ('"--seconds", type=int, default=' + "1500") in src_self_text())
     for badurl in ("javascript:alert(1)", "http://h/\x07", "ftp://x/y", "http://a b/", "x" * 300, "http://host/é",
                    url + "\n", url + "\r\n", url + "\x00", "\t" + url):  # `$` of the URL regex matches before a trailing newline: only the control-byte check refuses these
         report("set_ota_url refuses %r" % badurl[:24], validate_ota_url(badurl) is not None)
@@ -859,9 +936,9 @@ def main():
     c = sub.add_parser("capture", help="log a board's serial output (writes at most the set_ota_url line)")
     c.add_argument("port")
     c.add_argument("out")
-    c.add_argument("--seconds", type=int, default=900)
+    c.add_argument("--seconds", type=int, default=1500, help="how long to capture; one OTA needs the first check (>= 20 s), the download and the 660 s settle window (default 1500)")
     c.add_argument("--set-ota-url", default=None, help="send {\"cmd\":\"set_ota_url\",\"url\":URL} once after boot ('' restores the default); lab builds only")
-    c.add_argument("--stop-after-health", type=int, default=0, help="stop once the last boot is confirmed and this many [health] lines followed")
+    c.add_argument("--stop-after-health", type=int, default=0, help="stop once the image applied in this capture is CONFIRMED and this many [health] lines followed (never on the health count alone)")
     c.add_argument("--boot-wait", type=float, default=20.0)
     c.add_argument("--allow-fenced-port", action="store_true")
     n = sub.add_parser("analyze", help="decide PASS/FAIL from one or more capture files (time order)")
