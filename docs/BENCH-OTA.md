@@ -70,7 +70,7 @@ esptool --chip esp8266 --port <port> --baud 460800 write_flash 0x0 <from-lab-ima
 ```
 `<from-lab-image>` is the `esp32_wroom32_lab` / `esp8266_lab` build of the previous release (the `<from>` version). Rollback for an ESP8266 that
 ends up broken: the same `write_flash 0x0` of that image.
-Close esptool before step 4: one process per port. The fenced ports (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyACM1`) are refused by
+Close esptool before step 4: one process per port, and none while an applied image is still pending verification (step 4). The fenced ports (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyACM1`) are refused by
 `headless_gate.py capture` and `fry_test_bench.py` unless `--allow-fenced-port` is added: that is the operator's decision per board.
 
 ## 3. Start the server (foreground, own terminal; it ends by itself)
@@ -100,10 +100,27 @@ What happens: opening the port usually resets a CH340 / CP2102 / native-USB boar
 sends the single `set_ota_url` line, and waits for `[serial] {"status":"ok","cmd":"set_ota_url"}` (exit 3 if that never comes: not a lab
 image, the baseline write landed in the INACTIVE app slot of an ESP32 that has OTA'd before (step 2, `ota_slot.py`), or the board did not reset on open). The board's first manifest check runs >= 20 s after boot (`ota_first_check.h`), so the very first
 check already uses the LAN URL; on the server terminal you see `GET /manifest.json` then `GET /firmware-<env>.bin`. The capture stops by
-itself 8 `[health]` lines after the new image confirms (or at `--seconds`).
+itself only after the image it applied has CONFIRMED and 8 `[health]` lines followed (a confirmation of another version, or the baseline's, does
+not count, and neither does the health count alone; otherwise it runs to `--seconds`, default 1500).
 If the board did not reset on open and no check happened, close the capture, send `{"cmd":"ota_now"}` with
 `py -3 tools/provision.py --port <port> cmd --json "{\"cmd\":\"ota_now\"}"` (always pass `--port`: without it the tool auto-resolves
-by VID:PID), then start the capture again WITHOUT `--set-ota-url` (the override is already stored in the board's NVS).
+by VID:PID), then start the capture again WITHOUT `--set-ota-url` (the override is already stored in the board's NVS). This fallback is for BEFORE the
+apply only: after `ota: applied` do not close or re-open anything (next paragraph).
+
+**The pending-verification window (do not reset the board).** The new image boots in PENDING_VERIFY and confirms only after `kMarkValidSettleMs`
+(`POC_INTERVAL_MS` 600 s + 60 s = 660 s after its boot, `src/core/ota_client.cpp`; earlier when the early-confirm path applies) with the hardwareapi
+answering and one PoC/lease cycle done. EVERY reset inside that window restarts the settle timer and spends one of the 3 install attempts
+(`ota: install attempt N of <to> (decision at attempt 3)`), and on a CH340 / CP2102 board every serial port open or close (POWERON_RESET) and every
+esptool call (RTS hard reset on exit, `read_flash` included) IS a reset. A capture that ended at 540 s, followed by an esptool `read_flash` of otadata,
+found the board still PENDING_VERIFY and cost attempts. So:
+* open ONE capture BEFORE the OTA and keep it open at least `kMarkValidSettleMs` + margin (about 800 s) past the new image's boot: `--seconds 1500`
+  (also the default) covers the first check (>= 20 s), the download and the settle window;
+* do NOT run esptool or `provision.py`, and do not close or re-open the port, until `ota: <to> confirmed` or `ota: image <to> marked valid` is in the
+  capture (`capture` prints it as `confirmed=True` when it stops);
+* if the capture ends early (timeout, cable, closed terminal) the board is still pending: `capture` says so (`WARNING: ... pending-verification window`)
+  and the NEXT port open or esptool call costs an install attempt. Open ONE new capture and let it run until the confirmation; do not read otadata with
+  esptool while it may still say PENDING_VERIFY (`ota_slot.py` REFUSES such a state, so wait and read again after the confirmation);
+* `analyze` reports a missing confirmation with the last `[health] up=` of the capture, so an early end is recognisable.
 The capture file is created 0600 (an existing file is tightened to 0600) and redacted on ingest (miner key `FEM-` and `IOT-` families,
 WireGuard-style keys, psk/priv/password values; install id cut to 4 chars). `fry_test_bench.py` writes its out file and its `.trace` 0600 and
 redacts both key families as well. Never `cat` a capture into a report: use `analyze`.

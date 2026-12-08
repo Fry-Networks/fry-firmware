@@ -35,7 +35,7 @@ failed = 0
 TOOLS = {
     "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 60,
                           ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
-    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 185,
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 200,
                          ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
     "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 20,
                           ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
@@ -143,6 +143,19 @@ def main():
         check("BENCH-OTA.md says never to erase or write otadata / NVS", "Never erase or write otadata" in bench_doc)
         with open(os.path.join(ROOT, "platformio.ini"), encoding="utf-8") as f:
             check("platformio.ini still uses min_spiffs.csv (the two-slot layout ota_slot.py's fixtures and the doc quote)", "board_build.partitions = min_spiffs.csv" in f.read())
+        # C: the pending-verification window. Every reset restarts the settle timer and costs an install attempt; the doc number comes from the firmware sources
+        with open(os.path.join(ROOT, "src", "core", "ota_client.cpp"), encoding="utf-8") as f:
+            settle = re.search(r"kMarkValidSettleMs = POC_INTERVAL_MS \+ (\d+)UL;", f.read())
+        with open(os.path.join(ROOT, "include", "config.h"), encoding="utf-8") as f:
+            poc = re.search(r"#define POC_INTERVAL_MS (\d+)UL", f.read())
+        secs = (int(poc.group(1)) + int(settle.group(1))) // 1000 if settle and poc else None
+        check("the settle window of the firmware is 660 s (kMarkValidSettleMs = POC_INTERVAL_MS + 60 s): the docs and the gate quote that number", secs == 660
+              and "660 s" in bench_doc and "660 s" in gate, secs)
+        check("BENCH-OTA.md: ONE capture kept open about 800 s past the new image's boot, --seconds 1500",
+              "open ONE capture BEFORE the OTA" in bench_doc and "about 800 s" in bench_doc and "--seconds 1500" in bench_doc)
+        check("BENCH-OTA.md: no esptool / provision.py / port re-open until the confirmation; an early end costs an install attempt",
+              "do NOT run esptool or `provision.py`" in bench_doc and "costs an install attempt" in bench_doc and "kMarkValidSettleMs" in bench_doc)
+        check("RELEASE-RUNBOOK step 3 keeps ONE capture open until the image confirmed", "Keep this ONE capture open until the new image has confirmed" in runbook)
         check("headless_gate analyze has no hard-coded release versions (--from / --to are parameters)",
               'default="0.4.34"' not in gate and 'default="0.4.35"' not in gate and "ver_from" in gate)
     finally:
