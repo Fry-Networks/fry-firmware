@@ -25,13 +25,18 @@ labelled with the current version.
 
 ## Boards that are not flashed from the ESP buttons
 
-The third button installs these (`boards/` files, listed in `manifest-fry.json`). The steps below are the manual
-fallback. The files the button installs are the ones in this site's `boards/` folder; the page has no download links
-for them, and the GitHub releases page is for the ESP firmware.
+The third button installs these (`boards/` files, listed in `manifest-fry.json`), with one limit: it reaches a Pico W /
+Pico 2 W only if the board already runs Fry firmware. The fork puts a running Pico into BOOTSEL with the 1200-baud
+touch over its USB serial port and then shows a "Connect Pico (BOOTSEL)" button; a blank Pico has no serial port, so
+it never appears in the port list and needs the manual BOOTSEL + `.uf2` steps below. The steps are also the fallback
+without WebUSB / Web Serial. The files they need are the ones the button installs, served from this site's `boards/`
+folder and linked from the page: `boards/fry-rp2040.uf2`, `boards/fry-rp2350.uf2` and
+`boards/fry-bk7231n-app.0x011000.rbl` (sha256 pinned in `manifest-fry.json` and checked by the tests; no other file may
+be linked from the "Other boards" section). The GitHub releases page is for the ESP firmware.
 
 ### Raspberry Pi Pico W / Pico 2 W (UF2 drag-and-drop)
 
-1. Get the `.uf2` for your board (Pico W = RP2040, Pico 2 W = RP2350).
+1. Download the `.uf2` for your board (Pico W = RP2040, Pico 2 W = RP2350).
 2. Hold BOOTSEL, plug in USB, release. A drive appears (`RPI-RP2` / `RP2350`).
 3. Drag the `.uf2` onto the drive. The board reboots by itself.
 
@@ -39,4 +44,5 @@ for them, and the GitHub releases page is for the ESP firmware.
 
 1. `pip install ltchiptool`
 2. Wire a 3.3 V USB-serial adapter to the module TX1 / RX1 and ground.
-3. `ltchiptool flash write -d <serial port> <firmware file>`, then power-cycle when asked.
+3. `ltchiptool flash write -d <serial port> <firmware file>`, then power-cycle when asked. The firmware file is
+   `boards/fry-bk7231n-app.0x011000.rbl` (the application image the in-browser install writes at `0x11000`).

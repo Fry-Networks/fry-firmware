@@ -111,7 +111,8 @@ test("#otherBoards does not claim the board files are on the releases page; it s
   const sec = /<section id="otherBoards">[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
   const text = decode(sec);
   assert.ok(!/same firmware files are published/.test(text), "false claim is back");
-  assert.ok(text.includes("files that button installs are served from this site's boards/ folder; this page has no download links for them"), text);
+  assert.ok(text.includes("The files they need are linked in the steps; they are the exact files the button installs, served from this site's boards/ folder"), text);
+  assert.ok(!/no download links/.test(text), "the fallback now links the files; the old sentence is stale");
   for (const c of ["RP2040", "RP2350", "BK7231N"]) {
     const b = fry.builds.find((x) => x.chipFamily === c);
     assert.ok(b.parts.every((p) => p.path.startsWith("boards/")), `${c} parts are not under boards/`);

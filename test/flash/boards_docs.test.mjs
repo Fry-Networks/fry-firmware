@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkProblems } from "./_otherboards-links.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const flashDir = path.resolve(here, "../../docs/flash");
@@ -38,11 +39,11 @@ test("README repeats both procedures", () => {
   }
 });
 
-test("the new sections add no menu, no ESP Web Tools button and no binary links", () => {
+test("the new sections add no menu, no ESP Web Tools button, and no download link except the pinned catalog files (rule: _otherboards-links.mjs)", () => {
   const sec = /<section id="otherBoards">[\s\S]*?<\/section>/.exec(html)?.[0];
   assert.ok(sec);
   assert.ok(!/<esp-web-install-button|<select|<option/i.test(sec));
-  assert.ok(!/href="[^"]*\.(uf2|bin|elf)"/i.test(sec), "no binary downloads from this page");
+  assert.deepEqual(linkProblems(sec, flashDir), [], "no binary downloads from this page except the pinned catalog files");
 });
 
 test("no board binaries or manifest entries were added for the new families", () => {
