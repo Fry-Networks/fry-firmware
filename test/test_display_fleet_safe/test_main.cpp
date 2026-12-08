@@ -1,0 +1,755 @@
+// Fleet-safe screen / touch auto-detect (v0.4.35): what the boot probe may do to a board whose wiring nobody declared.
+//
+//   (1-3, the idle-gated I2C recovery, live in test/test_display_scope.)
+//   4. nothing found on an idle bus is remembered (fry_ui/dispI2cNone) and the next boot makes ZERO bus calls; storing any display
+//      choice (FRY+DISPLAY, settings: storeDisplaySetting) forgets it again;
+//   5. the explicit-mode SPI candidate sweep is one-shot, and a match pins the preset write-once;
+//   6. a non-zero stored dispPreset is never cleared or overwritten by any boot / probe path;
+//   plus: a generic ESP32 WROOM with no preset and mode Auto never touches GPIO 2/12/13/14/15 (the CYD HSPI wiring) on any boot, and
+//   the one-line serial addition `scope=<S> pins=<list> idle=<0|1> recover=<n>` says so.
+// Native only, no hardware: MockBus (test/support/display_mock.h) records every pin and call.
+#include <unity.h>
+
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "../../include/fry_config_store.h"
+#include "../../lib/fry_ui/display_boot_policy.h"
+#include "../../lib/fry_ui/display_cmd.h"
+#include "../../lib/fry_ui/display_presets.h"
+#include "../support/display_mock.h"
+
+using namespace fry;
+using namespace fry::disp;
+using fry::cfg::DisplayMode;
+
+void setUp(void) {}
+void tearDown(void) {}
+
+namespace {
+
+const uint8_t kEsp32Cands[2] = {PRESET_ESP32_OLED, PRESET_ESP32_CYD};
+const uint8_t kS3Cands[3] = {PRESET_ESP32S3_CAPTOUCH, PRESET_ESP32S3_TFT, PRESET_ESP32S3_OLED};
+
+struct CountHook : BusHook {
+  int selects = 0, releases = 0;
+  uint8_t lastSelected = 0;
+  void select(uint8_t p, const BoardPins&) override {
+    selects++;
+    lastSelected = p;
+  }
+  void release(const BoardPins&) override { releases++; }
+};
+
+void cydPanel(disptest::MockBus& b) {
+  b.tftMode = 1;
+  b.idD3[0] = 0x00; b.idD3[1] = 0x93; b.idD3[2] = 0x41;
+  b.id04[0] = 0x00; b.id04[1] = 0x93; b.id04[2] = 0x41;
+  b.xptPresent = true;
+}
+
+// The "fry_ui" namespace as the device sees it: every put is logged with its old value, so "never overwritten" is checkable.
+struct FakeKv {
+  struct Write {
+    std::string key;
+    uint8_t oldv, newv;
+  };
+  std::map<std::string, uint8_t> v;
+  std::vector<Write> log;
+  uint8_t getUChar(const char* k, uint8_t d) const {
+    std::map<std::string, uint8_t>::const_iterator it = v.find(k);
+    return it == v.end() ? d : it->second;
+  }
+  size_t putUChar(const char* k, uint8_t val) {
+    Write w;
+    w.key = k;
+    w.oldv = getUChar(k, 0);
+    w.newv = val;
+    log.push_back(w);
+    v[k] = val;
+    return 1;
+  }
+  int writesTo(const char* k) const {
+    int n = 0;
+    for (size_t i = 0; i < log.size(); i++) n += log[i].key == k ? 1 : 0;
+    return n;
+  }
+  // A write of a NON-ZERO preset over a non-zero stored one, or any write that clears a non-zero stored preset.
+  int presetDamage() const {
+    int n = 0;
+    for (size_t i = 0; i < log.size(); i++)
+      if (log[i].key == FRY_UI_KEY_PRESET && log[i].oldv != 0) n++;
+    return n;
+  }
+};
+
+// The device ProbeStore over a FakeKv: same helper templates the firmware's KvProbeStore calls.
+struct KvBackedStore : ProbeStore {
+  FakeKv& kv;
+  int presetCalls = 0;
+  explicit KvBackedStore(FakeKv& k) : kv(k) {}
+  bool markI2cNone() override { return putProbeFlag(kv, FRY_UI_KEY_I2C_NONE); }
+  bool markSpiTried() override { return putProbeFlag(kv, FRY_UI_KEY_SPI_TRIED); }
+  bool writePresetOnce(uint8_t p) override {
+    presetCalls++;
+    return writePresetOnceKv(kv, p);
+  }
+};
+
+// A store that would write whatever it is told: proves the POLICY itself never asks to replace a stored preset (the device store has a
+// second, independent guard, writePresetOnceKv, tested separately).
+struct NaiveStore : ProbeStore {
+  int presetCalls = 0, i2cNoneCalls = 0, spiTriedCalls = 0;
+  uint8_t lastPreset = 0;
+  bool markI2cNone() override {
+    i2cNoneCalls++;
+    return true;
+  }
+  bool markSpiTried() override {
+    spiTriedCalls++;
+    return true;
+  }
+  bool writePresetOnce(uint8_t p) override {
+    presetCalls++;
+    lastPreset = p;
+    return true;
+  }
+};
+
+// cfg::Store whose display setting goes through the shared storeDisplaySetting() exactly like the device stores do.
+struct KvBackedCfgStore : cfg::Store {
+  FakeKv& kv;
+  explicit KvBackedCfgStore(FakeKv& k) : kv(k) {}
+  bool load(cfg::Snapshot&) override { return false; }
+  bool saveWifi(const char*, const char*) override { return false; }
+  bool saveMinerKey(const char*) override { return false; }
+  bool saveWallet(const char*) override { return false; }
+  bool saveDisplayMode(cfg::DisplayMode m, uint8_t preset) override { return storeDisplaySetting(kv, (uint8_t)m, preset); }
+  bool saveTouchCal(const int16_t*) override { return false; }
+  bool loadTouchCal(int16_t*) override { return false; }
+  bool factoryReset() override { return false; }
+};
+
+struct Boot {
+  BootOutcome out;
+  uint8_t chosen = 0;
+  CountHook hook;
+};
+
+// One boot of the generic ESP32 unified image (Chip::Esp32, no compiled preset) against `bus`, state read from / written to `kv`.
+uint8_t bootEsp32(FakeKv& kv, disptest::MockBus& bus, Boot& b, Chip chip = Chip::Esp32, const uint8_t* cands = kEsp32Cands,
+                  size_t nCands = 2, uint8_t defaultI2c = PRESET_ESP32_OLED) {
+  const BootPrefs prefs = readBootPrefs(kv);
+  BootPlan plan;
+  plan.effPreset = effectivePreset(prefs.preset, 0, chip);
+  plan.defaultI2c = defaultI2c;
+  plan.cands = cands;
+  plan.nCands = nCands;
+  KvBackedStore store(kv);
+  b.chosen = runBootProbe(prefs, plan, bus, &b.hook, store, b.out);
+  return b.chosen;
+}
+
+bool pinIn(const int* list, int n, int pin) {
+  for (int i = 0; i < n; i++)
+    if (list[i] == pin) return true;
+  return false;
+}
+
+// The CYD's HSPI / XPT wiring and the other pins an unknown WROOM board may have wired to something else.
+bool touchesHspiOrXptPin(const disptest::MockBus& b) {
+  const int hs[] = {2, 12, 13, 14, 15, 25, 32, 33, 36, 39};
+  for (size_t i = 0; i < sizeof(hs) / sizeof(hs[0]); i++)
+    if (b.pinWasUsed(hs[i])) return true;
+  return false;
+}
+
+}  // namespace
+
+// ---- 4: negative cache --------------------------------------------------------------------------------------------------------
+
+void test_negative_cache_means_zero_bus_calls() {
+  FakeKv kv;
+  {  // boot 1: headless WROOM, idle bus, nothing found
+    disptest::MockBus b;
+    b.busIdle = true;
+    Boot boot;
+    bootEsp32(kv, b, boot);
+    TEST_ASSERT_TRUE(b.calls > 0);  // it really did probe
+    TEST_ASSERT_EQUAL_INT(0, b.recovers);
+    TEST_ASSERT_TRUE(boot.out.wroteI2cNone);
+    TEST_ASSERT_EQUAL_UINT8(1, kv.getUChar(FRY_UI_KEY_I2C_NONE, 0));
+    TEST_ASSERT_EQUAL_UINT8(0, kv.getUChar(FRY_UI_KEY_PRESET, 0));  // the new key only: no preset, no mode written
+    TEST_ASSERT_EQUAL_INT(0, kv.writesTo(FRY_UI_KEY_PRESET));
+    TEST_ASSERT_EQUAL_INT(0, kv.writesTo(FRY_UI_KEY_MODE));
+  }
+  for (int boot = 2; boot <= 4; boot++) {  // every later boot: zero bus calls
+    disptest::MockBus b;
+    b.busIdle = true;
+    b.oled3C = true;  // even an OLED that was attached later is not looked for (documented trade-off)
+    Boot bt;
+    const size_t writes = kv.log.size();
+    const uint8_t r = bootEsp32(kv, b, bt);
+    TEST_ASSERT_EQUAL_UINT8(0, r);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, b.calls, "cached boot must make no bus call");
+    TEST_ASSERT_EQUAL_INT(0, b.idleChecks);
+    TEST_ASSERT_EQUAL_INT(0, b.nPins);
+    TEST_ASSERT_TRUE(bt.out.cached);
+    TEST_ASSERT_EQUAL_UINT8(FRY_DISP_NONE, bt.out.best.mode);
+    TEST_ASSERT_FALSE(bt.out.havePins);
+    TEST_ASSERT_EQUAL_INT_MESSAGE((int)writes, (int)kv.log.size(), "a cached boot writes nothing");
+  }
+}
+
+void test_saving_any_display_choice_clears_the_negative_cache() {
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_I2C_NONE] = 1;
+  KvBackedCfgStore store(kv);
+  // the web flasher's "none" choice (FRY+DISPLAY=none -> Auto, preset 0) and the explicit ones all go through saveDisplayMode
+  const char* lines[] = {"FRY+DISPLAY=none", "FRY+DISPLAY=oled", "FRY+DISPLAY=touch", "FRY+DISPLAY=screen", "FRY+DISPLAY=off"};
+  for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+    kv.v[FRY_UI_KEY_I2C_NONE] = 1;
+    kv.v[FRY_UI_KEY_SPI_TRIED] = 1;
+    const DisplayCmd c = parseDisplayCommand(lines[i], Chip::Esp32);
+    TEST_ASSERT_TRUE(c.ok);
+    TEST_ASSERT_TRUE(applyDisplayCommand(c, store));
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, kv.getUChar(FRY_UI_KEY_I2C_NONE, 9), lines[i]);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, kv.getUChar(FRY_UI_KEY_SPI_TRIED, 9), lines[i]);
+  }
+  // and the board probes again after the owner's choice
+  kv.v[FRY_UI_KEY_I2C_NONE] = 1;
+  const DisplayCmd c = parseDisplayCommand("FRY+DISPLAY=none", Chip::Esp32);
+  TEST_ASSERT_TRUE(applyDisplayCommand(c, store));
+  disptest::MockBus b;
+  b.busIdle = true;
+  b.oled3C = true;
+  Boot bt;
+  const uint8_t r = bootEsp32(kv, b, bt);
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_OLED, r);
+  TEST_ASSERT_FALSE(bt.out.cached);
+}
+
+void test_clearing_writes_only_keys_that_are_set() {
+  FakeKv kv;
+  storeDisplaySetting(kv, (uint8_t)DisplayMode::Auto, 0);
+  TEST_ASSERT_EQUAL_INT(0, kv.writesTo(FRY_UI_KEY_I2C_NONE));
+  TEST_ASSERT_EQUAL_INT(0, kv.writesTo(FRY_UI_KEY_SPI_TRIED));
+  TEST_ASSERT_EQUAL_INT(1, kv.writesTo(FRY_UI_KEY_MODE));
+  TEST_ASSERT_EQUAL_INT(1, kv.writesTo(FRY_UI_KEY_PRESET));
+}
+
+void test_cache_is_only_written_for_an_idle_bus_that_found_nothing() {
+  {  // busy bus, nothing found: unknown, not cached
+    FakeKv kv;
+    disptest::MockBus b;
+    b.busIdle = false;
+    Boot bt;
+    bootEsp32(kv, b, bt);
+    TEST_ASSERT_FALSE(bt.out.wroteI2cNone);
+    TEST_ASSERT_EQUAL_UINT8(0, kv.getUChar(FRY_UI_KEY_I2C_NONE, 0));
+    TEST_ASSERT_EQUAL_INT(0, (int)kv.log.size());
+  }
+  {  // an OLED answered: never cached
+    FakeKv kv;
+    disptest::MockBus b;
+    b.busIdle = true;
+    b.oled3C = true;
+    Boot bt;
+    bootEsp32(kv, b, bt);
+    TEST_ASSERT_FALSE(bt.out.wroteI2cNone);
+    TEST_ASSERT_EQUAL_INT(0, (int)kv.log.size());
+  }
+  {  // idle but the whole probe ran out of time before 0x3C / 0x3D were asked: not "found nothing", not cached
+    FakeKv kv;
+    disptest::MockBus b;
+    b.busIdle = true;
+    Boot bt;
+    BootPrefs prefs = readBootPrefs(kv);
+    BootPlan plan;
+    plan.effPreset = 0;
+    plan.defaultI2c = PRESET_ESP32_OLED;
+    plan.cands = kEsp32Cands;
+    plan.nCands = 2;
+    plan.budgetMs = 0;
+    KvBackedStore store(kv);
+    runBootProbe(prefs, plan, b, nullptr, store, bt.out);
+    TEST_ASSERT_FALSE(bt.out.wroteI2cNone);
+    TEST_ASSERT_EQUAL_INT(0, (int)kv.log.size());
+  }
+}
+
+void test_cache_never_applies_once_a_preset_or_mode_is_stored() {
+  // dispI2cNone only gates the no-preset / Auto scope. A stored preset or an explicit mode still probes.
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_I2C_NONE] = 1;
+  kv.v[FRY_UI_KEY_PRESET] = PRESET_ESP32_OLED;
+  disptest::MockBus b;
+  b.busIdle = true;
+  b.oled3C = true;
+  Boot bt;
+  const uint8_t r = bootEsp32(kv, b, bt);
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_OLED, r);
+  TEST_ASSERT_EQUAL_UINT8((uint8_t)ProbeScope::Preset, (uint8_t)bt.out.scope);
+  TEST_ASSERT_FALSE(bt.out.cached);
+  TEST_ASSERT_TRUE(b.calls > 0);
+
+  FakeKv kv2;
+  kv2.v[FRY_UI_KEY_I2C_NONE] = 1;
+  kv2.v[FRY_UI_KEY_MODE] = (uint8_t)DisplayMode::Screen;
+  disptest::MockBus b2;
+  b2.busIdle = true;
+  Boot bt2;
+  bootEsp32(kv2, b2, bt2);
+  TEST_ASSERT_EQUAL_UINT8((uint8_t)ProbeScope::Candidates, (uint8_t)bt2.out.scope);
+  TEST_ASSERT_TRUE(b2.calls > 0);
+}
+
+// ---- generic WROOM: HSPI / XPT pins are never touched in the shipped default ----------------------------------------------------
+
+void test_generic_wroom_no_preset_auto_never_touches_gpio_2_12_13_14_15_on_any_boot() {
+  FakeKv kv;
+  for (int boot = 1; boot <= 4; boot++) {
+    disptest::MockBus b;
+    cydPanel(b);  // a CYD-shaped panel is even present on the bus, but nothing says so
+    b.busIdle = (boot != 2);  // boot 2 also exercises the busy-bus recovery path
+    Boot bt;
+    bootEsp32(kv, b, bt);
+    TEST_ASSERT_FALSE_MESSAGE(touchesHspiOrXptPin(b), "GPIO 2/12/13/14/15 (and the XPT pins) must never be touched in mode Auto");
+    TEST_ASSERT_EQUAL_INT(0, b.spiReads);
+    TEST_ASSERT_EQUAL_INT(0, b.pullSets);
+    TEST_ASSERT_EQUAL_INT(0, b.xptSamples);
+    for (int i = 0; i < b.nPins; i++) TEST_ASSERT_TRUE(b.pinsUsed[i] == 21 || b.pinsUsed[i] == 22);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, kv.getUChar(FRY_UI_KEY_PRESET, 0), "a probe must not invent a preset in mode Auto");
+    TEST_ASSERT_EQUAL_UINT8(0, kv.getUChar(FRY_UI_KEY_MODE, 0));
+  }
+}
+
+// ---- 5: one-shot SPI candidate sweep -----------------------------------------------------------------------------------------------
+
+void test_candidates_sweep_is_one_shot_and_pins_the_preset() {
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_MODE] = (uint8_t)DisplayMode::Touch;  // what the bench CYD has: mode 3, no preset
+  {
+    disptest::MockBus b;
+    cydPanel(b);
+    b.busIdle = true;
+    Boot bt;
+    const uint8_t r = bootEsp32(kv, b, bt);
+    TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_CYD, r);
+    TEST_ASSERT_EQUAL_UINT8(FRY_DISP_TOUCHSCREEN, bt.out.best.mode);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(PRESET_ESP32_CYD, kv.getUChar(FRY_UI_KEY_PRESET, 0), "a match pins the preset");
+    TEST_ASSERT_EQUAL_UINT8(1, kv.getUChar(FRY_UI_KEY_SPI_TRIED, 0));
+    TEST_ASSERT_TRUE(bt.out.wrotePreset);
+    TEST_ASSERT_TRUE(b.spiReads > 0);
+    TEST_ASSERT_EQUAL_UINT8(DisplayMode::Touch, (DisplayMode)kv.getUChar(FRY_UI_KEY_MODE, 9));  // mode untouched
+  }
+  {  // boot 2: preset 4 stored -> Preset scope, one hook select, the OLED candidate is not probed at all
+    disptest::MockBus b;
+    cydPanel(b);
+    b.busIdle = true;
+    Boot bt;
+    const size_t writes = kv.log.size();
+    const uint8_t r = bootEsp32(kv, b, bt);
+    TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_CYD, r);
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)ProbeScope::Preset, (uint8_t)bt.out.scope);
+    TEST_ASSERT_EQUAL_INT(1, bt.hook.selects);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, b.i2cBegins, "no OLED candidate once the preset is pinned");
+    TEST_ASSERT_FALSE(b.pinWasUsed(22));
+    TEST_ASSERT_EQUAL_INT((int)writes, (int)kv.log.size());
+  }
+}
+
+void test_headless_in_explicit_mode_sweeps_exactly_once() {
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_MODE] = (uint8_t)DisplayMode::Touch;
+  {  // boot 1: the sweep runs (OLED candidate, then the CYD SPI candidate) and finds nothing
+    disptest::MockBus b;
+    b.busIdle = true;
+    Boot bt;
+    const uint8_t r = bootEsp32(kv, b, bt);
+    TEST_ASSERT_EQUAL_UINT8(0, r);
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)ProbeScope::Candidates, (uint8_t)bt.out.scope);
+    TEST_ASSERT_TRUE(b.spiReads > 0);
+    TEST_ASSERT_EQUAL_UINT8(1, kv.getUChar(FRY_UI_KEY_SPI_TRIED, 0));
+    TEST_ASSERT_EQUAL_UINT8(0, kv.getUChar(FRY_UI_KEY_PRESET, 0));
+    TEST_ASSERT_FALSE(bt.out.wrotePreset);
+    TEST_ASSERT_EQUAL_INT(0, b.recovers);
+  }
+  for (int boot = 2; boot <= 3; boot++) {  // later boots: I2C-only, HSPI / XPT silent
+    disptest::MockBus b;
+    b.busIdle = true;
+    Boot bt;
+    bootEsp32(kv, b, bt);
+    TEST_ASSERT_TRUE(bt.out.sweepDone);
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)ProbeScope::I2cDefault, (uint8_t)bt.out.scope);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, b.spiReads, "the SPI sweep must not repeat");
+    TEST_ASSERT_EQUAL_INT(0, b.pullSets);
+    TEST_ASSERT_EQUAL_INT(0, b.xptSamples);
+    TEST_ASSERT_FALSE(touchesHspiOrXptPin(b));
+    TEST_ASSERT_EQUAL_INT(0, bt.hook.selects);
+    TEST_ASSERT_EQUAL_UINT8(0, kv.getUChar(FRY_UI_KEY_PRESET, 0));
+  }
+  // an owner who now stores a choice re-arms the sweep
+  KvBackedCfgStore store(kv);
+  TEST_ASSERT_TRUE(applyDisplayCommand(parseDisplayCommand("FRY+DISPLAY=touch", Chip::Esp32), store));
+  TEST_ASSERT_EQUAL_UINT8(0, kv.getUChar(FRY_UI_KEY_SPI_TRIED, 9));
+  disptest::MockBus again;
+  again.busIdle = true;
+  Boot bt;
+  bootEsp32(kv, again, bt);
+  TEST_ASSERT_TRUE(again.spiReads > 0);
+}
+
+void test_spi_tried_is_written_before_the_first_spi_candidate_is_driven() {
+  // Crash safety: if the sweep itself hangs or resets the board, the next boot must already see dispSpiTried.
+  struct OrderStore : ProbeStore {
+    int* spiReadsSeen;
+    disptest::MockBus* bus;
+    int spiReadsAtMark = -1;
+    bool markI2cNone() override { return true; }
+    bool markSpiTried() override {
+      spiReadsAtMark = bus->spiReads;
+      return true;
+    }
+    bool writePresetOnce(uint8_t) override { return true; }
+  };
+  disptest::MockBus b;
+  b.busIdle = true;
+  OrderStore st;
+  st.bus = &b;
+  st.spiReadsSeen = nullptr;
+  BootPrefs prefs;
+  prefs.mode = (uint8_t)DisplayMode::Screen;
+  BootPlan plan;
+  plan.effPreset = 0;
+  plan.defaultI2c = PRESET_ESP32_OLED;
+  plan.cands = kEsp32Cands;
+  plan.nCands = 2;
+  BootOutcome out;
+  runBootProbe(prefs, plan, b, nullptr, st, out);
+  TEST_ASSERT_EQUAL_INT(0, st.spiReadsAtMark);
+  TEST_ASSERT_TRUE(b.spiReads > 0);
+}
+
+void test_oled_found_by_the_sweep_is_pinned_too() {
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_MODE] = (uint8_t)DisplayMode::Screen;
+  disptest::MockBus b;
+  b.busIdle = true;
+  b.oled3C = true;
+  Boot bt;
+  const uint8_t r = bootEsp32(kv, b, bt);
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_OLED, r);
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_OLED, kv.getUChar(FRY_UI_KEY_PRESET, 0));
+  TEST_ASSERT_EQUAL_INT(0, b.spiReads);  // the OLED candidate answered first: the CYD SPI pins were never driven
+}
+
+// ---- 6: a stored preset is never cleared or overwritten -------------------------------------------------------------------------------
+
+void test_stored_preset_never_cleared_by_probe_paths() {
+  // Every boot path with a stored non-zero preset, against hardware that would tempt a "learn" step. The fake store records every put.
+  struct Case {
+    const char* name;
+    uint8_t stored;
+    uint8_t mode;
+    Chip chip;
+    bool oled, cyd, idle;
+    const uint8_t* cands;
+    size_t nCands;
+    uint8_t defI2c;
+  };
+  const Case cases[] = {
+      {"cyd preset, nothing attached", PRESET_ESP32_CYD, 0, Chip::Esp32, false, false, true, kEsp32Cands, 2, PRESET_ESP32_OLED},
+      {"cyd preset, mode touch, cyd attached", PRESET_ESP32_CYD, 3, Chip::Esp32, false, true, true, kEsp32Cands, 2, PRESET_ESP32_OLED},
+      {"oled preset, bus idle, no oled", PRESET_ESP32_OLED, 0, Chip::Esp32, false, false, true, kEsp32Cands, 2, PRESET_ESP32_OLED},
+      {"oled preset, but a cyd is attached", PRESET_ESP32_OLED, 0, Chip::Esp32, false, true, true, kEsp32Cands, 2, PRESET_ESP32_OLED},
+      {"wrong chip: cyd preset on an S3, mode auto", PRESET_ESP32_CYD, 0, Chip::Esp32S3, false, true, true, kS3Cands, 3, PRESET_ESP32S3_OLED},
+      {"wrong chip: cyd preset on an S3, mode touch", PRESET_ESP32_CYD, 3, Chip::Esp32S3, false, true, true, kS3Cands, 3, PRESET_ESP32S3_OLED},
+      {"wrong chip: s3 preset on an ESP32, mode screen", PRESET_ESP32S3_TFT, 2, Chip::Esp32, true, true, true, kEsp32Cands, 2, PRESET_ESP32_OLED},
+      {"s3 tft preset, idle bus", PRESET_ESP32S3_TFT, 0, Chip::Esp32S3, false, false, true, kS3Cands, 3, PRESET_ESP32S3_OLED},
+      {"cyd preset, busy bus", PRESET_ESP32_CYD, 0, Chip::Esp32, false, false, false, kEsp32Cands, 2, PRESET_ESP32_OLED},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const Case& c = cases[i];
+    FakeKv kv;  // persists across the three boots of one case
+    kv.v[FRY_UI_KEY_PRESET] = c.stored;
+    kv.v[FRY_UI_KEY_MODE] = c.mode;
+    for (int boots = 0; boots < 3; boots++) {
+      disptest::MockBus b;
+      b.busIdle = c.idle;
+      b.oled3C = c.oled;
+      if (c.cyd) cydPanel(b);
+      Boot bt;
+      // naive store: the policy itself must not even ASK to replace the preset
+      NaiveStore naive;
+      const BootPrefs prefs = readBootPrefs(kv);
+      BootPlan plan;
+      plan.effPreset = effectivePreset(prefs.preset, 0, c.chip);
+      plan.defaultI2c = c.defI2c;
+      plan.cands = c.cands;
+      plan.nCands = c.nCands;
+      runBootProbe(prefs, plan, b, &bt.hook, naive, bt.out);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(0, naive.presetCalls, c.name);
+      // and through the device-shaped store: the stored value is exactly what it was
+      Boot bt2;
+      disptest::MockBus b2;
+      b2.busIdle = c.idle;
+      b2.oled3C = c.oled;
+      if (c.cyd) cydPanel(b2);
+      bootEsp32(kv, b2, bt2, c.chip, c.cands, c.nCands, c.defI2c);
+      TEST_ASSERT_EQUAL_UINT8_MESSAGE(c.stored, kv.getUChar(FRY_UI_KEY_PRESET, 0), c.name);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(0, kv.presetDamage(), c.name);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(0, kv.writesTo(FRY_UI_KEY_PRESET), c.name);
+      TEST_ASSERT_EQUAL_UINT8_MESSAGE(c.mode, kv.getUChar(FRY_UI_KEY_MODE, 0), c.name);
+    }
+  }
+}
+
+void test_preset_writes_only_ever_go_from_zero_to_n() {
+  // Whole-lifetime run over mixed boots and owner actions: every put to dispPreset made by the BOOT FLOW had old value 0.
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_MODE] = (uint8_t)DisplayMode::Touch;
+  for (int boot = 0; boot < 4; boot++) {
+    disptest::MockBus b;
+    cydPanel(b);
+    b.busIdle = true;
+    Boot bt;
+    bootEsp32(kv, b, bt);
+  }
+  TEST_ASSERT_EQUAL_INT(1, kv.writesTo(FRY_UI_KEY_PRESET));
+  TEST_ASSERT_EQUAL_INT(0, kv.presetDamage());
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_CYD, kv.getUChar(FRY_UI_KEY_PRESET, 0));
+}
+
+void test_write_once_helper_refuses_a_stored_preset() {
+  FakeKv kv;
+  TEST_ASSERT_FALSE_MESSAGE(writePresetOnceKv(kv, 0), "0 is never written (that would be a clear)");
+  TEST_ASSERT_EQUAL_INT(0, (int)kv.log.size());
+  TEST_ASSERT_TRUE(writePresetOnceKv(kv, PRESET_ESP32_CYD));
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_CYD, kv.getUChar(FRY_UI_KEY_PRESET, 0));
+  TEST_ASSERT_FALSE_MESSAGE(writePresetOnceKv(kv, PRESET_ESP32_OLED), "a stored preset is never replaced");
+  TEST_ASSERT_FALSE(writePresetOnceKv(kv, PRESET_ESP32_CYD));
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_CYD, kv.getUChar(FRY_UI_KEY_PRESET, 0));
+  TEST_ASSERT_EQUAL_INT(1, kv.writesTo(FRY_UI_KEY_PRESET));
+}
+
+void test_compiled_preset_is_remembered_once_and_never_replaces() {
+  // FRY_UI_PRESET images (esp32-cyd-touch ...): written only while nothing is stored.
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_CYD, compiledPresetToStore(0, PRESET_ESP32_CYD));
+  TEST_ASSERT_EQUAL_UINT8(0, compiledPresetToStore(PRESET_ESP32_OLED, PRESET_ESP32_CYD));
+  TEST_ASSERT_EQUAL_UINT8(0, compiledPresetToStore(PRESET_ESP32_CYD, PRESET_ESP32_CYD));
+  TEST_ASSERT_EQUAL_UINT8(0, compiledPresetToStore(0, 0));
+  TEST_ASSERT_EQUAL_UINT8(0, compiledPresetToStore(PRESET_ESP32S3_TFT, 0));
+}
+
+void test_owner_choice_is_the_only_thing_that_changes_a_stored_preset() {
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_PRESET] = PRESET_ESP32_CYD;
+  KvBackedCfgStore store(kv);
+  TEST_ASSERT_TRUE(applyDisplayCommand(parseDisplayCommand("FRY+DISPLAY=oled", Chip::Esp32), store));
+  TEST_ASSERT_EQUAL_UINT8(PRESET_ESP32_OLED, kv.getUChar(FRY_UI_KEY_PRESET, 0));
+  TEST_ASSERT_TRUE(applyDisplayCommand(parseDisplayCommand("FRY+DISPLAY=none", Chip::Esp32), store));
+  TEST_ASSERT_EQUAL_UINT8(0, kv.getUChar(FRY_UI_KEY_PRESET, 9));  // an explicit owner "none" is theirs to make
+}
+
+// ---- the existing ruling stays: FRY+DISPLAY=auto is the explicit Touch opt-in ---------------------------------------------------
+
+void test_fry_display_auto_still_maps_to_touch_mode() {
+  const DisplayCmd c = parseDisplayCommand("FRY+DISPLAY=auto", Chip::Esp32);
+  TEST_ASSERT_TRUE(c.ok);
+  TEST_ASSERT_EQUAL_UINT8((uint8_t)DisplayMode::Touch, (uint8_t)c.mode);
+  TEST_ASSERT_EQUAL_UINT8(0, c.preset);
+}
+
+// ---- serial line -------------------------------------------------------------------------------------------------------------------
+
+void test_scope_line_on_an_idle_headless_wroom() {
+  FakeKv kv;
+  disptest::MockBus b;
+  b.busIdle = true;
+  Boot bt;
+  bootEsp32(kv, b, bt);
+  char line[160];
+  formatScopeSuffix(line, sizeof(line), bt.out);
+  TEST_ASSERT_EQUAL_STRING(" scope=I2cDefault pins=21,22 idle=1 recover=0", line);
+}
+
+void test_scope_line_cached_boot_and_stuck_bus() {
+  FakeKv kv;
+  kv.v[FRY_UI_KEY_I2C_NONE] = 1;
+  disptest::MockBus b;
+  Boot bt;
+  bootEsp32(kv, b, bt);
+  char line[160];
+  formatScopeSuffix(line, sizeof(line), bt.out);
+  TEST_ASSERT_EQUAL_STRING(" scope=Off(cached) pins=- idle=- recover=0", line);
+
+  FakeKv kv2;
+  disptest::MockBus s;
+  s.busIdle = false;
+  s.i2cAckAll = true;
+  Boot bt2;
+  bootEsp32(kv2, s, bt2);
+  formatScopeSuffix(line, sizeof(line), bt2.out);
+  TEST_ASSERT_TRUE(strstr(line, " scope=I2cDefault pins=21,22 idle=0 recover=") == line);
+  TEST_ASSERT_TRUE(bt2.out.recovers >= 1);
+}
+
+void test_scope_pins_cover_every_pin_actually_used() {
+  struct Case {
+    uint8_t mode, preset;
+    bool cyd;
+  };
+  const Case cases[] = {{0, 0, true}, {2, 0, true}, {3, 0, true}, {0, PRESET_ESP32_CYD, true}, {0, PRESET_ESP32_OLED, false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    FakeKv kv;
+    kv.v[FRY_UI_KEY_MODE] = cases[i].mode;
+    kv.v[FRY_UI_KEY_PRESET] = cases[i].preset;
+    disptest::MockBus b;
+    b.busIdle = true;
+    if (cases[i].cyd) cydPanel(b);
+    Boot bt;
+    bootEsp32(kv, b, bt);
+    TEST_ASSERT_TRUE(bt.out.nPins > 0);
+    for (int p = 0; p < b.nPins; p++)
+      TEST_ASSERT_TRUE_MESSAGE(pinIn(bt.out.pinList, bt.out.nPins, b.pinsUsed[p]), "a pin was driven that the scope line does not list");
+  }
+  int pins[24];
+  TEST_ASSERT_EQUAL_UINT32(2, scopePins(ProbeScope::I2cDefault, 0, PRESET_ESP32_OLED, kEsp32Cands, 2, pins));
+  TEST_ASSERT_EQUAL_UINT32(0, scopePins(ProbeScope::Off, 0, PRESET_ESP32_OLED, kEsp32Cands, 2, pins));
+}
+
+// ---- B2.6 invariants, read from the sources ---------------------------------------------------------------------------------------------
+
+namespace {
+
+bool readFile(const std::string& path, std::string& out) {
+  std::ifstream f(path.c_str(), std::ios::in | std::ios::binary);
+  if (!f) return false;
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  out = ss.str();
+  return !out.empty();
+}
+
+std::string repoRoot() {
+  // __FILE__ may be absolute or relative to the project dir; the first prefix under which platformio.ini exists is the root.
+  const std::string self = __FILE__;
+  const std::string tail = "test/test_display_fleet_safe/test_main.cpp";
+  std::vector<std::string> prefixes;
+  if (self.size() >= tail.size() && self.compare(self.size() - tail.size(), tail.size(), tail) == 0) prefixes.push_back(self.substr(0, self.size() - tail.size()));
+  const char* ups[] = {"", "../", "../../", "../../../"};
+  for (size_t i = 0; i < sizeof(ups) / sizeof(ups[0]); i++) prefixes.push_back(ups[i]);
+  std::string probe;
+  for (size_t i = 0; i < prefixes.size(); i++)
+    if (readFile(prefixes[i] + "platformio.ini", probe)) return prefixes[i];
+  return "\x01";  // not found
+}
+
+bool loadSource(const std::string& rel, std::string& out) {
+  const std::string root = repoRoot();
+  return root != "\x01" && readFile(root + rel, out);
+}
+
+bool endsWith(const std::string& s, const char* suf) {
+  const size_t n = strlen(suf);
+  return s.size() >= n && s.compare(s.size() - n, n, suf) == 0;
+}
+
+void collect(const std::string& dir, std::vector<std::string>& files) {
+  DIR* d = opendir(dir.c_str());
+  if (!d) return;
+  while (struct dirent* e = readdir(d)) {
+    const std::string n = e->d_name;
+    if (n == "." || n == "..") continue;
+    const std::string p = dir + "/" + n;
+    struct stat st;
+    if (stat(p.c_str(), &st) != 0) continue;
+    if (S_ISDIR(st.st_mode)) collect(p, files);
+    else if (endsWith(n, ".h") || endsWith(n, ".cpp") || endsWith(n, ".c"))
+      files.push_back(p);
+  }
+  closedir(d);
+}
+
+}  // namespace
+
+void test_only_the_policy_and_the_owner_action_write_dispPreset_and_ota_never_opens_fry_ui() {
+  const std::string root = repoRoot();
+  TEST_ASSERT_TRUE_MESSAGE(root != "\x01", "cannot locate the repository root (platformio.ini)");
+  std::vector<std::string> files;
+  collect(root + "src", files);
+  collect(root + "lib", files);
+  TEST_ASSERT_TRUE(files.size() > 50);
+  int policyMentions = 0;
+  for (size_t i = 0; i < files.size(); i++) {
+    std::string src;
+    if (!readFile(files[i], src)) continue;
+    const bool isPolicy = files[i].find("lib/fry_ui/display_boot_policy.h") != std::string::npos;
+    // (i) no code outside the policy header writes the key: a literal "dispPreset" elsewhere may only be a read (config_store_boards load())
+    for (size_t at = src.find("\"dispPreset\""); at != std::string::npos; at = src.find("\"dispPreset\"", at + 1)) {
+      if (isPolicy) break;
+      const size_t ls = src.rfind('\n', at);
+      const size_t le = src.find('\n', at);
+      const std::string line = src.substr(ls == std::string::npos ? 0 : ls, le == std::string::npos ? std::string::npos : le - (ls == std::string::npos ? 0 : ls));
+      TEST_ASSERT_TRUE_MESSAGE(line.find("put") == std::string::npos && line.find("remove") == std::string::npos, files[i].c_str());
+    }
+    // nor through the key macro: it exists to be used inside the policy header only
+    if (src.find("FRY_UI_KEY_PRESET") != std::string::npos) TEST_ASSERT_TRUE_MESSAGE(isPolicy, files[i].c_str());
+    if (isPolicy) policyMentions++;
+    // (ii) OTA / boot-health code never opens namespace fry_ui
+    const bool ota = files[i].find("ota_client") != std::string::npos || files[i].find("ota_boards") != std::string::npos ||
+                     files[i].find("/ota_") != std::string::npos;
+    if (ota) TEST_ASSERT_TRUE_MESSAGE(src.find("\"fry_ui\"") == std::string::npos, files[i].c_str());
+  }
+  TEST_ASSERT_EQUAL_INT(1, policyMentions);
+}
+
+void test_factory_reset_leaves_fry_ui_alone() {
+  std::string src;
+  TEST_ASSERT_TRUE(loadSource("src/core/fry_config.cpp", src));
+  const size_t at = src.find("void factoryReset()");
+  TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos, "cannot find fry_config::factoryReset");
+  // the body ends at the first line that is just "}" after the opening
+  const size_t end = src.find("\n}\n", at);
+  TEST_ASSERT_TRUE(end != std::string::npos);
+  const std::string body = src.substr(at, end - at);
+  TEST_ASSERT_TRUE(body.find("fry_ui") == std::string::npos);
+  TEST_ASSERT_TRUE(body.find("dispPreset") == std::string::npos);
+  TEST_ASSERT_TRUE(body.find("dispI2cNone") == std::string::npos);
+  TEST_ASSERT_TRUE(body.find("dispSpiTried") == std::string::npos);
+}
+
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(test_negative_cache_means_zero_bus_calls);
+  RUN_TEST(test_saving_any_display_choice_clears_the_negative_cache);
+  RUN_TEST(test_clearing_writes_only_keys_that_are_set);
+  RUN_TEST(test_cache_is_only_written_for_an_idle_bus_that_found_nothing);
+  RUN_TEST(test_cache_never_applies_once_a_preset_or_mode_is_stored);
+  RUN_TEST(test_generic_wroom_no_preset_auto_never_touches_gpio_2_12_13_14_15_on_any_boot);
+  RUN_TEST(test_candidates_sweep_is_one_shot_and_pins_the_preset);
+  RUN_TEST(test_headless_in_explicit_mode_sweeps_exactly_once);
+  RUN_TEST(test_spi_tried_is_written_before_the_first_spi_candidate_is_driven);
+  RUN_TEST(test_oled_found_by_the_sweep_is_pinned_too);
+  RUN_TEST(test_stored_preset_never_cleared_by_probe_paths);
+  RUN_TEST(test_preset_writes_only_ever_go_from_zero_to_n);
+  RUN_TEST(test_write_once_helper_refuses_a_stored_preset);
+  RUN_TEST(test_compiled_preset_is_remembered_once_and_never_replaces);
+  RUN_TEST(test_owner_choice_is_the_only_thing_that_changes_a_stored_preset);
+  RUN_TEST(test_fry_display_auto_still_maps_to_touch_mode);
+  RUN_TEST(test_scope_line_on_an_idle_headless_wroom);
+  RUN_TEST(test_scope_line_cached_boot_and_stuck_bus);
+  RUN_TEST(test_scope_pins_cover_every_pin_actually_used);
+  RUN_TEST(test_only_the_policy_and_the_owner_action_write_dispPreset_and_ota_never_opens_fry_ui);
+  RUN_TEST(test_factory_reset_leaves_fry_ui_alone);
+  return UNITY_END();
+}
