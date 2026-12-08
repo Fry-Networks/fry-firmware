@@ -7,6 +7,7 @@ import { readFileSync, existsSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkProblems } from "./_otherboards-links.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const flashDir = path.resolve(here, "../../docs/flash");
@@ -97,11 +98,11 @@ test("Pico section and BK7231N section each carry an image", () => {
   }
 });
 
-test("otherBoards stays free of menus, buttons and binary links", () => {
+test("otherBoards stays free of menus and buttons, and links no download except the pinned catalog files (rule: _otherboards-links.mjs)", () => {
   const sec = /<section id="otherBoards">[\s\S]*?<\/section>/.exec(html)?.[0];
   assert.ok(sec);
   assert.ok(!/<select|<option|<button|<esp-web-install-button/i.test(sec));
-  assert.ok(!/href="[^"]*\.(uf2|bin|elf)"/i.test(sec));
+  assert.deepEqual(linkProblems(sec, flashDir), []);
 });
 
 test("every non-SVG photo has a footer attribution entry", () => {

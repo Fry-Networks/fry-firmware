@@ -290,8 +290,9 @@
        BK7231N (Web Serial). All three buttons load the Fry web flasher (through the shim in vendor/esp-web-tools-10.5.2/); this is
        the only one whose manifest has screen_presets, so it is the only one with the screen chooser. -->
   <p class="note"><strong>Pico W, Pico 2 W or BK7231N?</strong> Use this button to install in the browser
-  (Chrome or Edge on desktop). The manual steps below remain as a fallback. This is also the only button
-  that offers the screen chooser after an ESP32 or ESP32-S3 install.</p>
+  (Chrome or Edge on desktop). It finds a Pico W / Pico 2 W only if the board already runs Fry firmware; a
+  new, blank Pico needs the BOOTSEL steps below. The manual steps below remain as a fallback. This is also
+  the only button that offers the screen chooser after an ESP32 or ESP32-S3 install.</p>
   <esp-web-install-button manifest="manifest-fry.json">
     <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash (all boards)</button>
     <span slot="unsupported" class="unsupported-msg">Web Serial requires Chrome or Edge on desktop</span>
@@ -318,20 +319,24 @@
 
   <section id="otherBoards">
     <h2>Other boards</h2>
-    <p>The <strong>Connect &amp; Flash (all boards)</strong> button above installs these boards straight
-    from this page. The first two buttons do not: they list only ESP chips. The manual steps below are
-    the fallback if your browser cannot do it (no WebUSB or Web Serial) or you prefer your own tools. The
-    files that button installs are served from this site&rsquo;s <code>boards/</code> folder; this page has
-    no download links for them. The
+    <p>The <strong>Connect &amp; Flash (all boards)</strong> button above installs these boards from this
+    page, with one limit: it reaches a Pico W / Pico 2 W only if the board already runs Fry firmware (the
+    page uses that firmware&rsquo;s USB serial port to put the Pico into BOOTSEL). A new, blank Pico has no
+    USB serial port, never shows up in the browser&rsquo;s port list, and needs the BOOTSEL + <code>.uf2</code>
+    steps below. The first two buttons do not install these boards: they list only ESP chips. The manual
+    steps below are also the fallback if your browser cannot do it (no WebUSB or Web Serial) or you prefer
+    your own tools. The files they need are linked in the steps; they are the exact files the button
+    installs, served from this site&rsquo;s <code>boards/</code> folder. The
     <a href="https://github.com/Fry-Networks/fry-firmware/releases" target="_blank" rel="noopener noreferrer">releases page</a>
     is for the ESP firmware.</p>
 
     <h3 id="board-pico">Raspberry Pi Pico W / Pico 2 W (UF2 drag-and-drop)</h3>
-    <p>Fallback for the in-browser install above.</p>
+    <p>For a blank Pico, and the fallback for the in-browser install above.</p>
     <figure class="board-figure"><img src="img/pico-w.webp" width="320" height="240" loading="lazy" alt="Raspberry Pi Pico W board seen from above at an angle, with BOOTSEL button and micro-USB port" /><figcaption>Pico W (the Pico 2 W has the same shape and BOOTSEL button)</figcaption></figure>
     <ol>
-      <li>Get the <code>.uf2</code> file that matches your board: Pico W is an RP2040,
-      Pico 2 W is an RP2350. They are not interchangeable.</li>
+      <li>Download the <code>.uf2</code> file that matches your board: Pico W is an RP2040
+      (<a href="boards/fry-rp2040.uf2">fry-rp2040.uf2</a>), Pico 2 W is an RP2350
+      (<a href="boards/fry-rp2350.uf2">fry-rp2350.uf2</a>). They are not interchangeable.</li>
       <li>Unplug the board. Hold the <strong>BOOTSEL</strong> button, plug in the USB cable, then
       release the button.</li>
       <li>A USB drive appears (<code>RPI-RP2</code> on Pico W, <code>RP2350</code> on Pico 2 W).</li>
@@ -346,6 +351,9 @@
       <li>Install the flasher: <code>pip install ltchiptool</code> (Python 3.9 or newer).</li>
       <li>Connect a USB-serial adapter (3.3 V logic) to the module&rsquo;s <code>TX1</code> and
       <code>RX1</code> pins and to ground.</li>
+      <li>Download the firmware file, the application image
+      <a href="boards/fry-bk7231n-app.0x011000.rbl">fry-bk7231n-app.0x011000.rbl</a> (the same file the
+      in-browser install writes, at address <code>0x11000</code>).</li>
       <li>Run <code>ltchiptool flash write -d &lt;serial port&gt; &lt;firmware file&gt;</code>
       (for example <code>/dev/ttyUSB0</code> or <code>COM3</code>), then power-cycle or reset the
       module when the tool asks you to.</li>
