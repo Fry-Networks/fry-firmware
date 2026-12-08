@@ -1,23 +1,26 @@
 # docs/flash/fw/
 
-This directory is intentionally empty in source control (aside from this file and
-`.gitkeep`). `../index.html` fetches `fw/manifest.json` and the firmware binaries it
-references as same-origin, relative paths — GitHub's release-asset host does not send
-`Access-Control-Allow-Origin`, so a browser can never fetch `github.com/.../releases/...`
-directly (verified: `TypeError: Failed to fetch` from a real cross-origin `fetch()`,
-confirmed independently from two different test origins). Serving these files from the
-flasher page's own origin sidesteps CORS instead of trying to work around it.
+Firmware files that the browser flasher (`../index.html`) installs, served from the page's own origin: GitHub's release-asset
+host does not send `Access-Control-Allow-Origin`, so a browser can never fetch `github.com/.../releases/...` directly (verified:
+`TypeError: Failed to fetch` from a real cross-origin `fetch()`, confirmed independently from two different test origins).
+Serving the files from the flasher page's own origin sidesteps CORS instead of trying to work around it.
 
-The release pipeline is expected to populate this directory at release time with:
+This directory is not empty in source control. The release process commits its contents (`docs/RELEASE-RUNBOOK.md`
+section 5: `tools/make_manifest.py --release-base fw`, then the `tools/check_flasher_assets.py` gate):
 
-- `manifest.json` — same shape as the existing `ota/manifest.json` (see
-  `tools/make_manifest.py`), with each `builds[board].url` / `builds[board].factory.url`
-  either a path relative to this directory (e.g. `firmware-esp32-factory.bin`) or a full
-  absolute URL. `index.html` resolves either form against its own location.
-- The firmware binaries those `url` / `factory.url` fields point to.
+- `manifest.json`: the release manifest, same shape as `ota/manifest.json` (see `tools/make_manifest.py`): `firmware_version`,
+  `channel` and, for esp32, esp32c3 and esp32s3, a `url` + `sha256` and a `factory.url` + `factory.sha256`, all relative to this
+  directory. The page itself does not read it: it loads `../manifest.json` (and `../manifest-hold.json`, `../manifest-fry.json`),
+  whose parts point at the files below.
+- `firmware-<env>.bin`, `bootloader-<env>.bin`, `partitions-<env>.bin`, `boot_app0-<env>.bin`: the parts those ESP Web Tools
+  manifests write for esp32, esp32c3 and esp32s3, and `firmware-<env>-factory.bin`, the merged factory image per env that
+  `manifest.json` here lists (`make_manifest.py` checks the parts against it).
+- `hold/`: the release held back for a chip. `../manifest.json` and `../manifest-fry.json` point the ESP8266 build at
+  `hold/firmware-esp8266.bin` (0.3.3), the same part as `../manifest-hold.json`.
 
-Do not hand-commit firmware binaries or a manifest.json here — that's the release
-process's job. For local testing, drop a temporary `manifest.json` (and matching
-binaries) in this directory, serve `docs/` over a local HTTP server (not `file://`,
-since `crypto.subtle` requires a secure context and Web Serial requires a real
-origin), exercise the page, then remove the temporary files before committing.
+Not referenced by any manifest today: `firmware-esp8266.bin` here (the same bytes as `hold/firmware-esp8266.bin`) and the
+`hold/*-esp32s3.bin` files (older ESP32-S3 files).
+
+Do not edit these files by hand: they are generated and hashed (`sha256` in every manifest), and the gate fails when a byte
+differs. For local testing serve `docs/` over a local HTTP server (not `file://`: `crypto.subtle` needs a secure context and Web
+Serial needs a real origin).
