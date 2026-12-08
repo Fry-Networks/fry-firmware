@@ -3,7 +3,8 @@
 // (document px, first install button top -> bottom):
 //   9038fab (before Track C)            644 -> 688   600 characters of text above the button   (already below a 620px frame)
 //   f1b070a (explanatory text above)    817 -> 861   965 characters                            (the regression this test guards)
-//   this tree                           516 -> 560   440 characters                            (inside a 620px frame)
+//   round 1 (ff50636)                   516 -> 560   440 characters                            (inside a 620px frame)
+//   round 2 (screen-truth captions)     545 -> 589   453 characters                            (inside a 620px frame, 31px to spare)
 // Explanatory text therefore goes BELOW the first install button; this checks the DOM order and a cheap text budget (a browser is not
 // available to unit tests, and the budget is what moves the button).
 import { test } from "node:test";
@@ -33,9 +34,9 @@ test("no explanatory block precedes the first install button in DOM order", () =
   }
 });
 
-test("the text above the first install button is no longer than it was before Track C (600 characters)", () => {
+test("the text above the first install button is no longer than the round-2 tree (460 characters; it was 600 before Track C)", () => {
   const above = live.slice(mainStart, firstButton).replace(/<[^>]+>/g, " ").replace(/&mdash;/g, "-").replace(/&[a-z]+;/g, "x").replace(/\s+/g, " ").trim();
-  assert.ok(above.length <= 600, `${above.length} characters above the first button: ${above}`);
+  assert.ok(above.length <= 460, `${above.length} characters above the first button: ${above}`);
 });
 
 test("the supported-boards strip holds only the grid: no paragraph that would push the button down", () => {

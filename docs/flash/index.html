@@ -198,7 +198,10 @@
     background: var(--bg);
   }
   /* Narrow iframe embeds (240-479px): two board columns, wrap long words so nothing clips or
-     pushes the page wider than the frame (the dashboard link in #nextSteps was 197px unbroken). */
+     pushes the page wider than the frame (the dashboard link in #nextSteps was 197px unbroken).
+     Known limit: at 360-479px the first Connect & Flash button sits at about 860-1020px, below a 620px-tall frame (it did before
+     Track C too). Measured button bottoms, none adopted: 3 columns 730-750px; 3 columns plus tighter padding 697-708px; 4 columns 577px
+     (479), 612px (414), 627px (375), 664px (360) in ~66px-wide cards; only hiding the captions would get closer. */
   @media (max-width: 479px) {
     .board-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .board-card { overflow-wrap: anywhere; }
@@ -250,12 +253,12 @@
     <h2>Supported boards</h2>
     <ul class="board-grid">
       <li class="board-card" data-board="esp32"><img src="img/esp32-wroom.webp" width="88" height="66" loading="lazy" alt="ESP32 WROOM development board shown sideways: USB-C port, BOOT and EN buttons, and a metal-shielded ESP32-WROOM module" /><span>ESP32 WROOM<small> &mdash; headless, OLED or CYD touchscreen, one firmware</small></span></li>
-      <li class="board-card" data-board="esp32-s3"><img src="img/esp32-s3.svg" width="88" height="66" loading="lazy" alt="Illustration of an ESP32-S3 development board with an ESP32-S3 module, two USB-C ports, BOOT and RESET buttons and two rows of pin headers" /><span>ESP32-S3<small> &mdash; headless, OLED, TFT or capacitive touch, one firmware</small></span></li>
+      <li class="board-card" data-board="esp32-s3"><img src="img/esp32-s3.svg" width="88" height="66" loading="lazy" alt="Illustration of an ESP32-S3 development board with an ESP32-S3 module, two USB-C ports, BOOT and RESET buttons and two rows of pin headers" /><span>ESP32-S3<small> &mdash; headless, OLED, TFT, touch: pick in the all-boards chooser</small></span></li>
       <li class="board-card" data-board="esp32-c3"><img src="img/esp32c3-super-mini.webp" width="88" height="66" loading="lazy" alt="ESP32-C3 Super Mini board with a USB-C port, BOOT and reset buttons and two loose pin header strips" /><span>ESP32-C3 Super Mini</span></li>
       <li class="board-card" data-board="esp8266"><img src="img/esp8266.webp" width="88" height="66" loading="lazy" alt="NodeMCU ESP8266 development board with a micro-USB port" /><span>ESP8266<small> &mdash; installs 0.3.3 (held here on purpose)</small></span></li>
       <li class="board-card" data-board="pico"><img src="img/pico-w.webp" width="88" height="66" loading="lazy" alt="Raspberry Pi Pico W board with a metal Wi-Fi module" /><span>Raspberry Pi Pico W / Pico 2 W</span></li>
       <li class="board-card" data-board="bk7231n"><img src="img/bk7231n.svg" width="88" height="66" loading="lazy" alt="Illustration of a BK7231N Wi-Fi module with generic castellated edge pads" /><span>BK7231N</span></li>
-      <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD (flash ESP32, then pick the CYD screen)<small> &mdash; all-boards button</small></span></li>
+      <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD (flash ESP32, then pick the CYD screen)<small> &mdash; in the all-boards chooser</small></span></li>
     </ul>
   </section>
 
@@ -299,10 +302,13 @@
   <p class="note" id="chooserNote">The chip is detected automatically over USB/serial &mdash; there is no board menu.
   The screen chooser (ESP32: none, OLED or CYD; ESP32-S3: none, OLED, TFT or capacitive touch) appears
   in the install dialog only with the <strong>Connect &amp; Flash (all boards)</strong> button. The other
-  buttons show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware. A fresh board
-  then detects its screen by itself, as if you had picked &ldquo;No screen / auto-detect&rdquo;; a board that
-  already has a stored screen choice keeps it, unless you tick <strong>Erase</strong> in the install dialog.
-  One firmware serves every screen variant.</p>
+  buttons show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware, with no screen
+  chosen. A board with no screen chosen only looks for an I2C OLED on its default pins; picking the chooser&rsquo;s first
+  (no-screen) option does exactly the same. A CYD, an ESP32-S3 TFT or an ESP32-S3
+  capacitive-touch screen stays dark until you pick it in the chooser (install once with the all-boards button)
+  or set it over USB serial with <code>FRY+DISPLAY=cyd</code>, <code>FRY+DISPLAY=s3tft</code> or
+  <code>FRY+DISPLAY=s3cap</code>. A board that already has a stored screen choice keeps it, unless you tick
+  <strong>Erase</strong> in the install dialog. One firmware serves every screen variant.</p>
 
   <p class="note">No Android? After flashing choose <strong>Connect to Wi-Fi</strong>, then
   <strong>Visit Device</strong> to register your miner key.</p>
@@ -408,7 +414,7 @@ let manifest = null;
 
 // While manifest.json lists the ESP8266 parts from fw/hold/, every button installs the held release on that chip, so the
 // version line must not read as if an ESP8266 got manifest.version. Returns the held version, or "" once ESP8266 has moved.
-// The extra fetch is cut off after timeoutMs so a stalled request can never hold the version line back.
+// The extra fetch is cut off after timeoutMs, so a stalled request delays the version line by at most that long.
 async function heldEsp8266Version(timeoutMs = 4000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);

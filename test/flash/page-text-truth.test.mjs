@@ -39,13 +39,34 @@ test("the chooser note names the all-boards button as the only place the chooser
   assert.ok(!/After an ESP32 or ESP32-S3 install you pick the screen/.test(html), "stale claim: the chooser follows every ESP32 / ESP32-S3 install");
 });
 
-test("the note does not promise a fresh screen detection to a board that already stores a screen choice", () => {
-  // lib/fry_ui/display_cmd.h: the stored preset wins at boot, and the parts written by the install never touch the config partition.
-  assert.ok(chooserNote.includes('A fresh board then detects its screen by itself, as if you had picked "No screen / auto-detect"'), chooserNote);
-  assert.ok(chooserNote.includes("a board that already has a stored screen choice keeps it, unless you tick Erase in the install dialog"), chooserNote);
-  assert.ok(!/the board then detects its screen by itself/.test(html), "the unconditional claim is back");
-  const readme = readFileSync(path.join(flashDir, "README.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(readme.includes("a board that already has a stored screen choice keeps it"), "README must say it too");
+const readmeText = readFileSync(path.join(flashDir, "README.md"), "utf8");
+
+test("the note says what a board with no screen chosen really does: it only looks for an I2C OLED", () => {
+  // lib/fry_ui/display_presets.h/.cpp probeScope(): no preset + display_mode Auto = I2cDefault, only the bounded I2C probe on the default
+  // pins; SPI / TFT / touch pins are driven only for a stored preset. FRY+DISPLAY=none stores exactly that (lib/fry_ui/display_cmd.h).
+  assert.ok(chooserNote.includes("an ESP32 or ESP32-S3 installed with them gets the same firmware, with no screen chosen"), chooserNote);
+  assert.ok(chooserNote.includes("A board with no screen chosen only looks for an I2C OLED on its default pins"), chooserNote);
+  assert.ok(chooserNote.includes("only looks for an I2C OLED on its default pins; picking the chooser's first (no-screen) option does exactly the same"), chooserNote);
+  // the label itself comes from the vendored fork (src/flashers/display-preset.ts): this repo's page and README do not quote it
+  assert.ok(!/No screen \/ auto-detect/.test(html), "index.html quotes the vendored chooser label");
+  assert.ok(!/No screen \/ auto-detect/.test(readmeText), "README quotes the vendored chooser label");
+  assert.ok(chooserNote.includes("A CYD, an ESP32-S3 TFT or an ESP32-S3 capacitive-touch screen stays dark until you pick it in the chooser (install once with the all-boards button)"), chooserNote);
+  // the serial route names exactly the stored presets that need a pick (everything except none/oled), taken from the manifest
+  const needPick = [...new Set(Object.values(fry.screen_presets).flat())].filter((n) => !["none", "oled"].includes(n));
+  assert.deepEqual(needPick.sort(), ["cyd", "s3cap", "s3tft"]);
+  for (const n of needPick) assert.ok(chooserNote.includes(`FRY+DISPLAY=${n}`), `serial command for ${n} missing`);
+  // a stored choice survives an update unless Erase is ticked (the parts never touch the config partition)
+  assert.ok(chooserNote.includes("A board that already has a stored screen choice keeps it, unless you tick Erase in the install dialog"), chooserNote);
+  // the old, false promises must not come back anywhere
+  for (const bad of [/detects its screen by itself/, /auto-detects its screen/, /as if you had picked/, /then detects its screen/]) {
+    assert.ok(!bad.test(html.replace(/\s+/g, " ")), `false claim is back in index.html: ${bad}`);
+  }
+  const readme = readmeText.replace(/\s+/g, " ");
+  for (const bad of [/detects its screen by itself/, /auto-detects its screen/, /then auto-detects/]) assert.ok(!bad.test(readme), `false claim is back in README: ${bad}`);
+  assert.ok(readme.includes("A board with no screen chosen only looks for an I2C OLED on its default pins"), "README");
+  assert.ok(readme.includes("picking the chooser's first (no-screen) option does exactly the same"), "README");
+  assert.ok(readme.includes("A board that already has a stored screen choice keeps it"), "README must say the stored choice survives");
+  for (const n of needPick) assert.ok(readme.includes(`FRY+DISPLAY=${n}`), `README lacks the serial command for ${n}`);
 });
 
 test("the preset names printed on the page are exactly the ones manifest-fry.json offers, per chip", () => {
@@ -62,9 +83,15 @@ test("the button the page calls 'all boards' is the one whose manifest has scree
   assert.ok(notes.some((n) => /only button that offers the screen chooser/.test(n)), "the note next to the all-boards button says it is the only one with the chooser");
 });
 
-test("the CYD card says the chooser is on the all-boards button", () => {
+test("the CYD, TFT and touch cards tell the user to pick their screen in the all-boards chooser", () => {
+  // only the OLED is found without a stored preset, so every card whose screen needs one must say where to pick it
   assert.ok(cards.cyd.includes("CYD (flash ESP32, then pick the CYD screen)"));
-  assert.ok(cards.cyd.includes("— all-boards button"), cards.cyd);
+  assert.ok(cards.cyd.includes("— in the all-boards chooser"), cards.cyd);
+  const s3 = cards["esp32-s3"];
+  assert.ok(/TFT/.test(s3) && /touch/.test(s3), s3);
+  assert.ok(s3.includes("pick in the all-boards chooser"), s3);
+  // the plain ESP32 / C3 / ESP8266 / Pico / BK cards do not claim a chooser
+  for (const k of ["esp32-c3", "esp8266", "pico", "bk7231n"]) assert.ok(!/chooser/.test(cards[k]), `${k}: ${cards[k]}`);
 });
 
 test("a card names every screen its chip's presets offer (the ESP32-S3 card used to leave out OLED)", () => {
@@ -140,7 +167,7 @@ test("heldEsp8266Version: parts moved off fw/hold/, no ESP8266 build, hold fetch
   assert.equal(await runHelper({ manifest: { builds: "garbage" }, fetchImpl: never }), "");
 });
 
-test("heldEsp8266Version: a stalled hold-manifest fetch is cut off after the timeout (the version line is never held back)", async () => {
+test("heldEsp8266Version: a stalled hold-manifest fetch is cut off after the timeout (it delays the version line by at most that long)", async () => {
   const heldM = { builds: [{ chipFamily: "ESP8266", parts: [{ path: "fw/hold/firmware-esp8266.bin" }] }] };
   let signal;
   const stalled = (_u, init) => new Promise((_res, rej) => { signal = init.signal; init.signal.addEventListener("abort", () => rej(new Error("aborted"))); });
@@ -152,6 +179,27 @@ test("heldEsp8266Version: a stalled hold-manifest fetch is cut off after the tim
   assert.equal(await runHelper({ manifest: heldM, fetchImpl: okFetch("0.3.3"), timeoutMs: 40 }), "0.3.3");
   assert.match(script, /async function heldEsp8266Version\(timeoutMs = (\d+)\)/);
   assert.ok(Number(/timeoutMs = (\d+)/.exec(script)[1]) >= 1000);
+  // the comment says what is true: the fetch can delay the line (up to the timeout), it does not "never" hold it back
+  assert.ok(html.includes("so a stalled request delays the version line by at most that long"), "comment above heldEsp8266Version");
+  assert.ok(!/can never hold the version line back/.test(html), "the 'never' claim is back");
+});
+
+test("README intro: all three buttons load the Fry web flasher, each manifest has its own role, ESP8266 is held on every button", () => {
+  const readme = readFileSync(path.join(flashDir, "README.md"), "utf8").replace(/\s+/g, " ");
+  const head = readme.slice(0, readme.indexOf("## Boards that are not flashed"));
+  assert.ok(head.includes("All three install buttons load the Fry web flasher vendored under"), head);
+  assert.ok(head.includes("The button's manifest decides what it installs"), head);
+  assert.ok(head.includes("`manifest-hold.json`: ESP8266 only (the dedicated 0.3.3 button)"), head);
+  assert.ok(head.includes("this flasher installs 0.3.3 on an ESP8266 from every button"), head);
+  // the stale reading (only manifest-hold.json serves ESP8266) must not be back
+  assert.ok(!/served by `?manifest-hold\.json`?/.test(readme), "stale 'served by manifest-hold.json'");
+  // the manifests it names are the ones the page's three buttons use, and the ESP8266 part is the same file in all three
+  const used = [...html.matchAll(/<esp-web-install-button manifest="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(used, ["manifest.json", "manifest-hold.json", "manifest-fry.json"]);
+  for (const m of used) assert.ok(head.includes(`\`${m}\``), `README intro does not name ${m}`);
+  const e = (m) => JSON.stringify(json(m).builds.find((b) => b.chipFamily === "ESP8266").parts);
+  assert.equal(e("manifest.json"), e("manifest-hold.json"));
+  assert.equal(e("manifest-fry.json"), e("manifest-hold.json"));
 });
 
 // ---- BK7231N / unsupported chips ----------------------------------------------------------------------------------------

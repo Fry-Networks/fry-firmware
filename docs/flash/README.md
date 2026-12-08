@@ -1,19 +1,23 @@
 # Browser flasher (docs/flash)
 
-`index.html` is the Fry web flasher. It uses ESP Web Tools (vendored under `vendor/`),
-which reads `manifest.json` and picks the build from the chip it detects. ESP8266 is served by
-`manifest-hold.json` (fw/hold/).
+`index.html` is the Fry web flasher. All three install buttons load the Fry web flasher vendored under
+`vendor/fry-web-tools/` (a fork of ESP Web Tools; `vendor/esp-web-tools-10.5.2/install-button.js` is a one-line shim that
+imports it). The button's manifest decides what it installs, and the chip is detected over the serial connection:
 
-`manifest-fry.json` feeds the third button (the Fry web flasher in `vendor/fry-web-tools/`, a fork of ESP Web Tools). It lists
-the same ESP builds as `manifest.json` plus Raspberry Pi Pico W / Pico 2 W and BK7231N, whose files live under `boards/`
-(not `fw/`), and the screen choices offered after an ESP32 / ESP32-S3 install (`screen_presets`).
-`manifest.json` itself stays ESP-only.
+- `manifest.json`: ESP32, ESP32-C3, ESP32-S3 and ESP8266 (ESP-only).
+- `manifest-hold.json`: ESP8266 only (the dedicated 0.3.3 button).
+- `manifest-fry.json` (third button, "all boards"): the same ESP builds plus Raspberry Pi Pico W / Pico 2 W and BK7231N,
+  whose files live under `boards/` (not `fw/`), and the screen choices offered after an ESP32 / ESP32-S3 install
+  (`screen_presets`).
 
 The screen chooser exists only on the third button: the fork shows it only for chips that have an entry in the
 manifest's `screen_presets`, and only `manifest-fry.json` has any. The other buttons show no chooser: an ESP32 or
-ESP32-S3 installed with them gets the same firmware. A fresh board then auto-detects its screen; a board that already
-has a stored screen choice keeps it, unless Erase is ticked in the install dialog (the parts never touch the config
-partition).
+ESP32-S3 installed with them gets the same firmware, with no screen chosen. A board with no screen chosen only looks
+for an I2C OLED on its default pins (`lib/fry_ui/display_presets.h`, "I2cDefault"); picking the chooser's first
+(no-screen) option does exactly the same. A CYD, an ESP32-S3 TFT or an ESP32-S3 capacitive-touch screen stays dark until
+the preset is stored: pick it in the chooser (install once with the third button) or send `FRY+DISPLAY=cyd`,
+`FRY+DISPLAY=s3tft` or `FRY+DISPLAY=s3cap` over USB serial. A board that already has a stored screen choice keeps it,
+unless Erase is ticked in the install dialog (the parts never touch the config partition).
 
 ESP8266 is held at 0.3.3 on purpose: `manifest.json` and `manifest-fry.json` list the same `fw/hold/` part as
 `manifest-hold.json`, so this flasher installs 0.3.3 on an ESP8266 from every button even though those two manifests are
