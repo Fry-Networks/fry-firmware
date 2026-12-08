@@ -46,6 +46,7 @@
 #define FRY_PRINTLN(text) Serial.println(text)
 #endif
 #include "../display/display_dev.h"
+#include FRY_INC_LIB(display_boot_policy.h)
 #include FRY_INC_LIB(display_cmd.h)
 #include FRY_INC_LIB(display_model.h)
 #include FRY_INC_LIB(touch_ui_v2.h)
@@ -98,10 +99,20 @@ using namespace fry;
 struct UiPrefs {
   cfg::DisplayMode mode = cfg::DisplayMode::Auto;
   uint8_t preset = 0;
+  bool i2cNone = false;   // dispI2cNone: an earlier boot found nothing on an idle I2C bus (disp::runBootProbe)
+  bool spiTried = false;  // dispSpiTried: the explicit-mode SPI candidate sweep has already run once
 };
 
 #if defined(FRY_UI_BARE)
 UiPrefs loadPrefs() { return UiPrefs(); }
+
+// The bring-up image has no config store: nothing is remembered between boots.
+class KvProbeStore : public disp::ProbeStore {
+ public:
+  bool markI2cNone() override { return false; }
+  bool markSpiTried() override { return false; }
+  bool writePresetOnce(uint8_t) override { return false; }
+};
 
 class DevStatus : public ui::StatusSource {
  public:
@@ -133,12 +144,37 @@ UiPrefs loadPrefs() {
   UiPrefs p;
   KvStore kv;
   kv.begin("fry_ui", true);
-  const uint8_t m = kv.getUChar("dispMode", 0);
-  p.mode = m <= 3 ? (cfg::DisplayMode)m : cfg::DisplayMode::Auto;
-  p.preset = kv.getUChar("dispPreset", 0);
+  const disp::BootPrefs b = disp::readBootPrefs(kv);
   kv.end();
+  p.mode = (cfg::DisplayMode)b.mode;
+  p.preset = b.preset;
+  p.i2cNone = b.i2cNone;
+  p.spiTried = b.spiTried;
   return p;
 }
+
+// Persistence of the probe memory (namespace "fry_ui": the NEW keys dispI2cNone / dispSpiTried, and the write-once dispPreset).
+class KvProbeStore : public disp::ProbeStore {
+ public:
+  bool markI2cNone() override { return flag(FRY_UI_KEY_I2C_NONE); }
+  bool markSpiTried() override { return flag(FRY_UI_KEY_SPI_TRIED); }
+  bool writePresetOnce(uint8_t preset) override {
+    KvStore kv;
+    if (!kv.begin("fry_ui", false)) return false;
+    const bool ok = disp::writePresetOnceKv(kv, preset);  // refuses while a non-zero preset is stored
+    kv.end();
+    return ok;
+  }
+
+ private:
+  static bool flag(const char* key) {
+    KvStore kv;
+    if (!kv.begin("fry_ui", false)) return false;
+    const bool ok = disp::putProbeFlag(kv, key);
+    kv.end();
+    return ok;
+  }
+};
 
 #if defined(FRY_UI_OWNS_DEVICE_STORE)
 class DevStore : public cfg::Store {
@@ -184,8 +220,7 @@ class DevStore : public cfg::Store {
   bool saveDisplayMode(cfg::DisplayMode m, uint8_t preset) override {
     KvStore kv;
     if (!kv.begin("fry_ui", false)) return false;
-    kv.putUChar("dispMode", (uint8_t)m);
-    kv.putUChar("dispPreset", preset);
+    disp::storeDisplaySetting(kv, (uint8_t)m, preset);  // also re-arms the probe memory (dispI2cNone / dispSpiTried)
     kv.end();
     return true;
   }
@@ -424,15 +459,13 @@ extern "C" void fry_ui_setup(void) {
   uint8_t preset = disp::effectivePreset(prefs.preset, (uint8_t)FRY_UI_PRESET, FRY_UI_CHIP);
   if (prefs.preset && !disp::presetValidForChip(prefs.preset, FRY_UI_CHIP))
     FRY_PRINTF("[ui] stored preset %u is not valid on this chip - ignored\n", (unsigned)prefs.preset);
+  KvProbeStore probeStore;
 #if !defined(FRY_UI_BARE)
-  if (!prefs.preset && FRY_UI_PRESET) {
+  if (const uint8_t remember = disp::compiledPresetToStore(prefs.preset, (uint8_t)FRY_UI_PRESET)) {
     // A preset image (esp32-cyd-touch ...) remembers its board in the config store, so an OTA to the unified default image
-    // (which has no compiled-in preset) keeps probing this board's pins and the UI survives the update.
-    KvStore kv;
-    if (kv.begin("fry_ui", false)) {
-      kv.putUChar("dispPreset", (uint8_t)FRY_UI_PRESET);
-      kv.end();
-    }
+    // (which has no compiled-in preset) keeps probing this board's pins and the UI survives the update. Write-once: only while
+    // nothing is stored; a stored preset (valid for this chip or not) is never replaced.
+    probeStore.writePresetOnce(remember);
   }
 #endif
   disp::BoardPins pins;
@@ -462,15 +495,33 @@ extern "C" void fry_ui_setup(void) {
   } hook;
   hook.b = &bus;
   const uint8_t configuredPreset = preset;
-  const uint8_t chosen = disp::bootProbe(configuredPreset, (uint8_t)prefs.mode, defaultI2c, kCands, sizeof(kCands) / sizeof(kCands[0]), bus,
-                                         &hook, 400, probed, pins, havePins);
+  // disp::runBootProbe = bootProbe + the memory rules (lib/fry_ui/display_boot_policy.h): the I2C negative cache, the one-shot SPI
+  // sweep and the write-once preset pin. A stored non-zero dispPreset is never cleared or replaced by any of it.
+  disp::BootPrefs bp;
+  bp.mode = (uint8_t)prefs.mode;
+  bp.preset = prefs.preset;
+  bp.i2cNone = prefs.i2cNone;
+  bp.spiTried = prefs.spiTried;
+  disp::BootPlan plan;
+  plan.effPreset = configuredPreset;
+  plan.defaultI2c = defaultI2c;
+  plan.cands = kCands;
+  plan.nCands = sizeof(kCands) / sizeof(kCands[0]);
+  plan.budgetMs = 400;
+  disp::BootOutcome outcome;
+  const uint8_t chosen = disp::runBootProbe(bp, plan, bus, &hook, probeStore, outcome);
+  probed = outcome.best;
+  pins = outcome.pins;
+  havePins = outcome.havePins;
   const uint8_t driverPreset = chosen ? chosen : configuredPreset;
 
   char line[200];
-  FRY_PRINTF("[ui] probe stored_preset=%u mode=%u preset=%s panel=%s id=0x%06X touch=%s taddr=0x%02X ms=%u\n",
+  char scopeTail[112];
+  disp::formatScopeSuffix(scopeTail, sizeof(scopeTail), outcome);  // " scope=I2cDefault pins=21,22 idle=1 recover=0"
+  FRY_PRINTF("[ui] probe stored_preset=%u mode=%u preset=%s panel=%s id=0x%06X touch=%s taddr=0x%02X ms=%u%s\n",
              (unsigned)prefs.preset, (unsigned)prefs.mode, disp::presetName(driverPreset),
              disp::panelName(probed.panel), (unsigned)(probed.panelId & 0xFFFFFFu), disp::touchName(probed.touch),
-             (unsigned)probed.touchAddr, (unsigned)(millis() - t0));
+             (unsigned)probed.touchAddr, (unsigned)(millis() - t0), scopeTail);
   if (probed.raw.nD3 || probed.raw.n04 || probed.raw.nXpt) {  // raw probe bytes, so a failed detection can be diagnosed from serial alone
     char rawLine[192];
     disp::formatProbeRaw(rawLine, sizeof(rawLine), probed);

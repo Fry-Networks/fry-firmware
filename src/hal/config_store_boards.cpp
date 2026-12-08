@@ -11,6 +11,7 @@
 // lib/fry_ui into the ESP envs, where this file compiles to nothing (see src/ui/fry_inc.h).
 #include "../ui/fry_inc.h"
 #include FRY_INC_LIB(config_snapshot.h)
+#include FRY_INC_LIB(display_boot_policy.h)
 #include "../core/fry_config.h"
 #include "../core/kv_store.h"
 #include "../core/miner_key.h"
@@ -67,7 +68,7 @@ class BoardStore : public Store {
   bool saveDisplayMode(DisplayMode m, uint8_t preset) override {
     KvStore w;
     if (!w.begin("fry_ui", false)) return false;
-    const bool ok = w.putUChar("dispMode", static_cast<uint8_t>(m)) > 0 && w.putUChar("dispPreset", preset) > 0;
+    const bool ok = fry::disp::storeDisplaySetting(w, static_cast<uint8_t>(m), preset);  // also re-arms the probe memory
     w.end();
     return ok;
   }
