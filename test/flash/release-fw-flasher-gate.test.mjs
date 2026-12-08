@@ -43,7 +43,8 @@ test("one step runs the checker and then the inline script, under set -eu, in th
   const job = flasherJob();
   assert.equal((job.match(/\n {8}run: \|\n/g) ?? []).length, 1, "one run step");
   assert.ok(job.includes("          set -eu\n"), "set -eu");
-  assert.ok(job.indexOf("python3 tools/check_flasher_assets.py --expect-version \"$served\"") < job.indexOf("python3 - <<'EOF'"), "the checker runs before the script");
+  const checkerAt = job.indexOf("python3 tools/check_flasher_assets.py --expect-version \"$served\"");
+  assert.ok(checkerAt >= 0 && checkerAt < job.indexOf("python3 - <<'EOF'"), "the checker runs before the script (and runs at all)");
   const yml = readFileSync(path.join(root, ".github/workflows/release-fw.yml"), "utf8");
   assert.match(yml, /\n  release:\n(?:.*\n)*?    needs: \[[^\]]*flasher-assets[^\]]*\]/, "release needs flasher-assets");
 });
