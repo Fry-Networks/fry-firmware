@@ -123,7 +123,7 @@ def main():
               re.search(r"--envs esp32,esp32c3,esp8266,esp32s3 --include-env esp8266 --include-env esp32s3 ", wf) is not None)
         check("no repo variable or rollout flag feeds the manifest", "vars." not in wf and "--rollout" not in wf)
         check("the flasher hold check holds only ESP8266 (the S3 parts are served from fw/)",
-              'assert sorted(held) == ["ESP8266"], sorted(held)' in wf)
+              'need(held == ["ESP8266"], "manifest-hold.json serves %r, not only ESP8266" % held)' in wf)
         check("this test runs in the release tooling tests", "tools/test_release_fw_esp32s3.py" in wf)
 
         print("(c) the second step's assertion:")
