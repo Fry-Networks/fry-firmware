@@ -72,12 +72,13 @@ test("control: with a different image under the release name (the end state of l
 test("the release manifest fw/manifest.json is guarded the same way (a url outside fw/hold/ with held bytes)", withSandbox(({ dir, run, j, w }) => {
   const fwm = j("docs/flash/fw/manifest.json");
   const held = path.join(dir, "docs/flash/fw/hold/firmware-esp8266.bin");
-  fwm.builds.esp32.url = "fw/firmware-esp8266.bin";
+  cpSync(held, path.join(dir, "docs/flash/fw/firmware-esp32.bin")); // the held image under the esp32 release name
+  fwm.builds.esp32.url = "fw/firmware-esp32.bin";
   fwm.builds.esp32.sha256 = sha(held);
   w("docs/flash/fw/manifest.json", fwm);
   const r = run();
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stderr, /esp32 plain: fw\/firmware-esp8266\.bin carries the bytes of the held file fw\/hold\/firmware-esp8266\.bin/);
+  assert.match(r.stderr, /esp32 plain: fw\/firmware-esp32\.bin carries the bytes of the held file fw\/hold\/firmware-esp8266\.bin/);
 }));
 
 test("bootloader, partition table and boot_app0 are not compared: they are identical from one release to the next", () => {
