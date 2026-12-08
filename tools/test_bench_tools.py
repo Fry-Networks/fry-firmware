@@ -35,12 +35,12 @@ failed = 0
 TOOLS = {
     "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 70,
                           ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
-    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 256,
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 311,
                          ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
     "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 23,
                           ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
-    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 41,
-                    ('idx = (best["seq"] - 1) % len(apps)', 'idx = best["seq"] % len(apps)')),
+    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 47,
+                    ('idx = ((best["seq"] - 1) & 0xFFFFFFFF) % len(apps)', 'idx = best["seq"] % len(apps)')),
 }
 
 
@@ -166,15 +166,32 @@ def main():
               "--set-ota-url http://<LAN-IP>:8765/manifest.json --seconds 1500 --stop-after-health 8" in runbook and "registered with a reachable production hardwareapi" in runbook
               and "NOT proof of registration" in runbook)
         bd_n = re.sub(r"\s+", " ", bench_doc)  # the doc wraps lines: pins read it with whitespace collapsed
+        rb_n = re.sub(r"\s+", " ", runbook)
         check("BENCH-OTA.md says what a rollback leaves in NVS (the strike for <to>, the install-attempt record) and how to clear it (one manifest that names <from>; never erase NVS)",
               "a rollback leaves state in NVS" in bd_n and "strike for `<to>`" in bd_n and "ota: manifest names <from> - strikes for <to>" in bd_n
               and "manifest names 0.4.34 - strikes for 0.4.35 cleared" in bd_n and "is not a first-OTA proof" in bd_n and "NVS is never erased" in bd_n)
+        check("BENCH-OTA.md: the rollback line names the ROLLED-BACK version first, as the firmware prints it (`ota: <to> was rolled back - running <from>, strike N/3 for <to>`) (B8 F3)",
+              "`ota: <to> was rolled back - running <from>, strike N/3 for <to>`" in bd_n and "`ota: <from> was rolled back" not in bd_n)
+        check("BENCH-OTA.md: the strike-clear pass does NOT clear the install-attempt record; it is dropped by `ota: probation over for <to> - 8 boots` of a confirmed <to> (B8 F2)",
+              "clears the strike only, NOT the install-attempt record" in bd_n and "ota: probation over for <to> - 8 boots" in bd_n and "after 8 healthy boots of a CONFIRMED `<to>`" in bd_n
+              and "re-baseline after that line" in bd_n and "FAILs the row `a FIRST install attempt of <to>`" in bd_n)
         check("BENCH-OTA.md says a tool-built image carries NO API token and is never a release asset, and that the release gate benches the CI draft's bytes",
               "carries NO API token" in bd_n and "never a release asset" in bd_n and "bytes of the CI DRAFT's own asset" in bd_n)
-        check("BENCH-OTA.md and the RUNBOOK say that --bench-topology wg1 with --profile esp8266 is REFUSED, and that wg1 masks nothing on a board that registered",
-              "`--bench-topology wg1` together with `--profile esp8266` is REFUSED" in bd_n and "judged like any other" in bd_n
-              and "REFUSES `--bench-topology wg1` with `--profile esp8266` (exit 2)" in re.sub(r"\s+", " ", runbook))
+        check("the CI draft is token-free (release-fw.yml + check_no_token.py) and the docs say so: neither BENCH-OTA nor the RUNBOOK says the draft carries a token (B8 F1)",
+              "built token-free too, by release-fw.yml" in bd_n and "check_no_token.py` fails the job" in bd_n and "built token-free like every release image" in rb_n
+              and "carries the CI build's token" not in bd_n + rb_n and "it carries the CI" not in bd_n + rb_n)
+        check("BENCH-OTA.md and the RUNBOOK say that --bench-topology wg1 applies to the ESP8266 profile too (its bench board has the same WG1 apiBase), is never PASS for api: / poc:, and masks nothing on a board that registered",
+              "applies to EVERY profile, the ESP8266 one included" in bd_n and "`poc: slot=99 put=404 lease=false`" in bd_n and "judged like any other" in bd_n
+              and "together with `--profile esp8266` is REFUSED" not in bd_n
+              and "ESP32 AND ESP8266 boards keep the non-production `apiBase`" in rb_n and "REPORTED-N/A (counted in the RESULT line, never PASS)" in rb_n
+              and "REFUSES `--bench-topology" not in rb_n and "is NOT proof of registration" in rb_n)
+        check("BENCH-OTA.md explains the ESP8266 boot noise on the banner line and the rule that counts such a line (clean reset_reason line after it) and its fail row",
+              "ESP8266 boot noise" in bd_n and "74880 baud" in bd_n and "the very next line is the clean `[boot] reset_reason=N` line" in bd_n
+              and "every [boot] reset_reason= line has a boot banner of its own" in bd_n and "test/fixtures/esp8266_ota_bench_0.4.34_to_0.4.35.log" in bd_n)
         check("BENCH-OTA.md says a refusal of ota_slot.py prints nothing on stdout, and names the corrupt-otadata refusal", "a refusal prints nothing on stdout" in bd_n and "is NOT blank but holds no valid entry" in bd_n)
+        check("BENCH-OTA.md names the bootloader tie-break and the unsigned slot index of ota_slot.py (review B9 F5)",
+              "EQUAL seqs pick sector 1" in bd_n and "32-bit signed difference `seq0 - seq1` is positive" in bd_n and "((seq - 1) mod 2^32) % <number of ota_N partitions>" in bd_n
+              and "seq 0 with three slots is ota_0" in bd_n)
         bench_an = re.findall(r"^python3 -I tools/bench/headless_gate\.py analyze [^\n]*--mode ota[^\n]*$", bench_doc, re.M)
         check("BENCH-OTA.md: all three ota-mode analyze lines (esp32, esp8266, the wg1 example) ask for --lab-baseline", len(bench_an) == 3 and all("--lab-baseline" in x for x in bench_an), bench_an)
         check("BENCH-OTA.md: the canary exception, and the wg1 topology (N/A rows, same register outcome, NOT proof of hwapi registration)",
