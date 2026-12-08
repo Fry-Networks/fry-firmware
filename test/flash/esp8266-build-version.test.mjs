@@ -83,10 +83,12 @@ test("README, the page note and the runbook say what the dialog does for the hel
   assert.ok(readme.includes("`tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over with the held build"), "README: merge");
   const runbook = read(path.join(root, "docs/RELEASE-RUNBOOK.md")).replace(/\s+/g, " ");
   assert.ok(runbook.includes(`the held ESP8266 build keeps its own \`"version": "${v}"\``), "runbook: field");
-  assert.ok(runbook.includes('assert b.get("version") == hold["version"], b["chipFamily"]'), "runbook gate does not check the held build's version");
-  // C9 F6: the runbook's second gate block is a superset of release-fw.yml's flasher-assets job, and says so
-  assert.ok(runbook.includes("the second block is a superset of the assertion `release-fw.yml`'s `flasher-assets` job runs"), "runbook: gate block wording");
-  assert.ok(!runbook.includes("the second block is the same assertion `release-fw.yml` runs"), "runbook: stale 'same assertion' claim is back");
+  // C14 F1 (was C9 F6): the runbook's gate is the checker, the whole node suite and nothing hand-written that could drift from CI's
+  // script: the suite runs release-fw.yml's flasher-assets script itself on the tree, so the runbook no longer carries its own copy
+  assert.ok(runbook.includes("python3 tools/check_flasher_assets.py --expect-version X.Y.Z node --test test/flash/*.test.mjs"), "runbook gate: checker, then the node suite");
+  assert.ok(runbook.includes("`test/flash/release-fw-flasher-gate.test.mjs` runs it on this tree"), "runbook gate: the node suite runs CI's script");
+  assert.ok(!runbook.includes("the second block is a superset"), "runbook: the hand-written superset block is back");
+  assert.ok(!runbook.includes("which CI does not"), "runbook: stale claim that CI skips the held build's version");
   // C10 F1: the runbook's account of the dialog is scoped to a board that answers Improv, and names the honest residual
   assert.ok(runbook.includes("uses a build's version for a device of that chip when the board answers Improv"), "runbook: scoped to Improv");
   assert.ok(runbook.includes('is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)"'), "runbook: unknown chip text");
@@ -95,7 +97,6 @@ test("README, the page note and the runbook say what the dialog does for the hel
   assert.ok(!/an ESP8266 on 0\.3\.1 is asked/.test(runbook), "runbook: a 0.3.1 board cannot be asked anything");
   assert.ok(runbook.includes("For ANY chip a board on a version newer than the one a main button installs for it gets no Install / Update / Erase User Data item"), "runbook: general no-downgrade rule (C12 F1)");
   assert.ok(runbook.includes('The dedicated 0.3.3 button (`manifest-hold.json` carries `"allow_downgrade": true`) is the way back and does downgrade: "Downgrade to 0.3.3" / "Do you want to downgrade to Fry Firmware 0.3.3?"'), "runbook: the way back (C12 F2)");
-  // the runbook's superset gate block checks both directions of allow_downgrade, like release-fw.yml's job does
-  assert.ok(runbook.includes('assert hold.get("allow_downgrade") is True, "manifest-hold.json lost allow_downgrade"'), "runbook gate: the hold manifest must keep allow_downgrade");
-  assert.ok(runbook.includes('assert "allow_downgrade" not in json.load(open("docs/flash/" + name)), name'), "runbook gate: a main manifest must not carry allow_downgrade");
+  // the gate says what it checks about allow_downgrade, and both gates do check both directions (flasher-gates-all-manifests.test.mjs M17)
+  assert.ok(runbook.includes("no allow_downgrade except on the hold manifest"), "runbook gate: allow_downgrade only on the hold manifest");
 });

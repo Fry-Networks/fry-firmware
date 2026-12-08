@@ -25,10 +25,11 @@ function sandbox() {
   mkdirSync(path.join(dir, "tools"));
   mkdirSync(path.join(dir, "src/core"), { recursive: true });
   mkdirSync(path.join(dir, "docs/flash"), { recursive: true });
-  for (const f of ["tools/check_flasher_assets.py", "tools/make_manifest.py", "src/core/improv_serial_glue.cpp", "docs/flash/manifest.json"]) {
+  // C14 F1: the gate reads all three web manifests and the catalog files, so the copy has them all
+  for (const f of ["tools/check_flasher_assets.py", "tools/make_manifest.py", "src/core/improv_serial_glue.cpp", "docs/flash/manifest.json", "docs/flash/manifest-fry.json", "docs/flash/manifest-hold.json"]) {
     cpSync(path.join(root, f), path.join(dir, f));
   }
-  cpSync(path.join(root, "docs/flash/fw"), path.join(dir, "docs/flash/fw"), { recursive: true });
+  for (const d of ["fw", "boards"]) cpSync(path.join(root, "docs/flash", d), path.join(dir, "docs/flash", d), { recursive: true });
   const j = (f) => JSON.parse(readFileSync(path.join(dir, f), "utf8"));
   const w = (f, o) => writeFileSync(path.join(dir, f), JSON.stringify(o, null, 2) + "\n");
   const run = () => spawnSync("python3", ["-I", path.join(dir, "tools/check_flasher_assets.py"), "--expect-version", version], { encoding: "utf8" });
@@ -57,16 +58,33 @@ test("the web manifest's ESP8266 parts pointing at fw/firmware-esp8266.bin (held
   assert.match(r.stderr, /ESP8266: fw\/firmware-esp8266\.bin carries the bytes of the held file fw\/hold\/firmware-esp8266\.bin/);
 }));
 
-test("control: with a different image under the release name (the end state of lifting the hold) the same manifest passes", withSandbox(({ dir, run, j, w }) => {
-  const m = j("docs/flash/manifest.json");
-  const b = m.builds.find((x) => x.chipFamily === "ESP8266");
+test("control: with a different image under the release name (the end state of lifting the hold) both main manifests pass", withSandbox(({ dir, run, j, w }) => {
   const released = path.join(dir, "docs/flash/fw/firmware-esp8266.bin");
   appendFileSync(released, Buffer.from([0xff])); // stands in for the published image: any bytes that are not the held ones
-  b.parts[0].path = "fw/firmware-esp8266.bin";
-  b.parts[0].sha256 = sha(released);
-  w("docs/flash/manifest.json", m);
+  for (const f of ["docs/flash/manifest.json", "docs/flash/manifest-fry.json"]) {
+    const m = j(f);
+    const b = m.builds.find((x) => x.chipFamily === "ESP8266");
+    b.parts[0].path = "fw/firmware-esp8266.bin";
+    b.parts[0].sha256 = sha(released);
+    delete b.version; // a released build has no version of its own: the manifest's applies
+    w(f, m);
+  }
   const r = run();
   assert.equal(r.status, 0, r.stderr);
+}));
+
+test("lifting the hold in only ONE of the two main manifests fails the gate (C14 M2: the buttons would flash different ESP8266 builds)", withSandbox(({ dir, run, j, w }) => {
+  const released = path.join(dir, "docs/flash/fw/firmware-esp8266.bin");
+  appendFileSync(released, Buffer.from([0xff]));
+  const m = j("docs/flash/manifest-fry.json");
+  const b = m.builds.find((x) => x.chipFamily === "ESP8266");
+  b.parts[0].path = "fw/firmware-esp8266.bin";
+  b.parts[0].sha256 = sha(released);
+  delete b.version;
+  w("docs/flash/manifest-fry.json", m);
+  const r = run();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /ESP8266: manifest\.json and manifest-fry\.json serve different builds/);
 }));
 
 test("the release manifest fw/manifest.json is guarded the same way (a url outside fw/hold/ with held bytes)", withSandbox(({ dir, run, j, w }) => {

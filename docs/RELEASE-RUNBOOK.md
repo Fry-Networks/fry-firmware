@@ -158,9 +158,9 @@ Consequences to plan for:
 
 The Pages flasher (`docs/flash/`) stays at 0.3.3 until the canary passed; then ESP32, ESP32-C3 and
 ESP32-S3 are served from `docs/flash/fw/` at 0.4.x while only ESP8266 keeps its 0.3.3 part under
-`docs/flash/fw/hold/` (`manifest-hold.json`, second button). No workflow gates that commit (`release-fw.yml`'s
-`flasher-assets` job only runs on the *next* `fw-v*` tag), so gate it locally and paste the output
-into the commit message.
+`docs/flash/fw/hold/` (`manifest-hold.json`, second button). Nothing gates that commit BEFORE it lands (`release-fw.yml`'s
+`flasher-assets` job only runs on the *next* `fw-v*` tag; `build.yml`'s `flasher-node-tests` job runs the node suite on the push, after
+the fact), so gate it locally and paste the output into the commit message.
 
 1. Take the **published** `firmware-<env>.bin` assets (`gh release download fw-vX.Y.Z --repo $REPO -p 'firmware-*.bin'`)
    and confirm each sha256 equals the `builds.<env>.sha256` in the release's `manifest.json` — the asset
@@ -184,36 +184,38 @@ into the commit message.
    ```
    `--boot-app0` must NOT point at `docs/flash/fw/boot_app0-*.bin`: the tool copies boot_app0 onto
    those paths and truncates them to 0 bytes when source and destination are the same file.
-3. **Gate** (all must pass; the second block is a superset of the assertion `release-fw.yml`'s `flasher-assets` job runs: it also checks
-   the held build's own `version`, which CI does not):
+
+   **`manifest-fry.json`** (the "all boards" button) is not written by `make_manifest.py`, and nothing else wrote it before: it must
+   flash the very same ESP builds as `manifest.json`, plus the catalog (Pico W, Pico 2 W, BK7231N). Right after `make_manifest.py`,
+   and after copying the published catalog files (`firmware-rpipicow.uf2`, `firmware-rpipico2w.uf2`, `firmware-bk7231n-app.0x011000.rbl`) over
+   `docs/flash/boards/fry-rp2040.uf2`, `fry-rp2350.uf2` and `fry-bk7231n-app.0x011000.rbl`, run
+   ```sh
+   python3 tools/update_fry_manifest.py
+   ```
+   It copies manifest.json's name, version and every build (the held ESP8266 included, with its own `version`) into
+   `manifest-fry.json`, keeps `screen_presets` and the catalog entries, and re-hashes the catalog files. Run it again with `--check`
+   on a finished tree: it must say the file is up to date. Never edit `manifest-fry.json` by hand.
+3. **Gate** (all of it must pass; paste the output):
    ```sh
    python3 tools/check_flasher_assets.py --expect-version X.Y.Z
+   node --test test/flash/*.test.mjs
    python3 - <<'EOF'
-   import hashlib, json, os
-   main = json.load(open("docs/flash/manifest.json"))
-   hold = json.load(open("docs/flash/manifest-hold.json"))
-   held = {b["chipFamily"]: b["parts"] for b in hold["builds"]}
-   assert sorted(held) == ["ESP8266"], sorted(held)
-   assert hold.get("allow_downgrade") is True, "manifest-hold.json lost allow_downgrade"
-   for name in ("manifest.json", "manifest-fry.json"):
-       assert "allow_downgrade" not in json.load(open("docs/flash/" + name)), name
-   for b in main["builds"]:
-       if b["chipFamily"] in held:
-           assert b["parts"] == held[b["chipFamily"]], b["chipFamily"]
-           assert b.get("version") == hold["version"], b["chipFamily"]
-   for parts in held.values():
-       for p in parts:
-           assert p["path"].startswith("fw/hold/"), p["path"]
-           data = open(os.path.join("docs/flash", p["path"]), "rb").read()
-           assert hashlib.sha256(data).hexdigest() == p["sha256"], p["path"]
+   import json
    fw = json.load(open("docs/flash/fw/manifest.json"))
    assert sorted(fw["builds"]) == ["esp32", "esp32c3", "esp32s3"], sorted(fw["builds"])
-   print("held:", sorted(held), "at", hold["version"], "- served:", main["version"], "- fw/ builds:", sorted(fw["builds"]))
+   print("fw/ builds:", sorted(fw["builds"]))
    EOF
    ```
-   `check_flasher_assets.py` also fails when a firmware image outside `fw/hold/` has the bytes of one inside it (the held ESP8266
-   image sitting under a release name). Expected: `check_flasher_assets: OK - flasher serves X.Y.Z, ...` and
-   `held: ['ESP8266'] at 0.3.3 - served: X.Y.Z - fw/ builds: ['esp32', 'esp32c3', 'esp32s3']`.
+   `check_flasher_assets.py` reads ALL THREE web manifests (`manifest.json`, `manifest-fry.json`, `manifest-hold.json`): every part
+   is the file its chip needs (right name, right chip id in the ESP image header, right UF2 family or RBL header), has the sha256
+   claimed, sits at the offset of that chip's partition layout, fits there, and lies nowhere in the NVS window `0x9000..0xE000` or
+   any other data partition; the two main manifests flash the same ESP builds; no allow_downgrade except on the hold manifest; and a
+   firmware image outside `fw/hold/` must not have the bytes of one inside it (the held ESP8266 image sitting under a release
+   name). The node suite includes the same script `release-fw.yml`'s `flasher-assets` job runs
+   (`test/flash/release-fw-flasher-gate.test.mjs` runs it on this tree) and C14's 21 mutants against both gates, so a green suite
+   means both gates pass here; the `flasher-v04NN-*.test.mjs` / `release-v04NN*.test.mjs` files pin the release the flasher serves
+   (version, legacy hashes), so update their pins in the move commit. Expected: `check_flasher_assets: OK - flasher serves X.Y.Z, ...`,
+   `# fail 0` from node, and `fw/ builds: ['esp32', 'esp32c3', 'esp32s3']`.
 4. The ESP Web Tools manifest `version` becomes X.Y.Z for all chips, but the held ESP8266 build keeps its own
    `"version": "0.3.3"` (it lives in `manifest-hold.json`; `--ewt-merge` carries the build over unchanged). The install dialog
    uses a build's version for a device of that chip when the board answers Improv: an ESP8266 on 0.3.2 (still in setup mode;

@@ -103,6 +103,22 @@ jobs:
           python3 -m pip install pytest==9.0.2
           python3 -m pytest -v tools/test_factory_reset_consent.py tools/test_make_manifest_olostep_kill.py
 
+  # The flasher is committed straight to main (docs/RELEASE-RUNBOOK.md section 5), so this job runs the flasher's node suite on that
+  # push (and on every PR). The suite includes the release gates run on the tree itself (test/flash/release-fw-flasher-gate.test.mjs,
+  # test/flash/check-flasher-assets-held.test.mjs) and C14's 21 mutants of the flasher tree against both
+  # (test/flash/flasher-gates-all-manifests.test.mjs), next to the page and manifest tests.
+  flasher-node-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Flasher node tests
+        run: node --test test/flash/*.test.mjs
+
   # The GitHub Pages flasher serves firmware same-origin out of the committed docs/flash/fw, and
   # nothing here regenerates it. Without this gate a tag can ship while the flasher keeps handing
   # users the previous firmware -- which is exactly what happened with v0.2.0. Blocks the release.
