@@ -157,10 +157,15 @@ jobs:
           done
 
       - name: Generate ota/manifest.json
+        # --envs keeps esp8266 OUT of this manifest on purpose. tools/ota_channels.json no longer excludes it
+        # (0.4.35: ESP8266 OTA is permanent), but a v* tag run publishes at once, with no draft and no canary,
+        # and builds with the CI bootstrap token. ESP8266 has one flash slot and no rollback, so its OTA entry
+        # comes only from release-fw.yml (fw-v* tags: token-free images, DRAFT release, size and manifest
+        # assertions). The esp8266 image is still attached below for manual flashing.
         run: |
           set -eu
           VERSION="${GITHUB_REF_NAME#v}"
-          python3 tools/make_manifest.py --version "$VERSION" \
+          python3 tools/make_manifest.py --version "$VERSION" --envs esp32,esp32c3,esp32s3 \
             --release-base "https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}" \
             --build-dir manifest_input --out ota/manifest.json --dist release
 

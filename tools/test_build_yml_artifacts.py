@@ -545,6 +545,47 @@ def selftest_letter_case():
     caught_f("f3: the same upload step spelled in lower case is caught", good_f + upload_step("actions/upload-artifact"), check_fault_exact)
 
 
+def manifest_envs_problems(text):
+    """Problems of build.yml's `Generate ota/manifest.json` step (empty = fine): v* tag runs publish immediately with
+    no draft and no canary, so the make_manifest command must carry an explicit --envs list that leaves esp8266 out
+    (ESP8266 has one flash slot and no rollback: its OTA entry comes only from release-fw.yml)."""
+    lines = text.splitlines()
+    for i, l in enumerate(lines):
+        if l.strip() == "- name: Generate ota/manifest.json":
+            cmd = []
+            for j in range(i + 1, len(lines)):
+                if re.match(r"^      - ", lines[j]):
+                    break
+                cmd.append(lines[j])
+            body = "\n".join(c for c in cmd if not c.strip().startswith("#"))  # comments may name the flag
+            if "tools/make_manifest.py" not in body:
+                return ["the manifest step does not run tools/make_manifest.py"]
+            m = re.search(r"--envs\s+(\S+)", body)
+            if not m:
+                return ["the manifest step has no --envs list: esp8266 would enter the immediately published OTA manifest"]
+            envs = m.group(1).split(",")
+            if "esp8266" in envs:
+                return ["the manifest step lists esp8266 in --envs (%s): a v* tag run must not publish its OTA entry" % m.group(1)]
+            if not {"esp32", "esp32c3"} <= set(envs):
+                return ["the manifest step dropped esp32 / esp32c3 from --envs (%s)" % m.group(1)]
+            return []
+    return ["no 'Generate ota/manifest.json' step found"]
+
+
+def selftest_manifest_envs():
+    good = ("jobs:\n  release:\n    steps:\n      - name: Generate ota/manifest.json\n        run: |\n"
+            "          python3 tools/make_manifest.py --version \"$V\" --envs esp32,esp32c3,esp32s3 \\\n"
+            "            --release-base x\n\n      - name: Create GitHub Release\n        run: echo --envs esp8266\n")
+    expect("manifest envs sample: the esp8266-free list has no problem", manifest_envs_problems(good) == [],
+           str(manifest_envs_problems(good)))
+    expect("manifest envs sample: no --envs list is caught", manifest_envs_problems(good.replace(" --envs esp32,esp32c3,esp32s3", "")) != [])
+    expect("manifest envs sample: esp8266 in --envs is caught",
+           manifest_envs_problems(good.replace("esp32,esp32c3,esp32s3", "esp8266,esp32,esp32c3,esp32s3")) != [])
+    expect("manifest envs sample: dropping esp32c3 is caught",
+           manifest_envs_problems(good.replace("esp32,esp32c3,esp32s3", "esp32,esp32s3")) != [])
+    expect("manifest envs sample: a missing step is caught", manifest_envs_problems(good.replace("Generate ota/manifest.json", "Other")) != [])
+
+
 def main():
     path = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(DEFAULT)
     fault_path = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else os.path.abspath(FAULT_DEFAULT)
@@ -574,6 +615,10 @@ def main():
     expect("fault-images workflow file: the word secrets appears only in the exact token line",
            word_problems == [], "\n      " + "\n      ".join(word_problems))
     selftest_letter_case()
+    selftest_manifest_envs()
+    env_problems = manifest_envs_problems(text)
+    expect("workflow file: the immediately published v* manifest leaves esp8266 out (its OTA entry comes from release-fw.yml)",
+           env_problems == [], "\n      " + "\n      ".join(env_problems))
     print("%d passed, %d failed" % (passed, failed))
     return 1 if failed else 0
 

@@ -1,8 +1,8 @@
 # Tests for the ESP32-S3 release path of .github/workflows/release-fw.yml:
 #
-#   (a) make_manifest.py accepts `--include-env esp32s3` next to `--include-env esp8266`, lists esp32s3
-#       with url + sha256 only (no rollout), and every other entry is identical to the manifest
-#       without the flag (the committed tools/ota_channels.json is not edited);
+#   (a) make_manifest.py accepts `--include-env esp32s3` (esp8266 needs no flag since 0.4.35: the committed
+#       prod config no longer excludes it), lists esp32s3 with url + sha256 only (no rollout), and every
+#       other entry is identical to the manifest without the flag;
 #   (b) the workflow builds esp32s3, attaches its plain and factory image, and runs the second
 #       manifest step with a committed literal flag; the first (three-chip) manifest step is untouched;
 #   (c) the second step's assertion (the python heredoc, extracted and EXECUTED here) passes the good
@@ -88,12 +88,13 @@ def main():
         cfg = json.load(open(os.path.join(HERE, "ota_channels.json")))
 
         print("(a) make_manifest --include-env esp32s3:")
-        rc, log, raw = run(tmp, "three", "--envs", "esp32,esp32c3,esp8266,esp32s3", "--include-env", "esp8266")
+        rc, log, raw = run(tmp, "three", "--envs", "esp32,esp32c3,esp8266,esp32s3")
         three = json.loads(raw) if raw else {}
         check("without the s3 flag s3 is left out (committed exclusion)", rc == 0 and "esp32s3" not in three.get("builds", {})
               and "esp32s3 left out" in log, log)
-        rc, log, raw = run(tmp, "four", "--envs", "esp32,esp32c3,esp8266,esp32s3",
-                           "--include-env", "esp8266", "--include-env", "esp32s3")
+        check("esp8266 is in the three-chip manifest with no flag (the committed config does not exclude it)",
+              sorted(three.get("builds", {})) == ["esp32", "esp32c3", "esp8266"] and "esp8266 left out" not in log, (three.get("builds"), log))
+        rc, log, raw = run(tmp, "four", "--envs", "esp32,esp32c3,esp8266,esp32s3", "--include-env", "esp32s3")
         good = json.loads(raw) if raw else {}
         check("exit 0 and four builds", rc == 0 and sorted(good.get("builds", {})) ==
               ["esp32", "esp32c3", "esp32s3", "esp8266"], (rc, log))
@@ -105,8 +106,8 @@ def main():
         check("the only difference from the no-s3-flag manifest is builds.esp32s3",
               bool(gb) and {k: v for k, v in good.items() if k != "builds"} == {k: v for k, v in three.items() if k != "builds"}
               and {k: v for k, v in gb.items() if k != "esp32s3"} == tb)
-        check("the committed prod config is not edited (still excludes esp32s3 and esp8266)",
-              sorted(cfg["channels"]["prod"]["exclude_from_builds"]) == ["esp32s3", "esp8266"])
+        check("the committed prod config excludes esp32s3 and no longer excludes esp8266",
+              sorted(cfg["channels"]["prod"]["exclude_from_builds"]) == ["esp32s3"])
 
         print("(b) release-fw.yml:")
         wf = open(os.path.join(HERE, "..", ".github", "workflows", "release-fw.yml"), encoding="utf-8").read()
@@ -116,11 +117,13 @@ def main():
               "release/firmware-esp32s3.bin" in wf and "release/firmware-esp32s3-factory.bin" in wf)
         check("the s3 image is copied into the manifest input layout",
               re.search(r"for env in esp32 esp32c3 esp8266 esp32s3; do", wf) is not None)
-        check("the three-chip manifest step is untouched",
-              "--envs esp32,esp32c3,esp8266 --include-env esp8266 --release-base" in wf
+        check("the three-chip manifest step passes no include flag (esp8266 comes from the committed config)",
+              "--envs esp32,esp32c3,esp8266 --release-base" in wf
+              and "--include-env esp8266" not in wf
               and '{"esp32", "esp32c3", "esp8266"} - excluded' in wf)
-        check("the second step passes a committed literal --include-env esp32s3",
-              re.search(r"--envs esp32,esp32c3,esp8266,esp32s3 --include-env esp8266 --include-env esp32s3 ", wf) is not None)
+        check("the second step passes a committed literal --include-env esp32s3 and nothing else",
+              re.search(r"--envs esp32,esp32c3,esp8266,esp32s3 --include-env esp32s3 --release-base", wf) is not None
+              and re.findall(r"--envs\s+\S+\s+--include-env\s+(\S+)", wf) == ["esp32s3"])
         check("no repo variable or rollout flag feeds the manifest", "vars." not in wf and "--rollout" not in wf)
         check("the flasher hold check holds only ESP8266 (the S3 parts are served from fw/)",
               'assert sorted(held) == ["ESP8266"], sorted(held)' in wf)
