@@ -141,6 +141,9 @@ def main():
         head = sh(["git", "-C", repo, "rev-parse", "HEAD"])[1].strip()
         check("PROVENANCE.txt names the commit, says no build cache and a fresh work tree, and has one sha256 + size line per file",
               ("commit " + head) in prov and "build_cache off" in prov and "work_tree fresh" in prov and len(re.findall(r"^file \S+ sha256 [0-9a-f]{64} size \d+$", prov, re.M)) == 5, prov)
+        check("PROVENANCE.txt is a v2 record: `envs` lists what was asked for, `status checks PASS`, and it says the images carry no API token (B6-6)",
+              prov.startswith("fry clean-build provenance v2\n") and re.search(r"^envs esp32,esp8266,esp32c3$", prov, re.M) is not None and re.search(r"^status checks PASS$", prov, re.M) is not None
+              and re.search(r"^api_token none .*never release assets", prov, re.M) is not None, prov[:400])
         rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", work1, "--out", os.path.join(base, "out-again"), "--envs", "esp32"])
         check("a work directory that exists (built in before) is REFUSED", rc == 2 and "REFUSED" in text and "exists" in text, (rc, text[-200:]))
         rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-new"), "--out", out1, "--envs", "esp32"])
@@ -184,6 +187,38 @@ def main():
         rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-stale"), "--out", os.path.join(base, "out-stale"), "--envs", "esp32,esp8266"], env=stale_env)
         check("build: an esp32 image lacking a display literal fails the content check (exit 1), the esp8266 image is not judged",
               rc == 1 and "FAIL esp32: stale objects?" in text and "FAIL esp8266" not in text, (rc, text[-300:]))
+        prov_stale = os.path.join(base, "out-stale", "PROVENANCE.txt")
+        stale_txt = open(prov_stale, encoding="utf-8").read()
+        check("...and its PROVENANCE.txt says `status checks FAILED`", re.search(r"^status checks FAILED \(1 problem\(s\)\)$", stale_txt, re.M) is not None, stale_txt[-200:])
+        rc, text = tool(["verify", "--provenance", prov_stale, "--bin", os.path.join(base, "out-stale")])
+        check("verify honours the failed-build marker: the files of a build that failed its own checks are REFUSED (exit 2), not `ALL MATCH` against themselves",
+              rc == 2 and "did not pass its own checks" in text and "ALL MATCH" not in text, (rc, text[-300:]))
+        v1 = os.path.join(base, "PROVENANCE-v1.txt")
+        with open(v1, "w", encoding="utf-8") as f:
+            f.write(re.sub(r"^(envs|status|api_token) .*\n", "", prov.replace("provenance v2", "provenance v1"), flags=re.M))
+        rc, text = tool(["verify", "--provenance", v1, "--bin", out1])
+        check("verify REFUSES a v1 record (no envs / status lines: a partial or failed build could not be told apart)", rc == 2 and "not a v2 provenance" in text, (rc, text[-300:]))
+        trunc = os.path.join(base, "PROVENANCE-trunc.txt")
+        with open(trunc, "w", encoding="utf-8") as f:
+            f.write("".join(ln for ln in prov.splitlines(True) if not ln.startswith("file esp8266/")))
+        rc, text = tool(["verify", "--provenance", trunc, "--bin", out1])
+        check("verify flags an env the build asked for that the record does not hold (a truncated record): NOT IN PROVENANCE, exit 1", rc == 1 and "NOT IN PROVENANCE esp8266" in text, (rc, text[-300:]))
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", out1, "--envs", "esp32,esp9999"])
+        check("verify --envs naming an env the provenance does not cover is flagged (exit 1), the others are still judged", rc == 1 and "NOT IN PROVENANCE esp9999" in text and "OK       esp32/firmware.bin" in text, (rc, text[-300:]))
+        os.makedirs(os.path.join(shipped, "9.9.9-esp32s3"))
+        with open(os.path.join(shipped, "9.9.9-esp32s3", "firmware.bin"), "wb") as f:
+            f.write(b"an image nobody recorded")
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-", "--envs", "esp8266"])
+        check("verify --envs esp8266 does not judge an unrelated shipped env", "UNCOVERED" not in text, (rc, text[-300:]))
+        with open(os.path.join(shipped, "9.9.9-esp32", "firmware.bin"), "wb") as f:
+            f.write(open(os.path.join(out1, "esp32", "firmware.bin"), "rb").read())
+        os.rename(os.path.join(shipped, "9.9.9-esp8266", "firmware.moved"), os.path.join(shipped, "9.9.9-esp8266", "firmware.bin"))
+        os.makedirs(os.path.join(shipped, "base-0.4.34-esp32"))  # another bundle in the same directory (another prefix): not this provenance's business
+        with open(os.path.join(shipped, "base-0.4.34-esp32", "firmware.bin"), "wb") as f:
+            f.write(b"a baseline image")
+        rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-"])
+        check("verify flags a shipped env the provenance does not cover (UNCOVERED, exit 1) even when every recorded file matches; a directory of another prefix is not judged",
+              rc == 1 and "UNCOVERED esp32s3" in text and "OK       esp32/firmware.bin" in text and "base-0.4.34" not in text and text.count("UNCOVERED") == 1, (rc, text[-300:]))
         rc, text = tool(["build", "--repo", repo, "--pio", pio, "--work", os.path.join(base, "work-ver"), "--out", os.path.join(base, "out-ver"), "--envs", "esp32", "--expect-version", "1.2.3"])
         check("build: an image without the expected version string fails (exit 1)", rc == 1 and "version string 1.2.3 is not in firmware.bin" in text, (rc, text[-200:]))
         rc, text = tool(["stamps", "--repo", repo, "--env", "esp32", os.path.join(out1, "esp32", "firmware.bin")])
@@ -218,6 +253,11 @@ def main():
         prov_p = open(os.path.join(base, "out-patch", "PROVENANCE.txt"), encoding="utf-8").read() if rc == 0 else ""
         check("build --patch applies the patch to the fresh tree and records its sha256 and that it is not a release image", rc == 0 and re.search(r"^patch sha256 [0-9a-f]{64} ", prov_p, re.M) is not None
               and "NOT a release image" in prov_p and b"a patched literal" in open(os.path.join(base, "out-patch", "esp32", "firmware.bin"), "rb").read(), (rc, text[-300:]))
+        prov_patch = os.path.join(base, "out-patch", "PROVENANCE.txt")
+        rc, text = tool(["verify", "--provenance", prov_patch, "--bin", os.path.join(base, "out-patch")])
+        check("verify honours the patch marker: a provenance built with --patch is REFUSED (exit 2) without --allow-patch", rc == 2 and "built with a patch" in text and "NOT a release image" in text and "ALL MATCH" not in text, (rc, text[-300:]))
+        rc, text = tool(["verify", "--provenance", prov_patch, "--bin", os.path.join(base, "out-patch"), "--allow-patch"])
+        check("...and with --allow-patch it verifies and prints that it is a PATCHED BUILD (a mutant)", rc == 0 and "ALL MATCH" in text and "PATCHED BUILD" in text, (rc, text[-300:]))
     finally:
         scratch.cleanup()
 
