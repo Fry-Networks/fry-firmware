@@ -67,8 +67,8 @@ function buildInfo() {
 test("BUILD-INFO.txt names the upstream repo, commit, version and licence", () => {
   const { text } = buildInfo();
   for (const needle of ["Fry-Networks/fry-web-tools", "f77c64f", "1.0.0-fry.1", "Apache-2.0"]) assert.ok(text.includes(needle), needle);
-  // the two fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
-  assert.match(text, /^Commit: f77c64f \+ two fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
+  // the four fork changes on top of f77c64f are named, with their fork commits and the src tree the bundle was built from
+  assert.match(text, /^Commit: f77c64f \+ four fork changes \(Fry-Networks\/fry-web-tools patch series webtools-sync\.patch: screen-chooser commit [0-9a-f]{7}, per-build version commit [0-9a-f]{7}, honest-offer commit [0-9a-f]{7}, screen-step commit [0-9a-f]{7}; src tree [0-9a-f]{12}\)/m);
 });
 
 test("every vendored file is listed in BUILD-INFO.txt with a matching sha256, and nothing else is listed", () => {
@@ -83,7 +83,7 @@ test("the 10.5.2 shim resolves to the vendored install-button.js (the built fry-
   const target = path.resolve(path.join(flashDir, "vendor/esp-web-tools-10.5.2"), "../fry-web-tools/install-button.js");
   assert.equal(target, path.join(vendorDir, "install-button.js"));
   assert.ok(existsSync(target));
-  assert.equal(sha(target), "50133b9de52cd2b3038c0639d5d1f97b47650ebbe3720b49e05dbf515e60f65c");
+  assert.equal(sha(target), "2a078a05266108e03633a99c7fc2fc58a694f33cc24ad68f9ef3335788dddae3");
 });
 
 test("the vendored bundle imports no code from a URL", () => {
@@ -124,5 +124,29 @@ test("the vendored dialog knows a build's own version: the same-version check an
   assert.ok(!/this\._info\.version===this\._manifest\.version/.test(code), "the old same-version check is back");
   // the lookup is by the device's chip family and ignores empty / non-string versions
   assert.ok(/builds\.find\(\(\w+=>\w+\.chipFamily===\w+\)\)/.test(code), "no per-chip build lookup");
-  assert.ok(/"string"==typeof \w+&&""!==\w+\?\w+:\w+\.version/.test(code), "empty / non-string build version is not ignored");
+  assert.ok(/"string"==typeof \w+&&""!==\w+\?\w+:void 0/.test(code), "empty / non-string build version is not ignored");
+  assert.ok(/null!==\(\w+=\w+\(\w+,\w+\)\)&&void 0!==\w+\?\w+:\w+\.version/.test(code), "a build without a version no longer falls back to the manifest's");
+});
+
+test("the vendored dialog never prints one version for an unidentified chip, and offers no downgrade to a newer board (C10 F1, F2)", () => {
+  const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  const code = read(path.join(vendorDir, dialog[0]));
+  // src/util/target-version.ts versionLabel: with no known chip the confirm text lists every build whose version differs from the manifest's
+  assert.ok(code.includes("get _versionLabel()"), "no _versionLabel getter");
+  assert.ok(/return \w+\.size\?`\$\{\w+\.version\} \(\$\{\[\.\.\.\w+\]\.map\(\(\(\[\w+,\w+\]\)=>`\$\{\w+\}: \$\{\w+\}`\)\)\.join\(", "\)\}\)`:\w+\.version/.test(code), "versionLabel no longer builds '<version> (<chip>: <version>, ...)'");
+  assert.ok(/\$\{this\._manifest\.name\}&nbsp;\$\{this\._versionLabel\}\?/.test(code), "the confirm text does not print _versionLabel");
+  assert.ok(!/\$\{this\._manifest\.name\}&nbsp;\$\{this\._manifest\.version\}\?/.test(code), "the confirm text prints the bare manifest version again");
+  // isHeldBelowDevice: a build held below the manifest, a parseable newer device version; the dashboard then offers nothing and says so
+  assert.ok(code.includes("get _isHeldBelowDevice()"), "no _isHeldBelowDevice getter");
+  assert.ok(/This page holds \$\{this\._info\.chipFamily\} at\s+\$\{this\._targetVersion\}/.test(code), "no 'This page holds <chip> at <version>' message");
+  assert.ok(/which is newer, so\s+nothing is offered/.test(code), "no 'which is newer' explanation");
+  assert.ok(/\$\{this\._isSameVersion\|\|this\._isHeldBelowDevice\?"":/.test(code), "the Install/Update item is not guarded by _isHeldBelowDevice");
+});
+
+test("the vendored screen step ends on the dashboard, not on the confirm page of the install that just finished (C10 F3)", () => {
+  const dialog = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  const code = read(path.join(vendorDir, dialog[0]));
+  // src/install-dialog.ts _renderScreen finish(): state DASHBOARD, then _initialize(true); INSTALL would reset the confirm step
+  assert.ok(/async\(\)=>\{this\._state="DASHBOARD",await this\._initialize\(!0\),this\.requestUpdate\(\)\}/.test(code), "the screen step's finish() no longer ends on DASHBOARD");
+  assert.ok(!/async\(\)=>\{this\._state="INSTALL",await this\._initialize\(!0\)/.test(code), "the screen step ends on INSTALL again");
 });
