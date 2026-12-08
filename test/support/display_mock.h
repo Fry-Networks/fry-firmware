@@ -23,6 +23,7 @@ struct MockBus : disp::BusOps {
   bool ackOnlyNoRead = false;     // address ACKs but register reads fail (hung slave)
   bool everythingTimesOut = false;  // every op burns its full timeout and fails
   bool i2cAckAll = false;         // a stuck-low bus that "ACKs" everything
+  bool busIdle = false;           // what i2cBusIdle() reports: both I2C lines read HIGH, nothing to recover
   // SPI TFT: id bytes per command; mode: 0 absent (floating MISO), 1 present, 2 stuck low, 3 stuck high
   int tftMode = 0;
   uint8_t id04[3] = {0, 0, 0};
@@ -34,6 +35,10 @@ struct MockBus : disp::BusOps {
   // --- recording
   int pull = 0;
   int calls = 0, i2cBegins = 0, i2cProbes = 0, i2cReads = 0, recovers = 0, spiReads = 0, pullSets = 0, xptSamples = 0;
+  int idleChecks = 0;        // i2cBusIdle() calls (read-only: not counted in `calls`)
+  int recoverWhileIdle = 0;  // i2cRecover() calls made while busIdle was true (must stay 0)
+  int probed7E = 0;          // ACK probes of the reserved address 0x7E
+  int seq = 0, firstIdleSeq = -1, firstBeginSeq = -1;  // call order: the idle check must come before the first i2cBegin
   uint64_t spentUs = 0;
   int pinsUsed[64];
   int nPins = 0;
@@ -59,13 +64,23 @@ struct MockBus : disp::BusOps {
   bool i2cBegin(int sda, int scl, uint32_t) override {
     calls++;
     i2cBegins++;
+    if (firstBeginSeq < 0) firstBeginSeq = seq++;
     usePin(sda);
     usePin(scl);
     return true;
   }
+  // No `override`: the same mock also compiles against a tree whose BusOps has no i2cBusIdle (the RED run on the baseline).
+  virtual bool i2cBusIdle(int sda, int scl) {
+    idleChecks++;
+    if (firstIdleSeq < 0) firstIdleSeq = seq++;
+    usePin(sda);
+    usePin(scl);
+    return busIdle;
+  }
   bool i2cProbe(uint8_t addr, uint32_t timeoutUs) override {
     calls++;
     i2cProbes++;
+    if (addr == 0x7E) probed7E++;
     if (everythingTimesOut) {
       spentUs += timeoutUs;
       return false;
@@ -101,6 +116,7 @@ struct MockBus : disp::BusOps {
   void i2cRecover() override {
     calls++;
     recovers++;
+    if (busIdle) recoverWhileIdle++;
     spentUs += 1000;
   }
   bool spiReadId(int cs, int dc, uint8_t cmd, uint8_t* buf, size_t n, bool) override {

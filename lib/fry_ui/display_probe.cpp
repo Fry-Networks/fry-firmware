@@ -22,6 +22,7 @@ namespace {
 
 const uint32_t kI2cTimeoutUs = 2000;
 const uint32_t kI2cRecoverUs = 1000;
+const uint32_t kI2cIdleCheckUs = 100;  // pull-up settle (50 us) + two reads
 const uint32_t kSpiOpUs = 600;
 const int kMaxRecoveries = 3;
 const uint32_t kTouchResetUs = 60000;  // RST low 10 ms + 50 ms for the controller to boot
@@ -62,12 +63,18 @@ bool readReg(Ctx& c, uint8_t addr, uint16_t reg, bool reg16, uint8_t* buf, size_
 
 bool plausible(uint8_t v) { return v != 0x00 && v != 0xFF; }
 
-// Start an I2C session on (sda,scl): begin, one recovery pulse, and a stuck-bus check.
+// Start an I2C session on (sda,scl): a read-only idle check, begin, and (only on a busy bus) one recovery pulse and a stuck-bus check.
+// Fleet safety: on an unknown board GPIO21/22 (S3: 8/9) may be something else's push-pull output. When both lines read HIGH nothing
+// holds the bus, so there is nothing to recover and no reserved-address check to make (a bus held low cannot read high): the probe
+// goes straight to the 0x3C/0x3D ACK reads, the only traffic an OLED probe needs. A busy or unknown bus keeps the old path.
 bool i2cOpen(Ctx& c, int sda, int scl) {
   if (sda < 0 || scl < 0 || !c.ok()) return false;
   const int pair[2] = {sda, scl};
   if (!allPinsAllowed(c.pins, pair, 2)) return false;
+  c.charge(kI2cIdleCheckUs);
+  const bool idle = c.bus.i2cBusIdle(sda, scl);
   if (!c.bus.i2cBegin(sda, scl, 100000)) return false;
+  if (idle) return true;
   c.recover();
   if (ack(c, 0x7E)) {  // reserved address: nothing may answer. A bus held low "ACKs" everything.
     c.recover();

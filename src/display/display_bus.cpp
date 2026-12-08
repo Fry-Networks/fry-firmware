@@ -47,16 +47,29 @@ uint8_t readByte(int sck, int miso) {
   return v;
 }
 
+// Open-drain "pull low": the pin may only ever sink current to GND, never source it. On the ESP32 family the GPIO matrix does this in
+// hardware (OUTPUT_OPEN_DRAIN: writing HIGH releases the line); other cores have no such mode, so they keep the portable emulation
+// (OUTPUT + LOW, then back to INPUT_PULLUP), which also never drives the line high. Release = input with the internal pull-up.
+inline void odLow(int pin) {
+#if defined(ARDUINO_ARCH_ESP32)
+  pinMode(pin, OUTPUT_OPEN_DRAIN);
+#else
+  pinMode(pin, OUTPUT);
+#endif
+  digitalWrite(pin, LOW);
+}
+inline void odRelease(int pin) { pinMode(pin, INPUT_PULLUP); }
+
 }  // namespace
 
 #if defined(FRY_SOFT_I2C)
 // Bit-banged I2C master (~100 kHz, open-drain emulation) for cores whose Wire is not reachable.
 namespace {
 int g_sda = -1, g_scl = -1;
-inline void sdaHi() { pinMode(g_sda, INPUT_PULLUP); }
-inline void sdaLo() { pinMode(g_sda, OUTPUT); digitalWrite(g_sda, LOW); }
-inline void sclHi() { pinMode(g_scl, INPUT_PULLUP); }
-inline void sclLo() { pinMode(g_scl, OUTPUT); digitalWrite(g_scl, LOW); }
+inline void sdaHi() { odRelease(g_sda); }
+inline void sdaLo() { odLow(g_sda); }
+inline void sclHi() { odRelease(g_scl); }
+inline void sclLo() { odLow(g_scl); }
 inline void tick() { delayMicroseconds(5); }
 // Release SCL and wait for slaves that stretch it; false = the bus is stuck (timeout), never loops forever.
 bool sclRelease(uint32_t timeoutUs) {
@@ -191,24 +204,41 @@ bool Bus::i2cReadReg(uint8_t addr, uint16_t reg, bool reg16, uint8_t* buf, size_
 
 #endif  // FRY_SOFT_I2C
 
+// Read-only idle check (called by the probe BEFORE i2cBegin): both lines are put on the internal pull-ups only, given 50 us to settle,
+// and read. Idle = both HIGH, i.e. nothing holds SDA / SCL low and no recovery is needed. No pin is ever driven. The pins end as
+// plain inputs; i2cBegin then claims them for the I2C peripheral. A line another circuit drives low (or holds low because a slave is
+// stuck mid-byte) reads LOW here, which sends the probe down the recovery path exactly as before.
+bool Bus::i2cBusIdle(int sda, int scl) {
+  if (sda < 0 || scl < 0) return false;
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_SOFT_I2C)
+  Wire.end();  // the I2C peripheral must not own the pins while they are sampled
+#endif
+  pinMode(sda, INPUT_PULLUP);
+  pinMode(scl, INPUT_PULLUP);
+  delayMicroseconds(50);
+  const bool idle = digitalRead(sda) && digitalRead(scl);
+  pinMode(sda, INPUT);
+  pinMode(scl, INPUT);
+  return idle;
+}
+
 void Bus::i2cRecover() {
   if (sda_ < 0 || scl_ < 0) return;
 #if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_SOFT_I2C)
   Wire.end();
 #endif
-  // 9 SCL pulses release a slave stuck mid-byte, then a STOP (SDA low->high while SCL high).
-  pinMode(sda_, INPUT_PULLUP);
+  // 9 SCL pulses release a slave stuck mid-byte, then a STOP (SDA low->high while SCL high). Open-drain throughout: the lines are
+  // only pulled low and released, never driven high, so a recovery cannot fight another driver by sourcing current into it.
+  odRelease(sda_);
   for (int i = 0; i < 9; i++) {
-    pinMode(scl_, OUTPUT);
-    digitalWrite(scl_, LOW);
+    odLow(scl_);
     delayMicroseconds(5);
-    pinMode(scl_, INPUT_PULLUP);
+    odRelease(scl_);
     delayMicroseconds(5);
   }
-  pinMode(sda_, OUTPUT);
-  digitalWrite(sda_, LOW);
+  odLow(sda_);
   delayMicroseconds(5);
-  pinMode(sda_, INPUT_PULLUP);
+  odRelease(sda_);
   delayMicroseconds(5);
   i2cBegin(sda_, scl_, hz_);
 }
