@@ -184,7 +184,8 @@ into the commit message.
    ```
    `--boot-app0` must NOT point at `docs/flash/fw/boot_app0-*.bin`: the tool copies boot_app0 onto
    those paths and truncates them to 0 bytes when source and destination are the same file.
-3. **Gate** (all must pass; the second block is the same assertion `release-fw.yml` runs):
+3. **Gate** (all must pass; the second block is a superset of the assertion `release-fw.yml`'s `flasher-assets` job runs: it also checks
+   the held build's own `version`, which CI does not):
    ```sh
    python3 tools/check_flasher_assets.py --expect-version X.Y.Z
    python3 - <<'EOF'
@@ -211,5 +212,8 @@ into the commit message.
    `held: ['ESP8266'] at 0.3.3 - served: X.Y.Z - fw/ builds: ['esp32', 'esp32c3', 'esp32s3']`.
 4. The ESP Web Tools manifest `version` becomes X.Y.Z for all chips, but the held ESP8266 build keeps its own
    `"version": "0.3.3"` (it lives in `manifest-hold.json`; `--ewt-merge` carries the build over unchanged). The install dialog
-   uses a build's version for a device of that chip: an ESP8266 is asked "update to Fry Firmware 0.3.3", and one already on 0.3.3
-   gets no Install / Update item. The gate above fails when the held build lost the field.
+   uses a build's version for a device of that chip when the board answers Improv: an ESP8266 on 0.3.1 is asked "update to Fry
+   Firmware 0.3.3", one already on 0.3.3 gets no Install / Update item, one on a newer version gets a line saying the page holds
+   ESP8266 at 0.3.3 and no Update (no downgrade). A board that does not answer Improv (blank, 0.3.1, or a 0.3.x with Wi-Fi stored)
+   is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)", and an ESP8266 already on 0.3.3 is then
+   re-flashed with the same 0.3.3. The gate above fails when the held build lost the field.

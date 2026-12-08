@@ -59,11 +59,22 @@ test("README, the page note and the runbook say what the dialog does for the hel
   const readme = read(path.join(flashDir, "README.md")).replace(/\s+/g, " ");
   const v = hold.version;
   assert.ok(readme.includes(`The ESP8266 build in all three manifests carries \`"version": "${v}"\``), "README: field");
+  assert.ok(readme.includes(`only when the board answers the dialog's Improv version check`), "README: scoped to a board that answers");
   assert.ok(readme.includes(`an ESP8266 on 0.3.1 is asked "update to Fry Firmware ${v}" (not the manifest's 0.4.x)`), "README: prompt");
   assert.ok(readme.includes(`one already on ${v} gets no Install / Update item`), "README: up to date");
+  assert.ok(readme.includes(`one on a newer version (0.4.33, 0.4.34) gets no Install / Update item either, only a line saying this page holds ESP8266 at ${v}`), "README: no downgrade");
+  assert.ok(readme.includes(`its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: ${v})"`), "README: unknown chip names both");
+  assert.ok(readme.includes(`one that already runs ${v} is re-flashed with the same ${v}`), "README: the honest residual for a board that does not answer");
   assert.ok(readme.includes("`tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over with the held build"), "README: merge");
   const runbook = read(path.join(root, "docs/RELEASE-RUNBOOK.md")).replace(/\s+/g, " ");
   assert.ok(runbook.includes(`the held ESP8266 build keeps its own \`"version": "${v}"\``), "runbook: field");
   assert.ok(runbook.includes('assert b.get("version") == hold["version"], b["chipFamily"]'), "runbook gate does not check the held build's version");
-  assert.ok(!/ESP8266 already on 0\.3\.3 is offered "Update" and re-flashes/.test(runbook), "runbook still claims the re-flash residual");
+  // C9 F6: the runbook's second gate block is a superset of release-fw.yml's flasher-assets job, and says so
+  assert.ok(runbook.includes("the second block is a superset of the assertion `release-fw.yml`'s `flasher-assets` job runs"), "runbook: gate block wording");
+  assert.ok(!runbook.includes("the second block is the same assertion `release-fw.yml` runs"), "runbook: stale 'same assertion' claim is back");
+  // C10 F1: the runbook's account of the dialog is scoped to a board that answers Improv, and names the honest residual
+  assert.ok(runbook.includes("uses a build's version for a device of that chip when the board answers Improv"), "runbook: scoped to Improv");
+  assert.ok(runbook.includes('is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)"'), "runbook: unknown chip text");
+  assert.ok(runbook.includes(`an ESP8266 already on ${v} is then re-flashed with the same ${v}`), "runbook: residual for a board that does not answer");
+  assert.ok(runbook.includes("one on a newer version gets a line saying the page holds ESP8266 at 0.3.3 and no Update (no downgrade)"), "runbook: no downgrade");
 });

@@ -278,8 +278,9 @@
        rewrites; manifest.json above lists the same parts for that chip. -->
   <p class="note"><strong>ESP8266?</strong> This flasher installs 0.3.3 on ESP8266 (held here on purpose),
   from every button on this page &mdash; the 0.4.x version at the top of this page is for the other
-  boards. This button is the dedicated ESP8266 one and always installs 0.3.3. The install dialog names 0.3.3 for
-  an ESP8266 on every button, and an ESP8266 already on 0.3.3 is not offered an update.</p>
+  boards. This button is the dedicated ESP8266 one and always installs 0.3.3. When the install dialog can read what the board runs,
+  an ESP8266 already on 0.3.3 or newer is not offered an update. When it cannot (a blank board, or a 0.3.x one that does not answer),
+  its question names both versions, such as &ldquo;install Fry Firmware 0.4.x (ESP8266: 0.3.3)&rdquo;: for an ESP8266, read that as 0.3.3.</p>
   <esp-web-install-button manifest="manifest-hold.json">
     <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash 0.3.3 (ESP8266)</button>
     <span slot="unsupported" class="unsupported-msg">Web Serial requires Chrome or Edge on desktop</span>
