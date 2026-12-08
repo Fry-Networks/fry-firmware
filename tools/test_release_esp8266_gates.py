@@ -254,6 +254,39 @@ def main():
                          and g.group(2).strip() == "run: FRY_REQUIRE_BUILT=1 python3 tools/test_esp8266_image_size.py .pio/build/esp8266/firmware.bin")
                 check("control: the same pin FAILS with %s" % label, mutated != rel and not still)
 
+            print("(B7 F1) nothing ships until a person publishes it: the draft pin and the test-channel guards:")
+
+            def draft_step(text):
+                m = re.search(r"      - name: Create the DRAFT GitHub release\n(?:(?!      - name:).*\n?)*", text)
+                return m.group(0) if m else ""
+
+            def draft_ok(text):
+                st = draft_step(text)
+                return (bool(st) and len(re.findall(r"^          draft: true$", st, re.M)) == 1
+                        and re.search(r"^\s+(?:make_latest|prerelease|latest)\s*:", st, re.M) is None and "draft: false" not in st
+                        and text.count("uses: softprops/action-gh-release@") == 1)
+            check("release-fw.yml: the only release step is the DRAFT step, it sets `draft: true` once and no make_latest / prerelease / draft: false",
+                  draft_ok(rel), draft_step(rel)[:300])
+            for label, mutated in (("draft: false", rel.replace("          draft: true\n", "          draft: false\n", 1)),
+                                   ("the draft line deleted", rel.replace("          draft: true\n", "", 1)),
+                                   ("make_latest: true added", rel.replace("          draft: true\n", "          draft: true\n          make_latest: true\n", 1)),
+                                   ("a second release step", rel + "\n      - name: Create the DRAFT GitHub release\n        uses: softprops/action-gh-release@x\n        with:\n          draft: true\n")):
+                check("control: the draft pin FAILS with %s" % label, mutated != rel and not draft_ok(mutated))
+
+            def tch_guards_ok(text):
+                prerelease = len(re.findall(r'pre=\$\(gh release view ota-test [^\n]*\n\s+if \[ "\$pre" != "true" \]; then\n\s+echo "::error::ota-test (?:is not a prerelease|stopped being a prerelease)[^\n]*\n\s+exit 1\n\s+fi', text))
+                latest = re.search(r'latest=\$\(gh api "repos/[^\n]*releases/latest" --jq \.tag_name\)\n\s+if \[ "\$latest" = "ota-test" \]; then\n\s+echo "::error::releases/latest resolves to ota-test[^\n]*\n\s+exit 1\n\s+fi', text)
+                return prerelease == 2 and latest is not None
+            check("test-channel.yml: ota-test must be a prerelease (guard job AND upload step) and releases/latest must not be ota-test, each with its exit 1",
+                  tch_guards_ok(tch))
+            for label, old, new in (("the first prerelease guard off", 'if [ "$pre" != "true" ]; then\n            echo "::error::ota-test is not a prerelease', 'if false; then\n            echo "::error::ota-test is not a prerelease'),
+                                    ("the latest guard off", 'if [ "$latest" = "ota-test" ]; then', 'if false; then'),
+                                    ("the upload guard off", 'if [ "$pre" != "true" ]; then\n            echo "::error::ota-test stopped being a prerelease', 'if false; then\n            echo "::error::ota-test stopped being a prerelease'),
+                                    ("the exit 1 of the latest guard gone", 'resolves to ota-test - refusing to publish"\n            exit 1', 'resolves to ota-test - refusing to publish"\n            true'),
+                                    ("the exit 1 of the upload guard gone", 'stopped being a prerelease - refusing to upload"\n            exit 1', 'stopped being a prerelease - refusing to upload"\n            true')):
+                mutated = tch.replace(old, new, 1)
+                check("control: the test-channel guard pin FAILS with %s" % label, mutated != tch and not tch_guards_ok(mutated))
+
             print("(5) stale comments and the regeneration hint:")
             check("release-fw.yml no longer says the held chips are not even built", "not even built" not in rel)
             check("test-channel.yml no longer says esp32s3 / esp8266 are held back entirely", "held back entirely" not in tch and "Round 2 (R5)" not in tch)
