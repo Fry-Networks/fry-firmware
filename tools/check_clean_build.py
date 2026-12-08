@@ -309,7 +309,7 @@ def cmd_verify(a):
     if n == 0:
         print("REFUSED: no file of --envs %s is in the provenance" % a.envs)
         return 2
-    print("%d file(s) checked against the clean build of commit %s: %s" % (n, (info["commit"] or "?")[:12], "ALL MATCH" if not bad else "%d DIFFER" % bad))
+    print("%d file(s) checked against the clean build of commit %s: %s" % (n, (info["commit"] or "?")[:12], "ALL MATCH" if not bad else "%d problem(s) (see the lines above)" % bad))
     return 1 if bad else 0
 
 

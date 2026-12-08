@@ -173,7 +173,7 @@ def main():
         with open(os.path.join(shipped, "9.9.9-esp32", "firmware.bin"), "ab") as f:
             f.write(b"!")
         rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-"])
-        check("verify: a shipped image that differs from the clean build is a MISMATCH (exit 1) and names both shas", rc == 1 and "MISMATCH esp32/firmware.bin" in text and "DIFFER" in text, (rc, text[-300:]))
+        check("verify: a shipped image that differs from the clean build is a MISMATCH (exit 1) and names both shas", rc == 1 and "MISMATCH esp32/firmware.bin" in text and "1 problem(s)" in text and "DIFFER" not in text, (rc, text[-300:]))
         with open(os.path.join(shipped, "9.9.9-esp32", "firmware.bin"), "wb") as f:
             f.write(open(os.path.join(out1, "esp32", "firmware.bin"), "rb").read().replace(b"I2cDefault(spi-store-failed)", b"I2cDefault(spi-STALE-------)"))
         rc, text = tool(["verify", "--provenance", prov1, "--bin", shipped, "--prefix", "9.9.9-"])
@@ -221,7 +221,7 @@ def main():
                     f_out.write(f_in.read())
         rc, text = tool(["verify", "--provenance", prov1, "--bin", bundle3, "--prefix", "0.9-", "--envs", "esp32,esp8266"])
         check("verify: a missing PREFIXED shipped asset is MISSING (exit 1) even when a matching flat copy sits next to the bundle: no flat fallback, never ALL MATCH",
-              rc == 1 and "MISSING  esp8266/firmware.bin" in text and "OK       esp8266/" not in text and "OK       esp32/firmware.bin" in text and "ALL MATCH" not in text, (rc, text[-400:]))
+              rc == 1 and "MISSING  esp8266/firmware.bin" in text and "OK       esp8266/" not in text and "OK       esp32/firmware.bin" in text and "ALL MATCH" not in text and "problem(s)" in text and "DIFFER" not in text, (rc, text[-400:]))
         rc, text = tool(["verify", "--provenance", prov1, "--bin", out1, "--envs", "esp32,esp9999"])
         check("verify --envs naming an env the provenance does not cover is flagged (exit 1), the others are still judged", rc == 1 and "NOT IN PROVENANCE esp9999" in text and "OK       esp32/firmware.bin" in text, (rc, text[-300:]))
         os.makedirs(os.path.join(shipped, "9.9.9-esp32s3"))

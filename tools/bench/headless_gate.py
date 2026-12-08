@@ -1116,6 +1116,18 @@ def selftest(fw_root=None):
         hidden["boot_ready"] = (("src/core/ota_client.cpp",), "[boot] ready", None)  # a literal that exists, but not in this file
         hprobs, _ = marker_pin_check(root3, hidden)
         report("marker pin control: a format that is not in the named source file is reported", any(x.startswith("boot_ready:") for x in hprobs), str(hprobs[:2]))
+        saved_tail = BANNER_TAIL
+        for what, bad_rx in (("a tail that does not read the firmware's banner at all (semver cut to two fields)",
+                              re.compile(r"(?<![0-9A-Za-z.])v(?P<ver>\d+\.\d+) chip=(?P<chip>\S+) mac=(?P<mac>\S+) minerkey=(?P<key>\S+)")),
+                             ("a tail that reads other groups than BANNER (the key cut to its first character)",
+                              re.compile(r"(?<![0-9A-Za-z.])v(?P<ver>\d+\.\d+\.\d+) chip=(?P<chip>\S+) mac=(?P<mac>\S+) minerkey=(?P<key>\S)"))):
+            globals()["BANNER_TAIL"] = bad_rx
+            try:
+                bprobs, _ = marker_pin_check(root3)
+            finally:
+                globals()["BANNER_TAIL"] = saved_tail
+            report("marker pin control: %s is reported by the banner pin (review B10 F4)" % what, any(x.startswith("banner:") and "BANNER_TAIL" in x for x in bprobs), str(bprobs[:2]))
+        report("marker pin control: the real BANNER_TAIL is back afterwards and the pins are clean", BANNER_TAIL is saved_tail and not marker_pin_check(root3)[0], str(marker_pin_check(root3)[0][:2]))
     lits_t = c_literals('#include "a.h"\nf("x%s" "y\\n"); // "no"\n/* "no" */ g(\'"\', "z\\"q");\n')
     report("c_literals: adjacent literals are concatenated, \\n is dropped, \\\" is unescaped, comments and the char literal '\"' are skipped", lits_t == ["a.h", "x%sy", "z\"q"], lits_t)
     raised = []
@@ -1177,6 +1189,11 @@ def selftest(fw_root=None):
     render(r, out)
     report("...the output prints the N/A rows and says the run is NOT proof of hwapi registration",
            "N/A  last boot: api" in out.text() and "NOT proof of hwapi registration" in out.text() and "reported N/A" in out.text(), out.text()[-300:])
+    lines_o = out.text().splitlines()
+    n_pf = sum(1 for x in lines_o if x.startswith(("PASS ", "FAIL ")))
+    n_na_o = sum(1 for x in lines_o if x.startswith("N/A "))
+    report("...the RESULT line counts ONLY the PASS and FAIL rows as checks (counted from the printed rows) and reports the N/A rows apart (review B10 F4)",
+           n_na_o >= 3 and ("RESULT PASS (%d checks, 0 failed, %d reported N/A)" % (n_pf, n_na_o)) in out.text(), (n_pf, n_na_o, lines_o[-1][:120]))
     r = verdict(w)
     report("default behaviour unchanged: the same 404-register capture without --bench-topology FAILs on the api: and poc: markers",
            any(x[0].startswith("last boot: api") for x in r.failed) and any(x[0].startswith("last boot: poc") for x in r.failed), str([x[0][:40] for x in r.failed]))
@@ -1281,7 +1298,7 @@ def selftest(fw_root=None):
              mutate_last(mutate(base8, "FRY boot v0.4.35", "FRY boot v0.4.34"), "[boot] ready", NOISE + " v0.4.35 chip=ESP8266 mac=\n" + rr8 + "\n[boot] ready"), "last boot runs"),
             ("a second boot of the new image whose banner is noisy (boot loop)", base8 + NOISE + tail35 + "\n" + rr8 + "\n", "exactly once"),
             ("two boots of the new image, both with noisy banners (boot loop)", noisy(base8, "0.4.35") + NOISE + tail35 + "\n" + rr8 + "\n", "exactly once"),
-            ("a noisy banner with another board's mac", mutate_last(noisy(base8, "0.4.35"), "mac=02:00:00:00:00:01", "mac=02:00:00:00:00:59"), "identical on every boot"),
+            ("a noisy banner with another board's mac", mutate_last(noisy(base8, "0.4.35"), "mac=02:00:00:00:00:01", "mac=02:00:00:00:00:02"), "identical on every boot"),
             ("a reset_reason line hidden in a boot (a second boot whose banner is unreadable)", mutate_last(base8, "[boot] ready", rr8 + "\n[boot] ready"), "reset_reason"),
             ("a reset_reason line BEFORE the first banner (a boot whose banner is unreadable, at the start of the capture)", rr8 + "\n" + base8, "reset_reason")):
         r = verdict(text, "esp8266", bench_topology="wg1")
@@ -1308,9 +1325,14 @@ def selftest(fw_root=None):
         fvers = [x["ver"] for x in split_segments(fxl) if x["ver"]]
         report("real capture: the intact-prefix rule alone sees ONE banner (the defect: the last boot looked like 0.4.34); banner_at sees v0.4.34 then v0.4.35", len(strict_only) == 1 and fvers == ["0.4.34", "0.4.35"], (len(strict_only), fvers))
         macs = set(re.findall(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", fx))
-        report("real capture fixture is redacted: no miner key, only the placeholder mac, only the masked placeholder key", not FULL_KEY.search(fx) and macs == {"02:00:00:00:00:01"}
+        report("real capture fixture is redacted: no miner key, no LAN address of the bench (only RFC 5737 192.0.2.x), only the placeholder mac, only the masked placeholder key", not FULL_KEY.search(fx) and macs == {"02:00:00:00:00:01"}
+               and "192.168." not in fx and set(re.findall(r"\bip=(\S+)", fx)) == {"192.0.2.10"}
                and set(re.findall(r"minerkey=(\S+)", fx)) == {KEYMASK}, (sorted(macs), set(re.findall(r"minerkey=(\S+)", fx))))
         rf = analyze_text([fx], "esp8266", "ota", "0.4.34", "0.4.35", bench_topology="wg1")
+        out_f = Out()
+        render(rf, out_f)
+        report("real capture, wg1 topology: the RESULT line is `RESULT PASS (24 checks, 0 failed, 3 reported N/A)` (N/A rows are not checks; review B10 F4)",
+               out_f.text().count("RESULT PASS (24 checks, 0 failed, 3 reported N/A)") == 1, out_f.text()[-260:])
         nafx = [x[0] for x in rf.rows if x[1] == "N/A"]
         report("real capture, wg1 topology: 0 failed checks; api: / poc: / PoC-before-the-OTA are REPORTED-N/A; the register outcome (rejected http=404) is the same on both boots",
                not rf.failed and len(nafx) == 3 and any(x[1] == "PASS" and "register outcome is identical" in x[0] for x in rf.rows), str([x[0][:50] for x in rf.failed] + nafx))
