@@ -31,15 +31,24 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
    builds esp32, esp32c3 and esp8266 token-free (`check_no_token`, `check_prod_channel` + its
    `esp32_test` control), runs the native and tool tests, checks the flasher and creates a **DRAFT**
    release with `firmware-esp32.bin`, `firmware-esp32c3.bin`, `firmware-esp8266.bin`, the two
-   `-factory.bin` images and `manifest.json` (`builds` = esp32, esp32c3, esp8266; `channel: prod`;
-   no rollout key). esp8266 is in the manifest from 0.4.11 because the workflow passes
-   `--include-env esp8266`. The 0.3.1/0.3.3 selection code DOES select that entry
-   (`test_legacy_manifest_select` fails when fed this manifest through `FRY_A2_MANIFEST`), so nothing
-   in the repo bounds the 0.3.x ESP8266 fleet. What bounds it is an operator-run hardware gate (esp6
-   gate a, 2026-10-22): the 0.3.3 boards completed 0 of 6 manifest checks (boot checks skip at blk
-   32880 < 36864; scheduled checks crash or end HTTP -5). A 0.3.x board that ever completes a check
-   would take the update. A draft never resolves at `releases/latest`, so nothing has shipped yet. ESP32-S3 is held: not
-   built, not attached, not in the manifest (`tools/ota_channels.json`).
+   `-factory.bin` images, `firmware-esp32s3.bin` (+ factory) and `manifest.json` (`builds` = esp32,
+   esp32c3, esp8266, esp32s3; `channel: prod`; no rollout key). esp8266 is in the manifest **by the
+   committed config**: since 0.4.35 `tools/ota_channels.json` no longer excludes it (0.4.11 to 0.4.34
+   the workflow passed `--include-env esp8266`; make_manifest now refuses that flag for an env the
+   channel does not exclude, so a stale flag fails the job). esp32s3 is added by a second step with
+   the committed literal `--include-env esp32s3`. The 0.3.1/0.3.3 selection code DOES select the
+   esp8266 entry (`test_legacy_manifest_select` pins that it takes its own `firmware-esp8266.bin`
+   and never another chip's image), so nothing in the repo bounds the 0.3.x ESP8266 fleet. What
+   bounds it is an operator-run hardware gate (esp6 gate a, 2026-10-22): the 0.3.3 boards completed
+   0 of 6 manifest checks (boot checks skip at blk 32880 < 36864; scheduled checks crash or end
+   HTTP -5). A 0.3.x board that ever completes a check would take the update. A draft never resolves
+   at `releases/latest`, so nothing ships until step 4. The legacy `build.yml` `v*` route keeps esp8266
+   OUT of its (immediately published, token-carrying) manifest with an explicit `--envs` list
+   (`tools/test_build_yml_artifacts.py` pins it); never tag `v*` anyway.
+   **ESP8266 has one flash slot and no rollback.** Before step 4, a bench 0.4.x ESP8266
+   (`esp8266_lab` build or a prod board) must take this exact image over the air from a manifest
+   it can reach and report the new `software_version` after the reboot; the CI size test
+   (`tools/test_esp8266_image_size.py`) already refuses an image that cannot fit the OTA staging area.
 3. **Canary.** From the tag (`--ref` takes a branch or tag, not a SHA; the dispatch only works once
    test-channel.yml is on the default branch): `gh workflow run test-channel.yml --repo $REPO --ref fw-vX.Y.Z -f fault=0`
    (the `ota-test` prerelease must exist and stay a prerelease; the job refuses if
@@ -57,7 +66,7 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
    latest_manifest_location         # must point under releases/download/fw-vX.Y.Z/
    gh release download fw-vX.Y.Z --repo $REPO -p manifest.json -O fw-manifest.json
    sha256sum fw-manifest.json; latest_manifest_sha   # the two sha256 must be equal
-   python3 -c "import json; m=json.load(open('fw-manifest.json')); assert m['channel']=='prod' and sorted(m['builds'])==['esp32','esp32c3'] and m['firmware_version']=='X.Y.Z', m; print('manifest ok', m['firmware_version'], sorted(m['builds']))"
+   python3 -c "import json; m=json.load(open('fw-manifest.json')); assert m['channel']=='prod' and sorted(m['builds'])==['esp32','esp32c3','esp32s3','esp8266'] and 'rollout' not in m and m['firmware_version']=='X.Y.Z', m; print('manifest ok', m['firmware_version'], sorted(m['builds']))"
    ```
    Then the 6-h watch: per-`install_id` version flips 0.3.x ↔ X.Y.Z (a board cycling every ~6 h or
    faster is looping, section 2), asset downloads against fleet size, PoC 401 rate for the new
