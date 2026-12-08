@@ -1,5 +1,7 @@
 // node --test test/flash/approved-board-photos.test.mjs
 // Operator-approved (2026-11-30) AliExpress listing photos, self-hosted as 640x480 WebP on the flasher cards.
+// The ESP32-S3 card no longer uses a listing photo (the photo carried the seller's "Module Store" watermark): it uses the
+// in-repo illustration img/esp32-s3.svg, pinned and checked for watermark-freedom in s3-card-image.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync, statSync } from "node:fs";
@@ -14,7 +16,6 @@ const PHRASE = "Operator-approved product listing photo (self-hosted)";
 
 const PHOTOS = [
   { board: "esp32", file: "esp32-wroom.webp", sha: "e9d587c69af844df70a683b1c74e2d0964d029d646209a083ae9cdab494f3dfa", srcSha: "564c67628eaf44de178e1430f47bd4e06a2b86085abf80f00cd680daf87d9d40", item: "3256812711803514" },
-  { board: "esp32-s3", file: "esp32-s3.webp", sha: "946d83f4d97c4aa785bfd80ddbab78a76125753f73cc1fc56b660b0af09a0172", srcSha: "7ba41911a5595f504c038bae05fa5252eb5e50d41b6d4632837273b4a70d8263", item: "3256808865544909" },
   { board: "esp32-c3", file: "esp32c3-super-mini.webp", sha: "fc83cada4c9b397b5c0c99391f460a5931862853a8c925a703a40d1d4c24bd3c", srcSha: "eecb9722fda6534d0c41103df914fe07a0c3c3c985bc312a2a3f0b493aded4fc", item: "3256812467694977" },
 ];
 
@@ -81,9 +82,11 @@ test("BK7231N card still uses the bk7231n.svg illustration; exactly 7 cards", ()
   assert.equal(cards.length, 7);
 });
 
-test("no dangling Commons credits for unreferenced photos; illustrations sentence drops ESP32-S3", () => {
+test("no dangling Commons credits for unreferenced photos; illustrations sentence names BK7231N, CYD and ESP32-S3", () => {
   assert.ok(!/data-img="img\/esp32\.webp"/.test(credits));
   assert.ok(!/data-img="img\/esp32-c3\.webp"/.test(credits));
-  assert.ok(credits.includes("The BK7231N and CYD pictures are original Fry Networks illustrations."), "illustrations sentence missing");
+  assert.ok(credits.includes("The BK7231N, CYD and ESP32-S3 pictures are original Fry Networks illustrations."), "illustrations sentence missing");
+  assert.ok(!credits.includes("The BK7231N and CYD pictures are original Fry Networks illustrations."), "stale illustrations sentence");
   assert.ok(!credits.includes("The ESP32-S3, BK7231N and CYD pictures"), "stale illustrations sentence");
+  assert.ok(credits.includes("The ESP32 WROOM and ESP32-C3 Super Mini photos are operator-approved product listing photos, self-hosted."), "listing-photo sentence must name only the two remaining listing photos");
 });
