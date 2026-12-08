@@ -16,14 +16,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const flashDir = path.resolve(here, "../../docs/flash");
 const html = readFileSync(path.join(flashDir, "index.html"), "utf8");
 const json = (f) => JSON.parse(readFileSync(path.join(flashDir, f), "utf8"));
-const decode = (s) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&mdash;/g, "—").replace(/&ldquo;|&rdquo;/g, '"').replace(/\s+/g, " ").trim();
+const decode = (s) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&mdash;/g, "—").replace(/&rsquo;/g, "'").replace(/&ldquo;|&rdquo;/g, '"').replace(/\s+/g, " ").trim();
 
 const plain = json("manifest.json");
 const hold = json("manifest-hold.json");
 const fry = json("manifest-fry.json");
 const strip = /<section id="supportedBoards">[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
 const cards = Object.fromEntries([...strip.matchAll(/<li class="board-card" data-board="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)].map((m) => [m[1], decode(m[2])]));
-const stripNote = decode(/<p class="note">([\s\S]*?)<\/p>/.exec(strip)?.[1] ?? "");
+const chooserNote = decode(/<p class="note" id="chooserNote">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? "");
 const notes = [...html.matchAll(/<p class="note">([\s\S]*?)<\/p>/g)].map((m) => decode(m[1]));
 const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
 
@@ -32,17 +32,26 @@ const PRESET_WORDS = { none: "none", oled: "OLED", cyd: "CYD", s3tft: "TFT", s3c
 const list = (names) => { const w = names.map((n) => PRESET_WORDS[n]); return w.length < 2 ? w.join("") : `${w.slice(0, -1).join(", ")} or ${w.at(-1)}`; };
 
 test("the chooser note names the all-boards button as the only place the chooser appears", () => {
-  assert.ok(/detected automatically over USB\/serial/.test(stripNote), stripNote);
-  assert.ok(stripNote.includes("appears in the install dialog only with the Connect & Flash (all boards) button"), stripNote);
-  assert.ok(/The other buttons show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware/.test(stripNote), stripNote);
-  assert.ok(stripNote.includes('"No screen / auto-detect"'), "says what the board does without the chooser");
+  assert.ok(chooserNote, "#chooserNote missing");
+  assert.ok(/detected automatically over USB\/serial/.test(chooserNote), chooserNote);
+  assert.ok(chooserNote.includes("appears in the install dialog only with the Connect & Flash (all boards) button"), chooserNote);
+  assert.ok(/The other buttons show no chooser: an ESP32 or ESP32-S3 installed with them gets the same firmware/.test(chooserNote), chooserNote);
   assert.ok(!/After an ESP32 or ESP32-S3 install you pick the screen/.test(html), "stale claim: the chooser follows every ESP32 / ESP32-S3 install");
+});
+
+test("the note does not promise a fresh screen detection to a board that already stores a screen choice", () => {
+  // lib/fry_ui/display_cmd.h: the stored preset wins at boot, and the parts written by the install never touch the config partition.
+  assert.ok(chooserNote.includes('A fresh board then detects its screen by itself, as if you had picked "No screen / auto-detect"'), chooserNote);
+  assert.ok(chooserNote.includes("a board that already has a stored screen choice keeps it, unless you tick Erase in the install dialog"), chooserNote);
+  assert.ok(!/the board then detects its screen by itself/.test(html), "the unconditional claim is back");
+  const readme = readFileSync(path.join(flashDir, "README.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(readme.includes("a board that already has a stored screen choice keeps it"), "README must say it too");
 });
 
 test("the preset names printed on the page are exactly the ones manifest-fry.json offers, per chip", () => {
   for (const [chip, names] of Object.entries(fry.screen_presets)) {
     for (const n of names) assert.ok(n in PRESET_WORDS, `unknown preset ${n}`);
-    assert.ok(stripNote.includes(`${chip}: ${list(names)}`), `page lacks "${chip}: ${list(names)}" in: ${stripNote}`);
+    assert.ok(chooserNote.includes(`${chip}: ${list(names)}`), `page lacks "${chip}: ${list(names)}" in: ${chooserNote}`);
   }
 });
 
@@ -55,7 +64,33 @@ test("the button the page calls 'all boards' is the one whose manifest has scree
 
 test("the CYD card says the chooser is on the all-boards button", () => {
   assert.ok(cards.cyd.includes("CYD (flash ESP32, then pick the CYD screen)"));
-  assert.ok(cards.cyd.includes("the screen chooser is on the all-boards button"), cards.cyd);
+  assert.ok(cards.cyd.includes("— all-boards button"), cards.cyd);
+});
+
+test("a card names every screen its chip's presets offer (the ESP32-S3 card used to leave out OLED)", () => {
+  const WORD = { oled: /OLED/, cyd: /CYD/, s3tft: /TFT/, s3cap: /touch/i };
+  const cardOf = { ESP32: "esp32", "ESP32-S3": "esp32-s3" };
+  for (const [chip, names] of Object.entries(fry.screen_presets)) {
+    for (const n of names.filter((x) => x !== "none")) assert.match(cards[cardOf[chip]], WORD[n], `${chip} card does not mention preset ${n}: ${cards[cardOf[chip]]}`);
+  }
+});
+
+test("the meta description names every board family the page installs", () => {
+  const d = /<meta name="description" content="([^"]*)"/.exec(html)?.[1] ?? "";
+  for (const w of ["ESP32,", "ESP32-S3", "ESP32-C3", "ESP8266", "Raspberry Pi Pico W / Pico 2 W", "BK7231N"]) assert.ok(d.includes(w), `meta description lacks ${w}: ${d}`);
+});
+
+test("#otherBoards does not claim the board files are on the releases page; it says where they are", () => {
+  const sec = /<section id="otherBoards">[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+  const text = decode(sec);
+  assert.ok(!/same firmware files are published/.test(text), "false claim is back");
+  assert.ok(text.includes("files that button installs are served from this site's boards/ folder; this page has no download links for them"), text);
+  for (const c of ["RP2040", "RP2350", "BK7231N"]) {
+    const b = fry.builds.find((x) => x.chipFamily === c);
+    assert.ok(b.parts.every((p) => p.path.startsWith("boards/")), `${c} parts are not under boards/`);
+  }
+  const readme = readFileSync(path.join(flashDir, "README.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(!/release files from the GitHub releases page/.test(readme), "README repeats the false claim");
 });
 
 // ---- held ESP8266 ------------------------------------------------------------------------------------------------------
@@ -66,23 +101,24 @@ test("ESP8266 wording matches whether the chip is still held (manifest.json part
   const note = notes.find((n) => n.startsWith("ESP8266?")) ?? "";
   if (held) {
     assert.equal(hold.version, "0.3.3", "update this test and the page text together when the held version changes");
-    assert.ok(cards.esp8266.includes(`installs ${hold.version} (0.4 is not out for this chip yet)`), cards.esp8266);
-    assert.ok(note.includes(`${hold.version}, from every button on this page`), note);
+    assert.ok(cards.esp8266.includes(`installs ${hold.version} (held here on purpose)`), cards.esp8266);
+    assert.ok(note.includes(`This flasher installs ${hold.version} on ESP8266 (held here on purpose), from every button on this page`), note);
+    assert.ok(!/0\.4 is not out/.test(html), "0.4 for ESP8266 is released; this flasher holds the chip back on purpose");
     assert.ok(note.includes("is for the other boards"), note);
     assert.ok(note.includes(`This button is the dedicated ESP8266 one and always installs ${hold.version}`), note);
     assert.ok(script.includes('(ESP8266: v${held})'), "version line must name the ESP8266 version");
   } else {
     // ESP8266 moved to the current release: none of the held-chip wording may remain.
-    assert.ok(!note && !/0\.4 is not out for this chip yet|from every button on this page|ESP8266: v/.test(html), "held-chip wording left behind after ESP8266 moved off fw/hold/");
+    assert.ok(!note && !/0\.4 is not out|held here on purpose|from every button on this page|ESP8266: v/.test(html), "held-chip wording left behind after ESP8266 moved off fw/hold/");
   }
 });
 
 // Run the page's own helper with stubs: the version line only mentions ESP8266 while the parts are held, and a failing or
 // missing hold manifest never breaks the line.
-const helper = /async function heldEsp8266Version\(\) \{[\s\S]*?\n\}\n/.exec(script)?.[0];
-const runHelper = async ({ manifest, fetchImpl }) => {
-  const ctx = { manifest, document: { baseURI: "https://example.test/flash/" }, URL, String, fetch: fetchImpl };
-  return vm.runInNewContext(`${helper}\nheldEsp8266Version()`, ctx);
+const helper = /async function heldEsp8266Version\(timeoutMs = 4000\) \{[\s\S]*?\n\}\n/.exec(script)?.[0];
+const runHelper = async ({ manifest, fetchImpl, timeoutMs }) => {
+  const ctx = { manifest, document: { baseURI: "https://example.test/flash/" }, URL, String, fetch: fetchImpl, AbortController, setTimeout, clearTimeout };
+  return vm.runInNewContext(`${helper}\nheldEsp8266Version(${timeoutMs ?? ""})`, ctx);
 };
 const okFetch = (version) => async (u) => { assert.equal(String(u), "https://example.test/flash/manifest-hold.json"); return { ok: true, json: async () => ({ version }) }; };
 
@@ -102,6 +138,20 @@ test("heldEsp8266Version: parts moved off fw/hold/, no ESP8266 build, hold fetch
   assert.equal(await runHelper({ manifest: heldM, fetchImpl: async () => { throw new Error("offline"); } }), "");
   assert.equal(await runHelper({ manifest: heldM, fetchImpl: async () => ({ ok: false, json: async () => ({}) }) }), "");
   assert.equal(await runHelper({ manifest: { builds: "garbage" }, fetchImpl: never }), "");
+});
+
+test("heldEsp8266Version: a stalled hold-manifest fetch is cut off after the timeout (the version line is never held back)", async () => {
+  const heldM = { builds: [{ chipFamily: "ESP8266", parts: [{ path: "fw/hold/firmware-esp8266.bin" }] }] };
+  let signal;
+  const stalled = (_u, init) => new Promise((_res, rej) => { signal = init.signal; init.signal.addEventListener("abort", () => rej(new Error("aborted"))); });
+  const t0 = Date.now();
+  assert.equal(await runHelper({ manifest: heldM, fetchImpl: stalled, timeoutMs: 40 }), "");
+  assert.ok(Date.now() - t0 < 1500, "the stalled fetch was not cut off");
+  assert.ok(signal && signal.aborted, "the fetch got no abort signal");
+  // a fast answer is not cut off, and the page's default is a few seconds, not zero
+  assert.equal(await runHelper({ manifest: heldM, fetchImpl: okFetch("0.3.3"), timeoutMs: 40 }), "0.3.3");
+  assert.match(script, /async function heldEsp8266Version\(timeoutMs = (\d+)\)/);
+  assert.ok(Number(/timeoutMs = (\d+)/.exec(script)[1]) >= 1000);
 });
 
 // ---- BK7231N / unsupported chips ----------------------------------------------------------------------------------------
