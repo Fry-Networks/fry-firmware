@@ -31,6 +31,11 @@ jobs:
           FRY_API_TOKEN: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.FRY_API_TOKEN || '' }}
         run: pio run -e ${{ matrix.env }}
 
+      - name: ESP8266 image fits the irom0 limit and the OTA staging area
+        # One flash slot, no rollback: an oversized image is only repaired by a wired flash.
+        if: matrix.env == 'esp8266'
+        run: FRY_REQUIRE_BUILT=1 python3 tools/test_esp8266_image_size.py .pio/build/esp8266/firmware.bin
+
       - name: Name the artifact
         run: |
           set -eu
@@ -95,7 +100,7 @@ jobs:
           for t in test_make_manifest_exclude test_make_manifest_envs test_manifest_esp8266_compat \
                    test_make_manifest_include_env test_release_fw_esp32s3 test_check_no_token \
                    test_check_prod_channel test_ble_key_write_security test_check_no_token_unreadable_members \
-                   test_check_no_token_tar_members test_scan_identity_needle_strip; do
+                   test_check_no_token_tar_members test_scan_identity_needle_strip test_esp8266_image_size; do
             echo "TOOLTEST START tools/$t.py"
             python3 "tools/$t.py"
             echo "TOOLTEST PASS tools/$t.py"
