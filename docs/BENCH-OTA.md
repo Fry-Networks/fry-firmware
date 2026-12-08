@@ -27,9 +27,11 @@ another pair of directories and `tools/check_clean_build.py verify --provenance 
 shipped env the record does not cover, and REFUSES a record whose build failed its own checks, that is not a v2 record, or that was built with `--patch`: a
 mutant is checked only with `--allow-patch`, and it says it is patched). Never in a tree that has been built before: copy nothing
 from a long-lived `.pio` into a bundle. **A tool-built image carries NO API token** (the tool drops every `FRY_*` variable, so `fry_prebuild` prints
-`api token EMPTY - registration disabled in this build`) **and is never a release asset**: it proves the source-to-bytes link of a token-less build and is the
-lab baseline of this bench. The release gate (RUNBOOK step 3) benches the bytes of the CI DRAFT's own asset, which carries the CI build's token; it never
-benches, ships or publishes an image built here. A bench board needs a **lab** build as its starting image
+`api token EMPTY`; the message goes on to say registration is disabled, which is not a statement about the board: the client sends no bootstrap header and a board
+that already holds its registration is unaffected) **and is never a release asset**: it proves the source-to-bytes link of a token-less build and is the
+lab baseline of this bench. The release gate (RUNBOOK step 3) benches the bytes of the CI DRAFT's own asset (built token-free too, by release-fw.yml:
+`tools/check_no_token.py` fails the job if a token got compiled in), so no image of this bench brings a credential: the board must already hold its
+registration (or run the wg1 topology below). It never benches, ships or publishes an image built here. A bench board needs a **lab** build as its starting image
 (`esp32_wroom32_lab`, `esp8266_lab`): only lab builds (`FRY_SERIAL_PROVISION`) understand the `set_ota_url` serial command that points the
 board at the LAN manifest, and only they can take it back (`set_ota_url ""`). The board's manifest key is `FRY_BUILD_ENV`: `esp32_wroom32_lab`
 looks up `builds.esp32`, `esp8266_lab` looks up `builds.esp8266` (platformio.ini), so the server is given `--image esp32=<file>` /
@@ -74,7 +76,10 @@ python3 -I tools/bench/ota_slot.py --table <dir>/ptable.bin --otadata <dir>/otad
 esptool --chip esp32 --port <port> read_flash 0x9000 0x5000 <dir>/nvs-before.bin   # read-only, holds secrets (umask 077 above): never print
 esptool --chip esp32 --port <port> --baud 460800 write_flash <active_offset> <from-lab-image>/firmware.bin
 ```
-`ota_slot.py --offset-only` prints just the offset, for `write_flash $(...)`; whether or not it is given, a refusal prints nothing on stdout. Never erase or write otadata
+`ota_slot.py --offset-only` prints just the offset, for `write_flash $(...)`; whether or not it is given, a refusal prints nothing on stdout. It decides the slot as the
+bootloader's C code does: with two valid otadata entries sector 0 wins only when the 32-bit signed difference `seq0 - seq1` is positive, so EQUAL seqs pick sector 1,
+and the slot is `((seq - 1) mod 2^32) % <number of ota_N partitions>` (seq 0 with three slots is ota_0). The selftest pins that rule; it does not prove it against the
+bootloader (the IDF sources are not in this repository). Never erase or write otadata
 (0xE000) or NVS (0x9000), never `erase_flash`: the miner key lives in NVS and otadata is the boot state. The gate checks the outcome afterwards:
 `analyze --mode ota` fails unless the FIRST boot in the capture shows `<from>` and `[serial] ready` (step 5).
 ESP8266 (one slot, no rollback): `flash_id` first (read-only, confirm 4 MB), then the whole image at 0 (its firmware.bin is a complete 0x0 image):
@@ -138,13 +143,21 @@ esptool `read_flash` of otadata, found the board still PENDING_VERIFY and then r
   capture and let it run until the confirmation. Do not read otadata with esptool while the image may still say PENDING_VERIFY (`ota_slot.py` REFUSES such
   a state, so wait for the confirmation and read again);
 * **a rollback leaves state in NVS, and the next run inherits it.** The rolled-back attempt records a strike for `<to>`
-  (`ota: <from> was rolled back - running <from>, strike N/3 for <to>`) and the install-attempt record of `<to>` stays; at 3 strikes the board skips `<to>`
+  (`ota: <to> was rolled back - running <from>, strike N/3 for <to>`) and the install-attempt record of `<to>` stays; at 3 strikes the board skips `<to>`
   for good. NVS is never erased on the bench (it holds the miner key), so a second run on that board prints `ota: previous image keeps strikes for <to>: yes`
   and `ota: install attempt 2 of <to> (decision at attempt 3)` on the first boot of `<to>`, runs the strike branch of the boot decision, and the gate FAILs
   the row `no rollback / strike / abort line after the update` BY DESIGN (it prints the offending line). Such a run, and any run that shows
-  `install attempt 2` or more, is not a first-OTA proof. Clear the strike, do not erase anything: let the baseline (`<from>`) read ONE manifest that names a
+  `install attempt 2` or more, is not a first-OTA proof: `analyze --mode ota` FAILs the row `a FIRST install attempt of <to>` for any
+  `ota: install attempt N of <to>` or `ota: first boot <to> - awaiting confirmation (N/M attempts)` line with N >= 2, and for any
+  `ota: crash evidence for <to>:` or `ota: previous image keeps strikes for <to>:` line (the firmware prints those only when an earlier attempt left a record); it prints the line. Clear the strike, do not erase anything: let the baseline (`<from>`) read ONE manifest that names a
   version other than `<to>`, i.e. serve `--version <from>` with the `<from>` image once; the board prints `ota: manifest names <from> - strikes for <to>
-  cleared` (seen on the WROOM bench: `manifest names 0.4.34 - strikes for 0.4.35 cleared`). Then start over as above;
+  cleared` (seen on the WROOM bench: `manifest names 0.4.34 - strikes for 0.4.35 cleared`). **That pass clears the strike only, NOT the install-attempt
+  record**: the record of `<to>` is dropped only when `<to>` has run its probation, i.e. after 8 healthy boots of a CONFIRMED `<to>`
+  (`ota: probation over for <to> - 8 boots`; `kProbationMaxBoots`, `lib/fry_core/ota_confirm.h`). A run started before that line prints
+  `ota: install attempt N of <to>` with N > 1 on the first boot of `<to>` (at attempt 3: `not confirmed at once`) and the gate FAILs it; this is how
+  the WROOM clean run C failed after a strike clear, and run D passed only after `<to>` had confirmed and run 8+ boots. So: clear the strike, then either
+  let the confirmed `<to>` run its probation (`ota: probation over for <to>` in a capture, or serial boots until it appears) and re-baseline after that
+  line, or accept that the next run shows `install attempt N` and is not a first-OTA proof. Then start over as above;
 * `analyze` reports it both ways: a missing confirmation is reported with the last `[health] up=` of the capture (an early end is recognisable), and a
   `<from>` boot after `ota: applied` fails the row `no rollback to <from> after the apply`, naming the cause above.
 The capture file is created 0600 (an existing file is tightened to 0600) and redacted on ingest (miner key `FEM-` and `IOT-` families,
@@ -195,6 +208,12 @@ non-decreasing; no panic / watchdog line and no reset other than the planned sof
 (+2 ms jitter). Limit to state in the report: there is no logic analyser on the bench, so "no new GPIO activity" rests on the host tests,
 the `scope=... recover=0` line and `ms=`. The ESP8266 profile has no display lines and no rollback; its crash banners are matched by text
 (`Soft WDT reset`, `Fatal exception`, `Exception (n):`, `wdt reset`), and the gate also fails on a second boot of the new image.
+**ESP8266 boot noise.** The ROM prints its boot text at 74880 baud, and it lands on the same line as the first bytes of the banner: the `FRY boot ` prefix
+can arrive garbled (`...FD<noise> v0.4.35 chip=ESP8266 mac=<mac> minerkey=<masked>`; real capture: `test/fixtures/esp8266_ota_bench_0.4.34_to_0.4.35.log`).
+The gate counts such a line as a boot banner only when version, chip, a full mac and the masked key are intact AND the very next line is the clean
+`[boot] reset_reason=N` line the firmware prints right after the banner; a cut-short tail, a tail followed by anything else, a tail glued to a word, or a
+reset_reason line with no banner is no boot, and a `[boot] reset_reason=` line without a banner of its own (a boot hidden by noise) fails the row
+`every [boot] reset_reason= line has a boot banner of its own`. Two boots of the new image, noisy or not, still fail "exactly once".
 
 **Bench topology `wg1`.** The bench boards deliberately keep a non-production `apiBase` in NVS, pointing at the WG1 provisioning service, which
 answers the `register` call with 404 (the production fleet registers normally). With `--bench-topology wg1` the gate stops asking for what that topology
@@ -203,10 +222,11 @@ counted in the RESULT line as "reported N/A", never as PASS. In their place it r
 same `api: register rejected http=N` / `registration failed ... http=N` / `registered`, same http code), and, as always, `wg: handshake ok`,
 `socks5: relay listening`, >= 6 consecutive `[health]` lines with `vpn=up`, and the confirmation. Everything else (rollback lines, resets, display
 lines) is judged as before; the default without the option is unchanged. **A wg1-topology run is NOT proof of hwapi registration**: the RESULT line says
-so, and registration against the real hardwareapi has to be shown separately (RUNBOOK step 3 on a registered board, the step 4 canary). Two limits are
-enforced by the tool: `--bench-topology wg1` together with `--profile esp8266` is REFUSED (exit 2, nothing judged: the ESP8266 release gate needs a board
-that registers), and the N/A rows apply only while NO boot of the capture shows `api: registered`; a capture in which the board DID register is judged like
-any other (token, PoC, PoC before the OTA), so a token or PoC regression cannot hide behind the flag. Example:
+so, and registration against the real hardwareapi has to be shown separately (RUNBOOK step 3 on a registered board, the step 4 canary). The topology
+applies to EVERY profile, the ESP8266 one included: its bench board keeps the same WG1 `apiBase` (`api: register rejected http=404 detail=12`,
+`poc: slot=99 put=404 lease=false`, `vpn=up`; the ESP8266 profile asks for no `wg:` / `socks5:` line). One limit is enforced by the tool: the N/A rows apply
+only while NO boot of the capture shows `api: registered`; a capture in which the board DID register is judged like any other (token, PoC, PoC before the
+OTA), so a token or PoC regression cannot hide behind the flag. Example:
 ```
 python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp32 --mode ota --from <from> --to <to> --lab-baseline --bench-topology wg1
 ```

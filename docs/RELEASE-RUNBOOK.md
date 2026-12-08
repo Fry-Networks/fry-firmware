@@ -10,6 +10,10 @@ Conventions: `REPO=Fry-Networks/fry-firmware`; commands need `gh` (2.20+, `--lat
 `curl`; a repository tag ruleset must restrict `v*` tags (the legacy build.yml path, prove it with a
 decoy tag before the first release) — **never tag `v*`**,
 firmware releases are `fw-v<X.Y.Z>` only. Work in a scratch directory for downloads.
+Only `fw-v*` tags are ever pushed, and a `v*` tag must never be pushed, not even as a test: the legacy `build.yml` route (`tags: ['v*']`, a release job on
+`refs/tags/v`) publishes AT ONCE (no draft, straight to `releases/latest`, no bench gate, built with the CI bootstrap token) and no workflow can stop the
+push; only the repository tag ruleset (a setting outside this tree) can. `release-fw.yml` is the only workflow a `fw-v*` tag triggers
+(`tools/test_release_esp8266_gates.py` pins the tag filters and the release job guard of `build.yml`); `build.yml` itself is unchanged by this release.
 
 ```sh
 REPO=Fry-Networks/fry-firmware
@@ -75,10 +79,13 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
       rollback / strike / abort line; the ESP8266 has no rollback, so this gate is the only check).
       A PASS has preconditions the capture itself cannot supply: the bench board must be **registered with a reachable production hardwareapi**, because the
       ESP8266 profile requires `api: registered ... token=present` and `poc: slot=<n> put=2xx lease=true`; a board whose register call is refused (a bench
-      `apiBase` that answers 404) fails those two rows by construction and must not be waved through. `--bench-topology wg1` exists for the ESP32 WG1 bench
-      and its PASS is NOT proof of registration (`docs/BENCH-OTA.md` step 5); it is not a way to pass this gate, and `headless_gate.py analyze` REFUSES
-      `--bench-topology wg1` with `--profile esp8266` (exit 2). The image benched here is the CI DRAFT's own asset (it carries the CI build's token); an image
-      built with `tools/check_clean_build.py` has no API token and is never a release asset.
+      `apiBase` that answers 404) fails those two rows by construction and must not be waved through. On the WG1 bench (ESP32 AND ESP8266 boards keep the
+      non-production `apiBase`: `api: register rejected http=404`, `poc: slot=99 put=404 lease=false`) run `analyze` with `--bench-topology wg1` (`docs/BENCH-OTA.md`
+      step 5): the two rows and the PoC-before-the-OTA row are printed as REPORTED-N/A (counted in the RESULT line, never PASS) while no boot of the capture
+      registered, the same register outcome is required before and after the OTA, and a capture that shows a real registration is judged normally. Its PASS
+      proves the download, the sha check, the apply, the reboot, the version guard and the confirmation of the exact bytes; it is NOT proof of registration, which
+      has to be shown separately (a registered board). The image benched here is the CI DRAFT's own asset, built token-free like every release image
+      (`tools/check_no_token.py` fails the CI job otherwise); an image built with `tools/check_clean_build.py` is token-free too and is never a release asset.
    4. **Restore the bench board.** It now runs the draft's PROD image, which has no `set_ota_url`, and still holds the plain-http LAN URL
       in NVS: re-flash the `<from>` lab image (`esptool ... write_flash 0x0`), then
       `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url "" --seconds 60` to restore the compiled default URL.
