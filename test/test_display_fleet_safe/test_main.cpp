@@ -1210,10 +1210,12 @@ void test_a_failed_clear_of_the_probe_memory_is_reported_and_never_acknowledged(
   const char* keys[] = {FRY_UI_KEY_I2C_NONE, FRY_UI_KEY_I2C_MISS, FRY_UI_KEY_SPI_TRIED};
   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
     FailKv kv;
-    kv.v[keys[i]] = 1;                // the stale value that must be dropped ...
-    kv.failKeys.push_back(keys[i]);   // ... but the NVS refuses the put
+    for (size_t j = 0; j < sizeof(keys) / sizeof(keys[0]); j++) kv.v[keys[j]] = (uint8_t)(j + 1);  // all three keys hold a stale value ...
+    kv.failKeys.push_back(keys[i]);                                                                  // ... but the NVS refuses the put of one of them
     TEST_ASSERT_FALSE_MESSAGE(storeDisplaySetting(kv, (uint8_t)DisplayMode::Touch, PRESET_ESP32_CYD), keys[i]);
-    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1, kv.getUChar(keys[i], 0), "the stale value is still there, and the owner has been told");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE((uint8_t)(i + 1), kv.getUChar(keys[i], 0), "the stale value is still there, and the owner has been told");
+    for (size_t j = 0; j < sizeof(keys) / sizeof(keys[0]); j++)
+      if (j != i) TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, kv.getUChar(keys[j], 9), "every other key is still cleared: one failed put does not stop the rest");
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(PRESET_ESP32_CYD, kv.getUChar(FRY_UI_KEY_PRESET, 0), "the choice itself was written (best effort); repeating the command is safe");
     struct FailCfg : cfg::Store {
       FailKv& kv;
