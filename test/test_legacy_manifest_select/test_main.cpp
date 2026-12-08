@@ -32,7 +32,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "semver.h"
 
@@ -155,6 +157,85 @@ const char kProdManifest0435[] = R"({
 )";
 
 bool contains(const std::string& s, const char* needle) { return s.find(needle) != std::string::npos; }
+
+// kProdManifest0435 plus an esp32s3 entry (what the prod manifest must NOT look like before the second release step).
+const char kProdManifest0435WithS3[] = R"({"builds":{"esp32":{"sha256":"2222222222222222222222222222222222222222222222222222222222222222","url":"https://example.invalid/firmware-esp32.bin"},"esp32c3":{"sha256":"4444444444444444444444444444444444444444444444444444444444444444","url":"https://example.invalid/firmware-esp32c3.bin"},"esp8266":{"sha256":"6666666666666666666666666666666666666666666666666666666666666666","url":"https://example.invalid/firmware-esp8266.bin"},"esp32s3":{"sha256":"5555555555555555555555555555555555555555555555555555555555555555","url":"https://example.invalid/firmware-esp32s3.bin"}},"channel":"prod","firmware_version":"0.4.35"})";
+
+// ---- which chips a real manifest may list: the committed policy, never the manifest itself -----------------------------------------
+// tools/ota_channels.json is the source of truth (make_manifest.py reads the same file). The optional real-manifest check below compares
+// the manifest's chip set to the one derived from THAT file (or to an explicit FRY_A2_EXPECT_CHIPS list given by the caller), so an
+// unexpected entry (esp32s3 before its second release step, a chip the policy holds back) fails it instead of being waved through.
+const char* const kKnownChips[] = {"esp32", "esp32c3", "esp32s3", "esp8266"};
+
+bool readWholeFile(const std::string& path, std::string& out) {
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return false;
+  char buf[4096];
+  size_t n;
+  out.clear();
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+  fclose(f);
+  return !out.empty();
+}
+
+bool loadPolicyFile(std::string& out) {
+  std::vector<std::string> prefixes;
+  const std::string self = __FILE__;
+  const std::string tail = "test/test_legacy_manifest_select/test_main.cpp";
+  if (self.size() >= tail.size() && self.compare(self.size() - tail.size(), tail.size(), tail) == 0) prefixes.push_back(self.substr(0, self.size() - tail.size()));
+  prefixes.push_back("");
+  prefixes.push_back("../");
+  prefixes.push_back("../../");
+  for (size_t i = 0; i < prefixes.size(); i++)
+    if (readWholeFile(prefixes[i] + "tools/ota_channels.json", out)) return true;
+  return false;
+}
+
+// The exact chip set `channel` may list: every known chip minus the channel's exclude_from_builds, plus esp32s3 when the caller says the
+// second release step (--include-env esp32s3) ran. false = the policy is unusable or does not know the channel.
+bool allowedChips(const std::string& policy, const char* channel, bool includeS3, std::set<std::string>& out) {
+  JsonDocument doc;
+  if (deserializeJson(doc, policy) != DeserializationError::Ok) return false;
+  JsonVariant ch = doc["channels"][channel];
+  if (!ch.is<JsonObject>() || !ch["exclude_from_builds"].is<JsonArray>()) return false;
+  std::set<std::string> excluded;
+  for (JsonVariant v : ch["exclude_from_builds"].as<JsonArray>()) excluded.insert(v.as<const char*>() ? v.as<const char*>() : "");
+  out.clear();
+  for (const char* c : kKnownChips)
+    if (!excluded.count(c)) out.insert(c);
+  if (includeS3) out.insert("esp32s3");
+  return true;
+}
+
+// "" when the manifest's builds{} is exactly `allowed`; otherwise a one-line description of the difference.
+std::string chipSetMismatch(const std::string& manifest, const std::set<std::string>& allowed) {
+  JsonDocument doc;
+  if (deserializeJson(doc, manifest) != DeserializationError::Ok) return "manifest is not JSON";
+  std::set<std::string> listed;
+  if (doc["builds"].is<JsonObject>())
+    for (JsonPair kv : doc["builds"].as<JsonObject>()) listed.insert(kv.key().c_str());
+  std::string d;
+  for (const std::string& c : listed)
+    if (!allowed.count(c)) d += " unexpected:" + c;
+  for (const std::string& c : allowed)
+    if (!listed.count(c)) d += " missing:" + c;
+  return d;
+}
+
+std::set<std::string> splitChips(const char* csv) {
+  std::set<std::string> r;
+  std::string cur;
+  for (const char* p = csv;; p++) {
+    if (*p == ',' || *p == 0) {
+      if (!cur.empty()) r.insert(cur);
+      cur.clear();
+      if (!*p) break;
+    } else {
+      cur += *p;
+    }
+  }
+  return r;
+}
 
 // The assertions that make publishing safe, for any manifest that lists only esp32 + esp32c3.
 void assertOldClientsSafe(const char* manifest, const char* label) {
@@ -283,6 +364,38 @@ void test_old_clients_never_downgrade_and_reject_garbage() {
   }
 }
 
+void test_the_committed_policy_pins_the_prod_and_test_chip_sets() {
+  std::string policy;
+  TEST_ASSERT_TRUE_MESSAGE(loadPolicyFile(policy), "tools/ota_channels.json not found");
+  std::set<std::string> prod, test, prodS3, none;
+  TEST_ASSERT_TRUE(allowedChips(policy, "prod", false, prod));
+  TEST_ASSERT_TRUE(allowedChips(policy, "test", false, test));
+  TEST_ASSERT_TRUE(allowedChips(policy, "prod", true, prodS3));
+  TEST_ASSERT_FALSE_MESSAGE(allowedChips(policy, "nightly", false, none), "an unknown channel must not get a default");
+  // prod: esp32s3 is the only held chip; esp8266 is listed (0.4.35 permanent OTA). test lists everything.
+  TEST_ASSERT_TRUE(prod == std::set<std::string>({"esp32", "esp32c3", "esp8266"}));
+  TEST_ASSERT_TRUE(test == std::set<std::string>({"esp32", "esp32c3", "esp32s3", "esp8266"}));
+  TEST_ASSERT_TRUE(prodS3 == test);
+}
+
+void test_chip_set_check_accepts_the_0435_manifest_and_rejects_every_other_shape() {
+  const std::set<std::string> prod({"esp32", "esp32c3", "esp8266"});
+  TEST_ASSERT_EQUAL_STRING("", chipSetMismatch(kProdManifest0435, prod).c_str());
+  // an unexpected esp32s3 entry (the thing the old optional check used to catch) is reported
+  const std::string withS3 = chipSetMismatch(kProdManifest0435WithS3, prod);
+  TEST_ASSERT_TRUE_MESSAGE(contains(withS3, "unexpected:esp32s3"), withS3.c_str());
+  // a manifest that lost esp8266 (the old 0.4.0 shape) is reported as missing it
+  const std::string old = chipSetMismatch(kProdManifest, prod);
+  TEST_ASSERT_TRUE_MESSAGE(contains(old, "missing:esp8266"), old.c_str());
+  TEST_ASSERT_TRUE(contains(chipSetMismatch("{not json", prod), "not JSON"));
+  // the second release step: the same four chips are exactly right once the caller says so
+  const std::set<std::string> four({"esp32", "esp32c3", "esp32s3", "esp8266"});
+  TEST_ASSERT_EQUAL_STRING("", chipSetMismatch(kProdManifest0435WithS3, four).c_str());
+  TEST_ASSERT_TRUE(contains(chipSetMismatch(kProdManifest0435, four), "missing:esp32s3"));
+  // an explicit caller-supplied list
+  TEST_ASSERT_TRUE(splitChips("esp32,esp32c3") == std::set<std::string>({"esp32", "esp32c3"}));
+}
+
 void test_optional_real_manifest_file() {
   const char* path = getenv("FRY_A2_MANIFEST");
   if (!path || !*path) {
@@ -297,17 +410,29 @@ void test_optional_real_manifest_file() {
   while ((n = fread(buf, 1, sizeof(buf), f)) > 0) body.append(buf, n);
   fclose(f);
   printf("FRY_A2_MANIFEST=%s (%u bytes)\n", path, static_cast<unsigned>(body.size()));
-  // The real release manifest may list esp8266 from 0.4.35 (and esp32s3 only after its second step): read which
-  // chips it lists and require exactly that behaviour; esp32 and esp32c3 must always be listed.
+  // The exact chip set a real manifest may list comes from the committed policy (tools/ota_channels.json, by the manifest's channel),
+  // or from an explicit FRY_A2_EXPECT_CHIPS=esp32,esp32c3,... given by the caller; FRY_A2_INCLUDE_S3=1 states that the second release
+  // step (--include-env esp32s3) ran. Nothing here reads the expected set back out of the manifest.
   JsonDocument doc;
   TEST_ASSERT_TRUE_MESSAGE(deserializeJson(doc, body) == DeserializationError::Ok, "FRY_A2_MANIFEST is not JSON");
-  const char* listed[4];
-  size_t n2 = 0;
-  for (const char* env : {"esp32", "esp32c3", "esp32s3", "esp8266"})
-    if (doc["builds"][env].is<JsonObject>()) listed[n2++] = env;
-  TEST_ASSERT_TRUE_MESSAGE(doc["builds"]["esp32"].is<JsonObject>() && doc["builds"]["esp32c3"].is<JsonObject>(),
-                           "esp32 and esp32c3 must be listed");
-  assertOldClientsSafeFor(body.c_str(), path, listed, n2);
+  std::set<std::string> allowed;
+  const char* expect = getenv("FRY_A2_EXPECT_CHIPS");
+  if (expect && *expect) {
+    allowed = splitChips(expect);
+  } else {
+    std::string policy;
+    TEST_ASSERT_TRUE_MESSAGE(loadPolicyFile(policy), "cannot read tools/ota_channels.json");
+    const char* channel = doc["channel"] | "";
+    const char* inc = getenv("FRY_A2_INCLUDE_S3");
+    TEST_ASSERT_TRUE_MESSAGE(allowedChips(policy, channel, inc && inc[0] == '1', allowed), "manifest channel is not in the policy");
+  }
+  const std::string diff = chipSetMismatch(body, allowed);
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("", diff.c_str(), path);
+  TEST_ASSERT_TRUE_MESSAGE(allowed.count("esp32") && allowed.count("esp32c3"), "esp32 and esp32c3 must always be listed");
+  std::vector<const char*> listed;
+  for (const char* c : kKnownChips)
+    if (allowed.count(c)) listed.push_back(c);
+  assertOldClientsSafeFor(body.c_str(), path, listed.data(), listed.size());
 }
 
 }  // namespace
@@ -323,6 +448,8 @@ int main(int, char**) {
   RUN_TEST(test_old_clients_given_the_0435_manifest_take_only_their_own_chip_image);
   RUN_TEST(test_positive_control_an_s3_entry_is_found_when_present);
   RUN_TEST(test_old_clients_never_downgrade_and_reject_garbage);
+  RUN_TEST(test_the_committed_policy_pins_the_prod_and_test_chip_sets);
+  RUN_TEST(test_chip_set_check_accepts_the_0435_manifest_and_rejects_every_other_shape);
   RUN_TEST(test_optional_real_manifest_file);
   return UNITY_END();
 }
