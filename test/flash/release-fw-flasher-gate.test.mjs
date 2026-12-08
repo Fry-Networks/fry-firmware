@@ -136,3 +136,18 @@ test("mutant: the held build loses its own version in any one manifest -> the ga
   const runbook = readFileSync(path.join(root, "docs/RELEASE-RUNBOOK.md"), "utf8").replace(/\s+/g, " ");
   assert.ok(!runbook.includes("which CI does not"), "the runbook still says CI skips the held build's version");
 });
+
+// tools/test_release_fw_esp32s3.py (run by the workflow's release tooling tests) pins pieces of release-fw.yml's text. It stayed red for a
+// whole round once because the gate script was rewritten and its pin was not (C14 F1). Its pins are checked here too, so the node suite
+// notices the same drift: every `'...' in wf` literal of that file must be in the workflow, every `'...' not in wf` literal must not.
+test("tools/test_release_fw_esp32s3.py: every literal it pins in release-fw.yml is there (and the ones it forbids are not)", () => {
+  const py = readFileSync(path.join(root, "tools/test_release_fw_esp32s3.py"), "utf8");
+  const wf = readFileSync(path.join(root, ".github/workflows/release-fw.yml"), "utf8");
+  const lit = String.raw`('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")`;
+  const pins = [...py.matchAll(new RegExp(lit + String.raw`\s+(not\s+)?in\s+wf\b`, "g"))];
+  assert.ok(pins.length >= 8, `found only ${pins.length} pins in the python test`);
+  for (const [, q, negated] of pins) {
+    const text = q.slice(1, -1).replace(/\\(.)/g, (_, c) => (c === "n" ? "\n" : c));
+    assert.equal(wf.includes(text), !negated, `${negated ? "forbidden" : "pinned"} text ${negated ? "is in" : "is not in"} release-fw.yml: ${text.slice(0, 120)}`);
+  }
+});
