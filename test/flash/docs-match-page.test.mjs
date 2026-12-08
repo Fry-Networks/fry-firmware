@@ -44,6 +44,20 @@ test("SETUP.md names the page's real parts: the Supported boards cards and the b
   assert.ok(setup.includes("a Pico W / Pico 2 W, a BK7231N, or to pick a CYD / ESP32-S3 screen"), "all-boards use");
 });
 
+test("SETUP.md step 4 names what the dialog really shows (C9 F2): 'Installation complete!', not a message no page prints", () => {
+  assert.ok(!setup.includes("flashed and verified"), "SETUP.md promises 'flashed and verified', which no page or bundle shows");
+  assert.ok(setup.includes("4. Wait for the install dialog to say `Installation complete!` and press **Next**."), "step 4");
+  assert.ok(setup.includes("On **Connect & Flash (all boards)** an ESP32 or ESP32-S3 first asks **Select your screen** (the first option, \"Keep current screen setting\", changes nothing)"), "screen step");
+  assert.ok(setup.includes("A Pico W, Pico 2 W or BK7231N says `Installation complete! The board is rebooting into the new firmware.` and offers **Close**."), "reboot notice");
+  // every string it quotes is in the vendored dialog (src/install-dialog.ts), and the 'flashed and verified' text is nowhere on the page
+  const vendorDir = path.join(flashDir, "vendor/fry-web-tools");
+  const chunk = readdirSync(vendorDir).filter((n) => /^install-dialog-.*\.js$/.test(n));
+  assert.equal(chunk.length, 1);
+  const code = read(path.join(vendorDir, chunk[0]));
+  for (const s of ["Installation complete!", "Installation complete! The board is rebooting into the new firmware.", "Select your screen", "Keep current screen setting"]) assert.ok(code.includes(s), `the vendored dialog has no "${s}"`);
+  assert.ok(!html.includes("flashed and verified"), "the page does not print 'flashed and verified'");
+});
+
 // ---- docs/flash/fw/README.md --------------------------------------------------------------------------------------------
 const fwDir = path.join(flashDir, "fw");
 const fwReadme = flat(read(path.join(fwDir, "README.md")));
@@ -66,6 +80,19 @@ test("fw/README.md: every file or glob it names exists, and 'the page does not r
   assert.ok(fwReadme.includes("The page itself does not read it: it loads `../manifest.json`"), "README claim");
   assert.ok(!/fetch\([^)]*fw\/manifest\.json/.test(html) && !/["']fw\/manifest\.json["']/.test(html), "the page reads fw/manifest.json");
   assert.ok(/MANIFEST_URL = new URL\("manifest\.json", document\.baseURI\)/.test(html), "the page's MANIFEST_URL is not manifest.json");
+});
+
+test("fw/README.md: the url base and the hash claim are true (C9 F3)", () => {
+  // fw/manifest.json urls are relative to docs/flash/ (they start with fw/), not to fw/, as the README now says
+  const urls = [];
+  for (const b of Object.values(json("fw/manifest.json").builds)) urls.push(b.url, ...(b.factory ? [b.factory.url] : []));
+  assert.ok(urls.length >= 4 && urls.every((u) => u.startsWith("fw/")), urls.join(","));
+  assert.ok(fwReadme.includes("all relative to `docs/flash/` (they start with `fw/`, so they name files in this directory)"), "README url base");
+  assert.ok(!fwReadme.includes("all relative to this directory"), "README: the 'relative to this directory' error is back");
+  // the files no manifest lists carry no hash anywhere, and the README does not claim a gate for them
+  assert.ok(fwReadme.includes("the ones a manifest lists are generated and hashed"), "README hash claim: scoped to the listed files");
+  assert.ok(fwReadme.includes("The files listed above as not referenced by any manifest are not hashed and no gate looks at them."), "README: unhashed files");
+  assert.ok(!fwReadme.includes("(`sha256` in every manifest), and the gate fails when a byte differs"), "README: the over-claim is back");
 });
 
 test("fw/README.md: the files it lists as unreferenced are exactly the files no manifest references", () => {

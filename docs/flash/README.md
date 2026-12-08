@@ -35,9 +35,14 @@ I2C 21/22 (ESP32) or 8/9 (ESP32-S3).
 ESP8266 is held at 0.3.3 on purpose: `manifest.json` and `manifest-fry.json` list the same `fw/hold/` part as
 `manifest-hold.json`, so this flasher installs 0.3.3 on an ESP8266 from every button even though those two manifests are
 labelled with the current version. The ESP8266 build in all three manifests carries `"version": "0.3.3"`, and the install dialog uses
-a build's own version for a device of that chip: an ESP8266 on 0.3.1 is asked "update to Fry Firmware 0.3.3" (not the manifest's
-0.4.x), and one already on 0.3.3 gets no Install / Update item. `tools/make_manifest.py --ewt-merge manifest-hold.json` carries the
-field over with the held build, so keep it in `manifest-hold.json`.
+a build's own version for a device of that chip, but only when the board answers the dialog's Improv version check. A board that
+answers: an ESP8266 on 0.3.1 is asked "update to Fry Firmware 0.3.3" (not the manifest's 0.4.x), one already on 0.3.3 gets no Install /
+Update item, and one on a newer version (0.4.33, 0.4.34) gets no Install / Update item either, only a line saying this page holds
+ESP8266 at 0.3.3 (a downgrade is never offered; the dedicated 0.3.3 button, whose manifest is itself at 0.3.3, is the way back). A
+board that does not answer (blank, an ESP8266 on 0.3.1 which has no Improv code, or a 0.3.x one with Wi-Fi stored) is offered Install, and
+its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: 0.3.3)"; an ESP8266 reads that as 0.3.3, and one that
+already runs 0.3.3 is re-flashed with the same 0.3.3. `tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over
+with the held build, so keep it in `manifest-hold.json`.
 
 ## Boards that are not flashed from the ESP buttons
 

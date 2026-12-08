@@ -209,8 +209,12 @@ test("ESP8266 wording matches whether the chip is still held (manifest.json part
     assert.ok(!/0\.4 is not out/.test(html), "0.4 for ESP8266 is released; this flasher holds the chip back on purpose");
     assert.ok(note.includes("is for the other boards"), note);
     assert.ok(note.includes(`This button is the dedicated ESP8266 one and always installs ${hold.version}`), note);
-    // the dialog says so too (the held build carries its own version, see esp8266-build-version.test.mjs)
-    assert.ok(note.includes(`The install dialog names ${hold.version} for an ESP8266 on every button, and an ESP8266 already on ${hold.version} is not offered an update`), note);
+    // what the dialog does is scoped to what it can know (C10 F1): the held build carries its own version (esp8266-build-version.test.mjs),
+    // and the dialog uses it only when the board answers Improv; without an answer the chip is unknown when the question is written
+    assert.ok(note.includes(`When the install dialog can read what the board runs, an ESP8266 already on ${hold.version} or newer is not offered an update`), note);
+    assert.ok(note.includes("When it cannot (a blank board, or a 0.3.x one that does not answer), its question names both versions, such as") &&
+      new RegExp(`such as .install Fry Firmware 0\\.4\\.x \\(ESP8266: ${hold.version.replace(/\./g, "\\.")}\\).: for an ESP8266, read that as ${hold.version.replace(/\./g, "\\.")}`).test(note), note);
+    assert.ok(!/names 0\.3\.3 for an ESP8266 on every button/.test(html), "the over-claim 'the dialog names 0.3.3 for an ESP8266 on every button' is back");
     assert.ok(script.includes('(ESP8266: v${held})'), "version line must name the ESP8266 version");
   } else {
     // ESP8266 moved to the current release: none of the held-chip wording may remain.
