@@ -33,6 +33,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import socketserver
 import sys
 import threading
@@ -127,6 +128,14 @@ def build_manifest(version, channel, base, images):
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def server_bind(self):
+        # http.server.HTTPServer.server_bind ends with socket.getfqdn(host): a resolver query (PTR) at start-up, a stall on a LAN without a resolver, and a
+        # network access the module docstring rules out (review B7 F6). Bind only; the name is the address we were given.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
     def __init__(self, addr, handler, manifest, images, allow, log):
         super().__init__(addr, handler)
@@ -281,6 +290,25 @@ def selftest(fixture_manifest):
 
     # live server on loopback
     imgs = load_images(["esp32=/p/ok.bin"], v, True, reader)
+    fqdn_calls = []
+    real_getfqdn = socket.getfqdn
+    socket.getfqdn = lambda *a, **k: fqdn_calls.append(a) or "spy.invalid"
+    try:
+        spy_srv = make_server("127.0.0.1", 0, {"127.0.0.1"}, b"{}", imgs, lambda m: None)
+        spy_name, spy_port = spy_srv.server_name, spy_srv.server_port
+        spy_srv.server_close()
+    finally:
+        socket.getfqdn = real_getfqdn
+    report("binding the server makes no name lookup (socket.getfqdn is never called) and server_name is the bind address",
+           fqdn_calls == [] and spy_name == "127.0.0.1" and spy_port > 0, (fqdn_calls, spy_name, spy_port))
+    ctl_calls = []
+    socket.getfqdn = lambda *a, **k: ctl_calls.append(a) or "spy.invalid"
+    try:
+        ctl = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+        ctl.server_close()
+    finally:
+        socket.getfqdn = real_getfqdn
+    report("control: the stock HTTPServer DOES call socket.getfqdn at bind (so the spy above can see a lookup)", len(ctl_calls) == 1, ctl_calls)
     log = []
     probe = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
     port = probe.server_address[1]

@@ -33,13 +33,13 @@ failed = 0
 
 # tool -> (argv builder given the tool path, the PASS lines the real selftest prints today (a floor: a check that vanishes fails here; raise it when checks are added), (needle, replacement) for the control)
 TOOLS = {
-    "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 68,
+    "serve_manifest.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--fixture-manifest", fx], 70,
                           ("if not any(ip in n for n in PRIVATE_NETS):", "if False:")),
-    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 245,
+    "headless_gate.py": (lambda p, fx: [sys.executable, "-I", p, "selftest", "--fw-root", ROOT], 256,
                          ('    r"boot-fail limit", r"no other OTA slot",', '    r"no other OTA slot",')),
     "fry_test_bench.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest", "--repo", ROOT], 23,
                           ("(?:FEM|IOT)-[0-9A-Za-z]{8,}", "FEM-[0-9A-Za-z]{8,}")),
-    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 35,
+    "ota_slot.py": (lambda p, fx: [sys.executable, "-I", p, "--selftest"], 41,
                     ('idx = (best["seq"] - 1) % len(apps)', 'idx = best["seq"] % len(apps)')),
 }
 
@@ -165,6 +165,16 @@ def main():
         check("RELEASE-RUNBOOK step 3: the capture line is the BENCH-OTA one (--seconds 1500 --stop-after-health 8) and a PASS needs a board registered with the production hardwareapi",
               "--set-ota-url http://<LAN-IP>:8765/manifest.json --seconds 1500 --stop-after-health 8" in runbook and "registered with a reachable production hardwareapi" in runbook
               and "NOT proof of registration" in runbook)
+        bd_n = re.sub(r"\s+", " ", bench_doc)  # the doc wraps lines: pins read it with whitespace collapsed
+        check("BENCH-OTA.md says what a rollback leaves in NVS (the strike for <to>, the install-attempt record) and how to clear it (one manifest that names <from>; never erase NVS)",
+              "a rollback leaves state in NVS" in bd_n and "strike for `<to>`" in bd_n and "ota: manifest names <from> - strikes for <to>" in bd_n
+              and "manifest names 0.4.34 - strikes for 0.4.35 cleared" in bd_n and "is not a first-OTA proof" in bd_n and "NVS is never erased" in bd_n)
+        check("BENCH-OTA.md says a tool-built image carries NO API token and is never a release asset, and that the release gate benches the CI draft's bytes",
+              "carries NO API token" in bd_n and "never a release asset" in bd_n and "bytes of the CI DRAFT's own asset" in bd_n)
+        check("BENCH-OTA.md and the RUNBOOK say that --bench-topology wg1 with --profile esp8266 is REFUSED, and that wg1 masks nothing on a board that registered",
+              "`--bench-topology wg1` together with `--profile esp8266` is REFUSED" in bd_n and "judged like any other" in bd_n
+              and "REFUSES `--bench-topology wg1` with `--profile esp8266` (exit 2)" in re.sub(r"\s+", " ", runbook))
+        check("BENCH-OTA.md says a refusal of ota_slot.py prints nothing on stdout, and names the corrupt-otadata refusal", "a refusal prints nothing on stdout" in bd_n and "is NOT blank but holds no valid entry" in bd_n)
         bench_an = re.findall(r"^python3 -I tools/bench/headless_gate\.py analyze [^\n]*--mode ota[^\n]*$", bench_doc, re.M)
         check("BENCH-OTA.md: all three ota-mode analyze lines (esp32, esp8266, the wg1 example) ask for --lab-baseline", len(bench_an) == 3 and all("--lab-baseline" in x for x in bench_an), bench_an)
         check("BENCH-OTA.md: the canary exception, and the wg1 topology (N/A rows, same register outcome, NOT proof of hwapi registration)",

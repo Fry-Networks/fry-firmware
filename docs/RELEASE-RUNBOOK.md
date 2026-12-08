@@ -76,7 +76,9 @@ latest_manifest_location() { curl -sI "$LATEST_URL" | grep -i '^location:' | hea
       A PASS has preconditions the capture itself cannot supply: the bench board must be **registered with a reachable production hardwareapi**, because the
       ESP8266 profile requires `api: registered ... token=present` and `poc: slot=<n> put=2xx lease=true`; a board whose register call is refused (a bench
       `apiBase` that answers 404) fails those two rows by construction and must not be waved through. `--bench-topology wg1` exists for the ESP32 WG1 bench
-      and its PASS is NOT proof of registration (`docs/BENCH-OTA.md` step 5); it is not a way to pass this gate.
+      and its PASS is NOT proof of registration (`docs/BENCH-OTA.md` step 5); it is not a way to pass this gate, and `headless_gate.py analyze` REFUSES
+      `--bench-topology wg1` with `--profile esp8266` (exit 2). The image benched here is the CI DRAFT's own asset (it carries the CI build's token); an image
+      built with `tools/check_clean_build.py` has no API token and is never a release asset.
    4. **Restore the bench board.** It now runs the draft's PROD image, which has no `set_ota_url`, and still holds the plain-http LAN URL
       in NVS: re-flash the `<from>` lab image (`esptool ... write_flash 0x0`), then
       `python3 tools/bench/headless_gate.py capture <port> <log> --set-ota-url "" --seconds 60` to restore the compiled default URL.

@@ -23,8 +23,13 @@ does not see, and `pio run -t clean` did not remove the old object), and the ima
 --rev <commit> --work <new dir> --out <new dir>` builds from a fresh `git worktree` with no `.pio`, no build cache and none of your `PLATFORMIO_*` / `FRY_*`
 variables, writes `PROVENANCE.txt` (commit, pio version, sha256 + size of every file) and refuses a work directory that exists; build a second time into
 another pair of directories and `tools/check_clean_build.py verify --provenance <first>/PROVENANCE.txt --bin <second>` shows the build is reproducible;
-`verify --bin <bundle dir> --prefix <version>-` shows the images you ship or flash are those bytes. Never in a tree that has been built before: copy nothing
-from a long-lived `.pio` into a bundle. A bench board needs a **lab** build as its starting image
+`verify --bin <bundle dir> --prefix <version>-` shows the images you ship or flash are those bytes (it also reports an env the record does not cover and a
+shipped env the record does not cover, and REFUSES a record whose build failed its own checks, that is not a v2 record, or that was built with `--patch`: a
+mutant is checked only with `--allow-patch`, and it says it is patched). Never in a tree that has been built before: copy nothing
+from a long-lived `.pio` into a bundle. **A tool-built image carries NO API token** (the tool drops every `FRY_*` variable, so `fry_prebuild` prints
+`api token EMPTY - registration disabled in this build`) **and is never a release asset**: it proves the source-to-bytes link of a token-less build and is the
+lab baseline of this bench. The release gate (RUNBOOK step 3) benches the bytes of the CI DRAFT's own asset, which carries the CI build's token; it never
+benches, ships or publishes an image built here. A bench board needs a **lab** build as its starting image
 (`esp32_wroom32_lab`, `esp8266_lab`): only lab builds (`FRY_SERIAL_PROVISION`) understand the `set_ota_url` serial command that points the
 board at the LAN manifest, and only they can take it back (`set_ota_url ""`). The board's manifest key is `FRY_BUILD_ENV`: `esp32_wroom32_lab`
 looks up `builds.esp32`, `esp8266_lab` looks up `builds.esp8266` (platformio.ini), so the server is given `--image esp32=<file>` /
@@ -63,12 +68,13 @@ esptool --chip esp32 --port <port> read_flash 0x8000 0xC00  <dir>/ptable.bin    
 esptool --chip esp32 --port <port> read_flash 0xE000 0x2000 <dir>/otadata.bin      # read-only: otadata (which slot boots)
 python3 -I tools/bench/ota_slot.py --table <dir>/ptable.bin --otadata <dir>/otadata.bin
     # prints e.g.  active_offset=0x1f0000 label=app1 slot=ota_1 seq=2 state=VALID otadata_sector=1 basis=otadata
-    # exit 0 = write there; exit 3 = REFUSE (the image is NEW / PENDING_VERIFY / INVALID / ABORTED: let it confirm, power-cycle, read again);
+    # exit 0 = write there; exit 3 = REFUSE (the image is NEW / PENDING_VERIFY / INVALID / ABORTED: let it confirm, power-cycle, read again; or otadata that
+    # is NOT blank but holds no valid entry: corrupt, the owner restores it). A REFUSE prints nothing on stdout (the reason is on stderr).
     # exit 2 = a dump is not what the commands above produce: stop, do not guess. Blank otadata (never OTA'd) prints basis=default and 0x10000.
 esptool --chip esp32 --port <port> read_flash 0x9000 0x5000 <dir>/nvs-before.bin   # read-only, holds secrets (umask 077 above): never print
 esptool --chip esp32 --port <port> --baud 460800 write_flash <active_offset> <from-lab-image>/firmware.bin
 ```
-`ota_slot.py --offset-only` prints just the offset (nothing on stdout when it refuses), for `write_flash $(...)`. Never erase or write otadata
+`ota_slot.py --offset-only` prints just the offset, for `write_flash $(...)`; whether or not it is given, a refusal prints nothing on stdout. Never erase or write otadata
 (0xE000) or NVS (0x9000), never `erase_flash`: the miner key lives in NVS and otadata is the boot state. The gate checks the outcome afterwards:
 `analyze --mode ota` fails unless the FIRST boot in the capture shows `<from>` and `[serial] ready` (step 5).
 ESP8266 (one slot, no rollback): `flash_id` first (read-only, confirm 4 MB), then the whole image at 0 (its firmware.bin is a complete 0x0 image):
@@ -131,6 +137,14 @@ esptool `read_flash` of otadata, found the board still PENDING_VERIFY and then r
   the bench must then START OVER: read the partition table and otadata again (`ota_slot.py`, step 2), write the baseline to the ACTIVE slot, open ONE new
   capture and let it run until the confirmation. Do not read otadata with esptool while the image may still say PENDING_VERIFY (`ota_slot.py` REFUSES such
   a state, so wait for the confirmation and read again);
+* **a rollback leaves state in NVS, and the next run inherits it.** The rolled-back attempt records a strike for `<to>`
+  (`ota: <from> was rolled back - running <from>, strike N/3 for <to>`) and the install-attempt record of `<to>` stays; at 3 strikes the board skips `<to>`
+  for good. NVS is never erased on the bench (it holds the miner key), so a second run on that board prints `ota: previous image keeps strikes for <to>: yes`
+  and `ota: install attempt 2 of <to> (decision at attempt 3)` on the first boot of `<to>`, runs the strike branch of the boot decision, and the gate FAILs
+  the row `no rollback / strike / abort line after the update` BY DESIGN (it prints the offending line). Such a run, and any run that shows
+  `install attempt 2` or more, is not a first-OTA proof. Clear the strike, do not erase anything: let the baseline (`<from>`) read ONE manifest that names a
+  version other than `<to>`, i.e. serve `--version <from>` with the `<from>` image once; the board prints `ota: manifest names <from> - strikes for <to>
+  cleared` (seen on the WROOM bench: `manifest names 0.4.34 - strikes for 0.4.35 cleared`). Then start over as above;
 * `analyze` reports it both ways: a missing confirmation is reported with the last `[health] up=` of the capture (an early end is recognisable), and a
   `<from>` boot after `ota: applied` fails the row `no rollback to <from> after the apply`, naming the cause above.
 The capture file is created 0600 (an existing file is tightened to 0600) and redacted on ingest (miner key `FEM-` and `IOT-` families,
@@ -189,7 +203,10 @@ counted in the RESULT line as "reported N/A", never as PASS. In their place it r
 same `api: register rejected http=N` / `registration failed ... http=N` / `registered`, same http code), and, as always, `wg: handshake ok`,
 `socks5: relay listening`, >= 6 consecutive `[health]` lines with `vpn=up`, and the confirmation. Everything else (rollback lines, resets, display
 lines) is judged as before; the default without the option is unchanged. **A wg1-topology run is NOT proof of hwapi registration**: the RESULT line says
-so, and registration against the real hardwareapi has to be shown separately (RUNBOOK step 3 on a registered board, the step 4 canary). Example:
+so, and registration against the real hardwareapi has to be shown separately (RUNBOOK step 3 on a registered board, the step 4 canary). Two limits are
+enforced by the tool: `--bench-topology wg1` together with `--profile esp8266` is REFUSED (exit 2, nothing judged: the ESP8266 release gate needs a board
+that registers), and the N/A rows apply only while NO boot of the capture shows `api: registered`; a capture in which the board DID register is judged like
+any other (token, PoC, PoC before the OTA), so a token or PoC regression cannot hide behind the flag. Example:
 ```
 python3 -I tools/bench/headless_gate.py analyze <dir>/<board>-lan-a.log --profile esp32 --mode ota --from <from> --to <to> --lab-baseline --bench-topology wg1
 ```
