@@ -32,7 +32,8 @@ if os.path.exists(d):
     sys.exit(3)
 os.makedirs(d)
 ver = re.search(r"FRY_FIRMWARE_VERSION='\\"([^\\"]+)\\"'", open("platformio.ini").read()).group(1)
-lits = re.findall(r'"([^"\\n]{6,})"', open("lib/fry_ui/display_boot_policy.cpp").read())
+src = "lib/fry_ui/display_boot_policy.cpp"
+lits = re.findall(r'"([^"\\n]{6,})"', open(src).read()) if os.path.isfile(src) else []
 lits = [x for x in lits if not x.endswith((".h", ".cpp"))]
 if os.environ.get("FAKE_PIO_STALE"):
     lits = lits[:-1]
@@ -72,13 +73,17 @@ def tool(args, env=None):
     return sh([sys.executable, "-I", TOOL] + args, env=env)
 
 
-def make_repo(base, ini_extra=""):
+def make_repo(base, ini_extra="", display=True):
     repo = os.path.join(base, "repo")
     os.makedirs(os.path.join(repo, "lib", "fry_ui"))
     with open(os.path.join(repo, "platformio.ini"), "w", encoding="utf-8") as f:
         f.write("[env]\nbuild_flags = -DFRY_FIRMWARE_VERSION='\"9.9.9\"'\n" + ini_extra)
-    with open(os.path.join(repo, "lib", "fry_ui", "display_boot_policy.cpp"), "w", encoding="utf-8") as f:
-        f.write(DISPLAY_SRC)
+    if display:
+        with open(os.path.join(repo, "lib", "fry_ui", "display_boot_policy.cpp"), "w", encoding="utf-8") as f:
+            f.write(DISPLAY_SRC)
+    else:
+        with open(os.path.join(repo, "lib", "fry_ui", "other.h"), "w", encoding="utf-8") as f:
+            f.write("// an older revision: no display boot policy yet\n")
     g = ["git", "-C", repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
     sh(["git", "init", "-q", repo])
     sh(g + ["add", "."])
@@ -193,6 +198,13 @@ def main():
         repo3 = make_repo(os.path.join(base, "third"))
         rc, text = tool(["build", "--repo", repo3, "--pio", pio, "--work", os.path.join(base, "work-tracked"), "--out", os.path.join(base, "out-tracked"), "--envs", "esp32"])
         check("a fresh work tree that already has a .pio directory (tracked build objects) is REFUSED", rc == 2 and ".pio" in text, (rc, text[-200:]))
+        os.makedirs(os.path.join(base, "older"))
+        repo_old = make_repo(os.path.join(base, "older"), display=False)
+        rc, text = tool(["build", "--repo", repo_old, "--pio", pio, "--work", os.path.join(base, "work-old"), "--out", os.path.join(base, "out-old"), "--envs", "esp32"])
+        prov_old = open(os.path.join(base, "out-old", "PROVENANCE.txt"), encoding="utf-8").read() if rc == 0 else ""
+        check("a revision with no display policy source (the 0.4.34 baseline) builds, and PROVENANCE.txt says the stamp check had nothing to check",
+              rc == 0 and "stamps none: lib/fry_ui/display_boot_policy.cpp does not exist at this commit" in prov_old, (rc, text[-200:]))
+        check("a revision that HAS the display policy source records how many literals were checked", re.search(r"^stamps \d+ literal\(s\) of lib/fry_ui/display_boot_policy\.cpp checked", prov, re.M) is not None, prov[-300:])
         os.makedirs(os.path.join(base, "second"))
         repo2 = make_repo(os.path.join(base, "second"), "\n[platformio]\nbuild_cache_dir = /shared/cache\n")
         rc, text = tool(["build", "--repo", repo2, "--pio", pio, "--work", os.path.join(base, "work-cache"), "--out", os.path.join(base, "out-cache"), "--envs", "esp32"])
