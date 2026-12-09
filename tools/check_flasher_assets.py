@@ -41,12 +41,19 @@ manifest-hold.json (the "Downgrade to 0.3.3" button) are flashed from just as we
      table at 0x8000, boot_app0 on otadata, the app at the first app partition), fits there, and NOTHING lies inside the NVS window
      0x9000..0xE000 or any other data partition (the miner key and the Wi-Fi credentials live there),
  11. the ESP8266 build is the same in manifest.json and manifest-fry.json, a build served from fw/hold/ is the pinned held 0.3.3
-     image and carries its own "version", manifest-hold.json says 0.3.3 and allow_downgrade: true, and no other manifest says
-     allow_downgrade at all,
+     image and carries its own "version", a build served from fw/firmware-esp8266.bin is THE RELEASE IMAGE (below), manifest-hold.json
+     says 0.3.3 and allow_downgrade: true, and no other manifest says allow_downgrade at all,
  12. the catalog (Pico W / Pico 2 W .uf2 files, the BK7231N .rbl) in manifest-fry.json is the file it names, at its offset, with
      the right UF2 family id for the chip (the two Pico images are not interchangeable) or the RBL app header for the BK7231N,
  13. manifest-fry.json's screen_presets are the ones the firmware command accepts, and no other manifest has any.
 tools/update_fry_manifest.py writes manifest-fry.json from manifest.json and the files in boards/ at a flasher move.
+
+The released ESP8266 image (review C16-03). Everything a 0xE9 file with the version string could be is refused: the file must be the one the
+release published (RELEASE_ESP8266: sha256 from the release's own manifest.json, size from its asset list, set in the move commit by
+tools/refresh_esp8266_manifest_sha.py and EMPTY until then, which fails closed), no larger than the sketch area (0xFF000 bytes: a file
+that reaches 0x300000 would overwrite the LittleFS with the miner key), an eboot image at 0 and an app image at 0x1000 whose XOR
+checksums hold, whose app ends exactly at the end of the file, and whose size word and CRC (tools/elf2bin.py writes them into the first
+8 bytes of the irom0 text) are right, and it must carry "fw":"<version>","chip":"ESP8266" once, "Fry Firmware" and IMPROV, never set_wg.
 
 Round 8 (review C16) made the checks look INSIDE the files and at every key the dialog reads. Each failure line carries a tag:
  [json]    a manifest is not JSON the browser's JSON.parse accepts (NaN, Infinity, a BOM, a syntax error),
@@ -55,8 +62,10 @@ Round 8 (review C16) made the checks look INSIDE the files and at every key the 
  [erase]   new_install_prompt_erase is not the JSON boolean true (without it a board that does not answer Improv is ERASED),
  [wait]    new_install_improv_wait_time is not an integer in 1..120 (0 switches Improv, and with it the downgrade guard, off),
  [value]   funding_url is not an http(s) URL, or home_assistant_domain is not a plain domain name,
- [pin]     bootloader / partition table / boot_app0 / the BK7231N RBL is not the pinned file (sha256 of the published asset),
- [image]   an ESP image fails its own structure: segment walk, XOR checksum byte, appended SHA-256, no trailing bytes,
+ [pin]     bootloader / partition table / boot_app0 / the BK7231N RBL / the released ESP8266 image is not the pinned file (sha256 of the
+            published asset; the ESP8266 pin also has the size, and an unset pin fails),
+ [image]   an ESP image fails its own structure: segment walk, XOR checksum byte, appended SHA-256, no trailing bytes (ESP8266: both
+            images, the size word and the CRC, the size ceiling),
  [marker]  an image lacks what the real firmware carries (its version, "Fry Firmware", IMPROV, FRY+DISPLAY) or carries a lab build's
            serial provisioning command,
  [factory] the factory image of the OTA manifest is not the four parts merged at their offsets,
@@ -157,6 +166,13 @@ HELD_ESP8266 = {
                "sha256": "3f0c56c910bc16bd00ee6c08f6da3ed595b4d3ebe2e6cd7359bfb34aafe8f123"}],
 }
 ESP8266_PATHS = ("fw/hold/firmware-esp8266.bin", "fw/firmware-esp8266.bin")
+# The released ESP8266 image (fw/firmware-esp8266.bin) as the release published it: the sha256 is builds.esp8266.sha256 of the release's own
+# manifest.json, the size is that asset's size (never read from this tree). EMPTY until the move commit: tools/refresh_esp8266_manifest_sha.py
+# writes this line and the same line of release-fw.yml's flasher-assets job; an empty pin fails closed (review C16-03).
+RELEASE_ESP8266 = {"sha256": "81751ec43c949781f4593190a750b6e999e3300a69d6921705650181f301afc2", "size": 533808}  # the pin of the move (RELEASE-RUNBOOK.md section 5)
+ESP8266_MAX = 0xFF000  # the sketch area of eagle.flash.4m1m.ld (irom0 ends at 0x402FF000); the LittleFS starts at 0x300000
+ESP8266_APP = 0x1000   # the app image follows the eboot image at 0x1000 in the whole-flash image
+ESP8266_SLOTS = 0x1010  # tools/elf2bin.py writes (file size, CRC) into the first 8 bytes of the app's irom0 text, which starts here
 UF2_CATALOG = {  # chipFamily -> (path, UF2 family id, end of the chip's flash window)
     "RP2040": ("boards/fry-rp2040.uf2", 0xE48BFF56, 0x10200000),
     "RP2350": ("boards/fry-rp2350.uf2", 0xE48BFF59, 0x10400000),
@@ -244,7 +260,7 @@ PINNED = {
     "fw/boot_app0-esp32.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
     "fw/boot_app0-esp32c3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
     "fw/boot_app0-esp32s3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
-    "boards/fry-bk7231n-app.0x011000.rbl": "39fce1dec2be7453b4be13216ebf64aba4ac008d5c469de240b22c3799773822",
+    "boards/fry-bk7231n-app.0x011000.rbl": "91c4b26ed897eb49ad97b73e30e517b20d7e2982f8edde13312f5079102ef29c",
 }
 TOP_KEYS = {  # the keys each manifest must have (and may not exceed, beyond MANIFEST_OPTIONAL): the dialog reads exactly these
     "manifest.json": {"name", "version", "builds", "new_install_prompt_erase", "new_install_improv_wait_time"},
@@ -318,6 +334,59 @@ def esp_image_problem(data):
     return None
 
 
+def esp8266_segments(data, base):
+    """(offset of the checksum byte, the XOR the segments make with the 0xEF seed, problem) of the ESP8266 image whose header is at `base`
+    (8-byte header, then 8-byte segment headers, the checksum is the last byte of the 16-byte row after the last segment)."""
+    if len(data) < base + 8 or data[base] != 0xE9 or not 1 <= data[base + 1] <= 16:
+        return None, None, "has no ESP image header (0xe9, 1..16 segments) at 0x%x" % base
+    pos, check = base + 8, 0xEF
+    for i in range(data[base + 1]):
+        if pos + 8 > len(data):
+            return None, None, "segment %d header runs past the end of the file" % i
+        size = struct.unpack_from("<I", data, pos + 4)[0]
+        pos += 8
+        if pos + size > len(data):
+            return None, None, "segment %d (%d bytes) runs past the end of the %d-byte file" % (i, size, len(data))
+        check ^= xor_fold(data[pos:pos + size])
+        pos += size
+    at = pos + 15 - pos % 16
+    if at >= len(data):
+        return None, None, "ends before its checksum byte"
+    return at, check, None
+
+
+def esp8266_image_problem(data):
+    """None when `data` is a whole ESP8266 flash image as tools/elf2bin.py builds it: an eboot image at 0 and the app image at 0x1000,
+    each with its XOR checksum, the app ending exactly at the end of the file, below the sketch area ceiling, with the size word and the
+    CRC elf2bin writes over the whole file (the two words counted as zero, as the XOR and the CRC themselves were computed)."""
+    if len(data) > ESP8266_MAX:
+        return "is %d bytes, the sketch area ends at %d: it would run into the area behind it" % (len(data), ESP8266_MAX)
+    if len(data) < ESP8266_SLOTS + 8:
+        return "is %d bytes, too short for an eboot image and an app image at 0x%x" % (len(data), ESP8266_APP)
+    at, check, why = esp8266_segments(data, 0)
+    if why:
+        return "eboot image " + why
+    if data[at] != check or at >= ESP8266_APP:
+        return "eboot image: the checksum byte at 0x%x is 0x%02x, its segments XOR to 0x%02x (it must end before 0x%x)" % (at, data[at], check, ESP8266_APP)
+    zeroed = data[:ESP8266_SLOTS] + b"\0" * 8 + data[ESP8266_SLOTS + 8:]
+    at, check, why = esp8266_segments(zeroed, ESP8266_APP)
+    if why:
+        return "app image " + why
+    addr, size = struct.unpack_from("<II", data, ESP8266_APP + 8)
+    if addr != 0x40201010 or size < 8:
+        return "app image: its first segment is not the irom0 text at 0x40201010 (it is %d bytes at 0x%08x)" % (size, addr)
+    if zeroed[at] != check:
+        return "app image: the checksum byte at 0x%x is 0x%02x, its segments XOR to 0x%02x" % (at, zeroed[at], check)
+    if at + 1 != len(data):
+        return "app image ends at %d, the file is %d bytes (a file that is not exactly an eboot and an app)" % (at + 1, len(data))
+    word, crc = struct.unpack_from("<II", data, ESP8266_SLOTS)
+    if word != len(data):
+        return "app image: the size word is %d, the file is %d bytes" % (word, len(data))
+    if crc != crc32_mpeg2(zeroed):
+        return "app image: the CRC word is 0x%08x, the file's CRC is 0x%08x" % (crc, crc32_mpeg2(zeroed))
+    return None
+
+
 def marker_problems(data, token, needs, label):
     """Why `data` is not the released image `token` names: the token must occur exactly once, every marker of `needs` at least once,
     and the lab build's provisioning command never."""
@@ -334,13 +403,21 @@ def marker_problems(data, token, needs, label):
     return out
 
 
+_CRC_TABLE = []
+
+
 def crc32_mpeg2(data):
-    """CRC-32/MPEG-2 (poly 0x04C11DB7, init 0xFFFFFFFF, no reflection, no final xor): the RP2040 boot2 checksum."""
+    """CRC-32/MPEG-2 (poly 0x04C11DB7, init 0xFFFFFFFF, no reflection, no final xor): the RP2040 boot2 checksum, and the CRC that
+    elf2bin.py (eboot's crc8266) writes into an ESP8266 image."""
+    if not _CRC_TABLE:
+        for i in range(256):
+            c = i << 24
+            for _ in range(8):
+                c = ((c << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if c & 0x80000000 else (c << 1) & 0xFFFFFFFF
+            _CRC_TABLE.append(c)
     crc = 0xFFFFFFFF
     for byte in data:
-        crc ^= byte << 24
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if crc & 0x80000000 else (crc << 1) & 0xFFFFFFFF
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ _CRC_TABLE[(crc >> 24) ^ byte]
     return crc
 
 
@@ -514,9 +591,9 @@ def check_esp32_build(label, family, build, failures, version):
     return len(resolved)
 
 
-def check_esp8266_build(label, build, manifest_version, failures):
-    """The ESP8266 build is one whole-flash image at offset 0, either the pinned held 0.3.3 image under fw/hold/ (with its own
-    "version") or the released image under fw/."""
+def check_esp8266_build(label, build, manifest_version, failures, version, is_hold=False):
+    """After the ESP8266 unhold, manifest-hold.json serves the pinned held 0.3.3 image under fw/hold/ (with its own "version")
+    and the main manifests serve the pinned released image under fw/firmware-esp8266.bin."""
     resolved = read_parts(label, build, failures)
     parts = build.get("parts")
     if not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], dict) or parts[0].get("path") not in ESP8266_PATHS:
@@ -529,6 +606,9 @@ def check_esp8266_build(label, build, manifest_version, failures):
             if f.read(1) != b"\xe9":
                 failures.append("%s: %s is not an ESP image (it does not start with 0xe9)" % (label, path))
     if parts[0]["path"].startswith(HOLD_PREFIX):
+        if not is_hold:
+            failures.append("%s: after the ESP8266 unhold, main manifests must serve fw/firmware-esp8266.bin, not the held build %r"
+                            % (label, parts))
         if parts != HELD_ESP8266["parts"]:
             failures.append("%s: a build served from fw/hold/ must be the pinned held image %r, the manifest has %r"
                             % (label, HELD_ESP8266["parts"], parts))
@@ -536,10 +616,33 @@ def check_esp8266_build(label, build, manifest_version, failures):
             failures.append("%s: the held build must say \"version\": %r (the dialog compares the board against it), it says %r"
                             % (label, HELD_ESP8266["version"], build.get("version")))
     else:
-        failures.append("%s: while ESP8266 is held, the build must be the pinned held image %r (apply esp8266-unhold.patch to lift the hold)"
-                        % (label, HELD_ESP8266["parts"]))
+        if is_hold:
+            failures.append("%s: manifest-hold.json must serve the pinned held 0.3.3 image %r" % (label, HELD_ESP8266["parts"]))
         if build.get("version") not in (None, manifest_version):
             failures.append("%s: a released build says version %r, the manifest says %r" % (label, build.get("version"), manifest_version))
+        pin = RELEASE_ESP8266
+        pinned = re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]) is not None and pin["size"] > 0
+        if not pinned:
+            failures.append("[pin] %s: RELEASE_ESP8266 is not set. The flasher move pins the release image's sha256 (builds.esp8266.sha256 of the "
+                            "release's manifest.json) and size here and in release-fw.yml: python3 tools/refresh_esp8266_manifest_sha.py "
+                            "(RELEASE-RUNBOOK.md section 5)" % label)
+        for path, _off, abspath, size in resolved:
+            with open(abspath, "rb") as f:
+                data = f.read()
+            got = hashlib.sha256(data).hexdigest()
+            if pinned and (got != pin["sha256"] or len(data) != pin["size"]):
+                failures.append("[pin] %s: %s is not the pinned release image (sha256 %s, %d bytes; pinned %s, %d bytes). If the release really "
+                                "is this file, run tools/refresh_esp8266_manifest_sha.py with the release's manifest.json and asset size"
+                                % (label, path, got, len(data), pin["sha256"], pin["size"]))
+            problem = esp8266_image_problem(data)
+            if problem:
+                failures.append("[image] %s: %s %s" % (label, path, problem))
+            # a released image reports the version it was built as: src/esp8266/wifi_provisioning.cpp:121 prints "fw":"<FRY_FIRMWARE_VERSION>","chip":"ESP8266"
+            token = ('"fw":"%s","chip":"ESP8266"' % version).encode()
+            for msg in marker_problems(data, token, (b"Fry Firmware", b"IMPROV"), path):
+                failures.append("[marker] %s: %s" % (label, msg))
+            if data.count(token) != 1:
+                failures.append("[marker] %s: the version string comes from src/esp8266/wifi_provisioning.cpp:121 and is %s" % (label, token.decode()))
     return len(resolved)
 
 
@@ -649,7 +752,7 @@ def check_web_manifests(expected, failures):
                 if build.get("version") not in (None, manifest.get("version")):
                     failures.append("%s: build says version %r, the manifest says %r" % (label, build.get("version"), manifest.get("version")))
             elif family == "ESP8266":
-                checked += check_esp8266_build(label, build, manifest.get("version"), failures)
+                checked += check_esp8266_build(label, build, manifest.get("version"), failures, expected, is_hold=(name == "manifest-hold.json"))
             elif family in UF2_CATALOG or family == "BK7231N":
                 checked += check_catalog_build(label, family, build, failures, expected)
 
@@ -729,12 +832,10 @@ def main():
     if got_version != expected:
         failures.append(
             "flasher manifest says firmware_version=%r but the release is %r. Rebuild the assets "
-            "(docs/RELEASE-RUNBOOK.md, section 5; the published firmware-<env>.bin laid out as manifest_input/<env>/firmware.bin, "
-            "the held chips carried over from docs/flash/manifest-hold.json):\n"
+            "(docs/RELEASE-RUNBOOK.md, section 5; the published firmware-<env>.bin laid out as manifest_input/<env>/firmware.bin):\n"
             "    python3 tools/make_manifest.py --version %s --channel prod --envs esp32,esp32c3,esp32s3 \\\n"
             "        --include-env esp32s3 --release-base fw --build-dir manifest_input \\\n"
             "        --out docs/flash/fw/manifest.json --dist docs/flash/fw \\\n"
-            "        --ewt-out docs/flash/manifest.json --ewt-merge docs/flash/manifest-hold.json \\\n"
             "        --boot-app0 <copy of boot_app0.bin outside docs/flash/fw>"
             % (got_version, expected, expected))
 

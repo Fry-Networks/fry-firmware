@@ -59,52 +59,57 @@ test("only the dedicated previous-release manifest may downgrade: allow_downgrad
   assert.notEqual(hold.version, plain.version);
 });
 
-test("the three manifests describe the same ESP8266 build, version included", () => {
+test("manifest.json and manifest-fry.json describe the same ESP8266 build; it is not the hold manifest's", () => {
   const b = (m) => m.builds.find((x) => x.chipFamily === "ESP8266");
-  assert.deepEqual(b(plain), b(hold));
-  assert.deepEqual(b(fry), b(hold));
+  assert.deepEqual(b(plain), b(fry));
+  assert.notDeepEqual(b(plain).parts, b(hold).parts);
+  assert.equal(b(plain).version, undefined, "a released ESP8266 build needs no per-build version");
 });
 
-test("README, the page note and the runbook say what the dialog does for the held ESP8266", () => {
+test("README no longer describes a per-build version for ESP8266: nothing is held, the released build needs no field", () => {
   const readme = read(path.join(flashDir, "README.md")).replace(/\s+/g, " ");
-  const v = hold.version;
-  assert.ok(readme.includes(`The ESP8266 build in all three manifests carries \`"version": "${v}"\``), "README: field");
-  assert.ok(readme.includes(`only when the board answers the dialog's Improv version check (0.3.1 has no Improv code; 0.3.2 and 0.3.3 answer only while the board is still in setup mode, before Wi-Fi is stored)`), "README: scoped to a board that answers, and which ones do (C11 F1)");
-  assert.ok(readme.includes(`an ESP8266 on 0.3.2 in setup mode is asked "update to Fry Firmware ${v}" (not the manifest's 0.4.x)`), "README: prompt");
-  assert.ok(!/an ESP8266 on 0\.3\.1 is asked/.test(readme), "README: a 0.3.1 board cannot be asked anything (no Improv code)");
-  assert.ok(readme.includes(`one already on ${v} gets no Install / Update item`), "README: up to date");
-  assert.ok(readme.includes(`A board that does not answer within about 1.5 seconds (blank, an ESP8266 on 0.3.1, a 0.3.x one with Wi-Fi stored, or any board too busy to reply in time, a late answer is ignored) is offered Install, and its question names every version it may write: "install Fry Firmware 0.4.x (ESP8266: ${v})"`), "README: unknown chip names both");
-  // C14 F4: the no-answer Install says what it does not know
-  assert.ok(readme.includes('The dashboard ("Version not reported") and the confirm page add that the page cannot check that the board does not run something newer and that Install replaces whatever is on it.'), "README: the no-answer notice");
-  // C14 F2 / F3: a version it cannot read fails closed
-  assert.ok(readme.includes('a board that answers with no version, or with one that is not a semantic version ("garbage", "fry-0.4.36", "0.4"), gets no Install /\nUpdate / Erase User Data item either'.replace("\n", " ")), "README: unreadable version offers nothing");
-  assert.ok(readme.includes(`an ESP8266 that already runs ${v} is re-flashed with the same ${v}`), "README: the honest residual for a board that does not answer");
-  // C12 F1: the main buttons never downgrade, for any chip; C12 F2: the dedicated button is the way back and says Downgrade
-  assert.ok(readme.includes("The main buttons (`manifest.json`, `manifest-fry.json`) never downgrade, for any chip: a board that answers Improv with a version NEWER than the one the manifest installs for its chip"), "README: general no-downgrade rule");
-  assert.ok(readme.includes("gets no Install / Update / Erase User Data item, only \"This page holds ESP8266 at 0.3.3\" or \"This page installs 0.4.34\" and \"Your board runs 0.4.35, which is newer, so nothing is offered\"."), "README: what such a board is shown instead of an offer");
-  assert.ok(readme.includes(`The dedicated ${v} button is the way back and DOES downgrade, on purpose: \`manifest-hold.json\` says \`"allow_downgrade": true\`, so a board on a newer version is offered "Downgrade to ${v}", the confirm page asks "Do you want to downgrade to Fry Firmware ${v}?", says ${v} is OLDER than what the board runs, and writes ${v} (also over firmware newer than the page)`), "README: the way back");
-  assert.ok(readme.includes('A board that answered Improv with a chip a manifest has no build for (an ESP32 on the 0.3.3 button, a Pico W on the plain button) is offered nothing and told "This button has no firmware for <chip>"'), "README: no-build chips");
-  assert.ok(readme.includes("`tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over with the held build"), "README: merge");
+  assert.ok(!readme.includes("The ESP8266 build in all three manifests carries"), "README still describes the held build's version field");
+  assert.ok(!readme.includes("an ESP8266 on 0.3.1 is asked"), "README still describes the held prompt");
+  // C12 F1, F2, F3: the no-downgrade rule is general, the dedicated 0.3.3 button is the way back and says Downgrade, a chip with no build is told so
+  assert.ok(readme.includes("The main buttons (`manifest.json`, `manifest-fry.json`) never downgrade, for any chip: a board that answers Improv (0.3.1 has no Improv code; 0.3.2 and 0.3.3 answer only while the board is in setup mode, before Wi-Fi is stored) with a version NEWER than the one the manifest installs"), "README: general no-downgrade rule, and which 0.3.x boards answer Improv (C11 F1)");
+  assert.ok(readme.includes('The dedicated 0.3.3 button is the way back and DOES downgrade, on purpose: `manifest-hold.json` says `"allow_downgrade": true`, so a board on a newer version is offered "Downgrade to 0.3.3", the confirm page asks "Do you want to downgrade to Fry Firmware 0.3.3?", says 0.3.3 is OLDER than what the board runs, and writes 0.3.3 (also over firmware newer than the page)'), "README: the way back");
+  assert.ok(readme.includes('is offered nothing and told "This button has no firmware for <chip>"'), "README: no-build chips");
+  assert.ok(readme.includes('gets no Install / Update / Erase User Data item, only "This page installs 0.4.34" and "Your board runs 0.4.35, which is newer, so nothing is offered"'), "README: what such a board is shown instead of an offer");
+  // C14 F2 / F3 / F4: a late, unreadable or missing answer, in the README's words
+  assert.ok(readme.includes('a board that answers with no version, or with one that is not a semantic version ("garbage", "fry-0.4.36", "0.4"), gets no Install / Update / Erase User Data item either, only "This page cannot tell which version your board runs" (the guard fails closed)'), "README: an unreadable version offers nothing");
+  assert.ok(readme.includes('A board that does not answer within about 1.5 seconds (blank, 0.3.1, a 0.3.x one with Wi-Fi stored, or any board too busy to reply in time, a late answer is ignored) is offered the plain Install; the dashboard ("Version not reported") and the confirm page add that the page cannot check that the board does not run something newer and that Install replaces whatever is on it'), "README: the no-answer notice");
+  assert.ok(readme.includes("Versions are read as semantic versions (a leading v is allowed, \"0.4.35-rc1\" is below \"0.4.35\")"), "README: strict semver");
+  const html = read(path.join(flashDir, "index.html"));
+  assert.ok(!html.includes("names 0.3.3 for an ESP8266 on every button"), "the page still says the dialog names 0.3.3 on every button");
+});
+
+test("the runbook describes the unheld flasher move (C9 F1): ESP8266 is built like the other chips, no held-chip merge, the new gate and the sha cross-check", () => {
   const runbook = read(path.join(root, "docs/RELEASE-RUNBOOK.md")).replace(/\s+/g, " ");
-  assert.ok(runbook.includes(`the held ESP8266 build keeps its own \`"version": "${v}"\``), "runbook: field");
-  // C14 F1 (was C9 F6): the runbook's gate is the checker, the whole node suite and nothing hand-written that could drift from CI's
-  // script: the suite runs release-fw.yml's flasher-assets script itself on the tree, so the runbook no longer carries its own copy
-  assert.ok(runbook.includes("python3 tools/check_flasher_assets.py --expect-version X.Y.Z node --test test/flash/*.test.mjs"), "runbook gate: checker, then the node suite");
-  assert.ok(runbook.includes("`test/flash/release-fw-flasher-gate.test.mjs` runs it on this tree"), "runbook gate: the node suite runs CI's script");
-  assert.ok(!runbook.includes("the second block is a superset"), "runbook: the hand-written superset block is back");
-  assert.ok(!runbook.includes("which CI does not"), "runbook: stale claim that CI skips the held build's version");
-  // C10 F1: the runbook's account of the dialog is scoped to a board that answers Improv, and names the honest residual
-  assert.ok(runbook.includes("uses a build's version for a device of that chip when the board answers Improv"), "runbook: scoped to Improv");
-  assert.ok(runbook.includes('is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)"'), "runbook: unknown chip text");
-  assert.ok(runbook.includes(`an ESP8266 already on ${v} is then re-flashed with the same ${v}`), "runbook: residual for a board that does not answer");
-  // C14 F2 / F3 / F4: the runbook says what the dialog does with a late, unreadable or missing answer
-  assert.ok(runbook.includes("A board that does not answer Improv within about 1.5 s (blank, 0.3.1, a 0.3.x with Wi-Fi stored, or one too busy to reply in time) is offered Install"), "runbook: a late answer is treated as no answer");
-  assert.ok(runbook.includes("plus a line that the page cannot check that the board does not run something newer"), "runbook: the no-answer notice");
-  assert.ok(runbook.includes('A board that answers with a version that is not a semantic version (or none) is offered nothing: "This page cannot tell which version your board runs"'), "runbook: an unreadable version offers nothing");
-  assert.ok(runbook.includes("an ESP8266 on 0.3.2 (still in setup mode; 0.3.1 has no Improv code, and 0.3.2 / 0.3.3 answer only in setup mode) is asked \"update to Fry Firmware 0.3.3\""), "runbook: which boards answer Improv (C11 F1)");
-  assert.ok(!/an ESP8266 on 0\.3\.1 is asked/.test(runbook), "runbook: a 0.3.1 board cannot be asked anything");
-  assert.ok(runbook.includes("For ANY chip a board on a version newer than the one a main button installs for it gets no Install / Update / Erase User Data item"), "runbook: general no-downgrade rule (C12 F1)");
-  assert.ok(runbook.includes('The dedicated 0.3.3 button (`manifest-hold.json` carries `"allow_downgrade": true`) is the way back and does downgrade: "Downgrade to 0.3.3" / "Do you want to downgrade to Fry Firmware 0.3.3?"'), "runbook: the way back (C12 F2)");
-  // the gate says what it checks about allow_downgrade, and both gates do check both directions (flasher-gates-all-manifests.test.mjs M17)
-  assert.ok(runbook.includes("no allow_downgrade except on the hold manifest"), "runbook gate: allow_downgrade only on the hold manifest");
+  assert.ok(runbook.includes("--envs esp32,esp32c3,esp32s3,esp8266"), "runbook: esp8266 is not in --envs");
+  assert.ok(runbook.includes("Do NOT keep `--ewt-merge docs/flash/manifest-hold.json`"), "runbook: the merge warning is gone");
+  assert.ok(!runbook.includes("--ewt-out docs/flash/manifest.json --ewt-merge"), "runbook: the command still merges the held build");
+  assert.ok(runbook.includes("python3 tools/refresh_esp8266_manifest_sha.py --release-manifest"), "runbook: the ESP8266 release pin / sha step is gone");
+  assert.ok(runbook.includes("--release-size"), "runbook: the ESP8266 --release-size flag is gone");
+  assert.ok(runbook.includes("3. **Gate** (all of it must pass; paste the output):"), "runbook: gate wording");
+  assert.ok(runbook.includes("python3 tools/check_flasher_assets.py --expect-version X.Y.Z node --test test/flash/*.test.mjs python3 - <<'EOF'"), "runbook gate: checker, then the node suite, then the small fw/ builds assertion");
+  assert.ok(!runbook.includes('assert b["parts"] == held[b["chipFamily"]]'), "runbook: the held-parts assertion is still in the gate");
+  assert.ok(runbook.includes("sha256sum docs/flash/fw/firmware-esp8266.bin # must equal builds.esp8266.sha256 of the published release manifest.json (step 1)"), "runbook: sha256 cross-check");
+  assert.ok(!runbook.includes("the held ESP8266 build keeps its own"), "runbook step 4 still describes the held build's version");
+  assert.ok(runbook.includes('`manifest-hold.json` keeps `"version": "0.3.3"` (top level and on its build) and `"allow_downgrade": true`, so the dedicated "Connect & Flash 0.3.3 (ESP8266)" button is the way back and downgrades on purpose: "Downgrade to 0.3.3"'), "runbook step 4: the way back says Downgrade (C12 F2)");
+  assert.ok(!runbook.includes("not blocked by the dialog's no-downgrade rule"), "runbook step 4: the stale 'not blocked by the no-downgrade rule' claim is back");
+  // the runbook no longer carries a hand-written copy of the workflow's script (C13 F1, C14 F1): the node suite runs CI's script itself on the
+  // tree (release-fw-flasher-gate.test.mjs) and runs the runbook's own block (release-runbook-gate.test.mjs); the released-image assertions
+  // live in the workflow script only
+  assert.ok(!/import json, os\b/.test(read(path.join(root, "docs/RELEASE-RUNBOOK.md"))), "runbook: a hand-written gate block that imports too little is back (C13 F1)");
+  const yml = read(path.join(root, ".github/workflows/release-fw.yml"));
+  // F5 (C11): the assertion message names the file the version string comes from; F7 (C11): the manifests' sha256 is checked; C12 F2: allow_downgrade
+  for (const line of [
+    '"%s: ESP8266 is not served at fw/firmware-esp8266.bin (still the held parts?): %r"',
+    '[marker] %s: the version string comes from src/esp8266/wifi_provisioning.cpp:121',
+    '"%s: the ESP8266 sha256 is not the hash of fw/firmware-esp8266.bin"',
+    'need(m.get("allow_downgrade") is True, "manifest-hold.json lost allow_downgrade")',
+    'need("allow_downgrade" not in m, "%s carries allow_downgrade" % n)',
+  ]) {
+    assert.ok(yml.includes(line), line);
+  }
 });

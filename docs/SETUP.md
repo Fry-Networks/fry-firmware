@@ -29,7 +29,7 @@ Firefox and Safari do not implement Web Serial and will not work.
 
 1. Plug the board in.
 2. Find your board among the cards under **Supported boards**. There is no board menu: the page detects the chip over USB.
-3. Click **Connect & Flash** (ESP32, ESP32-S3, ESP32-C3 and ESP8266, which is installed at 0.3.3) and choose the serial port in the browser prompt.
+3. Click **Connect & Flash** (ESP32, ESP32-S3, ESP32-C3 and ESP8266) and choose the serial port in the browser prompt.
    For a Pico W / Pico 2 W, a BK7231N, or to pick a CYD / ESP32-S3 screen, click **Connect & Flash (all boards)** instead.
 4. Wait for the install dialog to say `Installation complete!` and press **Next**. On **Connect & Flash (all boards)** an ESP32 or
    ESP32-S3 shows **Select your screen** instead of that message (the first option, "Keep current screen setting", changes nothing;

@@ -41,11 +41,11 @@ test("manifest-hold.json keeps ESP8266 on 0.3.3 and its sha256 matches the file"
   assert.equal(createHash("sha256").update(bytes).digest("hex"), b.parts[0].sha256);
 });
 
-test("docs/flash/manifest.json ESP8266 build still points at the fw/hold part", () => {
+test("docs/flash/manifest.json ESP8266 build points at the release part, not the fw/hold part", () => {
   const m = JSON.parse(read(path.join(flashDir, "manifest.json")));
   const b = m.builds.find((x) => x.chipFamily === "ESP8266");
   assert.ok(b, "ESP8266 build missing");
-  assert.deepEqual(b.parts.map((p) => p.path), ["fw/hold/firmware-esp8266.bin"]);
+  assert.deepEqual(b.parts.map((p) => p.path), ["fw/firmware-esp8266.bin"]);
 });
 
 test("every <img> src in docs/flash/index.html board cards exists in docs/flash/img and is non-empty", () => {

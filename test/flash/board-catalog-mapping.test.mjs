@@ -146,15 +146,17 @@ test("the three ESP32-family builds are distinct images (no build points at anot
   assert.deepEqual(ids, [0x0000, 0x0005, 0x0009]);
 });
 
-// ---- the bytes: ESP8266 (held) ------------------------------------------------------------------------------------------
-test("ESP8266: the same single whole-flash image from all three manifests, an ESP image at offset 0 under fw/hold/", () => {
-  const builds = [PLAIN, HOLD, FRY].map((m) => buildOf(m, "ESP8266"));
-  for (const b of builds) assert.deepEqual(b.parts, builds[0].parts);
-  const [p] = builds[0].parts;
-  assert.equal(builds[0].parts.length, 1);
+// ---- the bytes: ESP8266 (the current release; the 0.3.3 image only behind the dedicated button) ------------------------------
+test("ESP8266: manifest.json and manifest-fry.json list the same single whole-flash release image at offset 0; only manifest-hold.json has the 0.3.3 image", () => {
+  const [a, b] = [PLAIN, FRY].map((m) => buildOf(m, "ESP8266"));
+  assert.deepEqual(a.parts, b.parts);
+  const [p] = a.parts;
+  assert.equal(a.parts.length, 1);
   assert.equal(p.offset, 0);
-  assert.equal(p.path, "fw/hold/firmware-esp8266.bin");
+  assert.equal(p.path, "fw/firmware-esp8266.bin");
   assert.equal(bytes(p.path)[0], 0xe9);
+  const [h] = buildOf(HOLD, "ESP8266").parts;
+  assert.equal(h.path, "fw/hold/firmware-esp8266.bin");
   assert.equal(MANIFESTS[HOLD].builds.length, 1, "manifest-hold.json serves ESP8266 only");
 });
 

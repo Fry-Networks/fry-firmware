@@ -2,13 +2,12 @@
 // What the page tells people must match what the buttons do:
 //  - the screen-preset chooser exists only for the button whose manifest carries screen_presets (manifest-fry.json), and the
 //    preset names printed on the page are the ones that manifest offers;
-//  - while ESP8266 is held back, every button installs the held release on that chip, so the page says so (card, note, version
-//    line) with the version read from manifest-hold.json; once the parts move out of fw/hold/ the held-chip wording must go;
+//  - ESP8266 is served at the current release (the unhold commit): no held-chip wording on the page, and a one-line note that the
+//    dedicated button installs the previous release (0.3.3, read from manifest-hold.json);
 //  - the BK7231N pictures are illustrations, and no unsupported chip (CH32V003) is implied anywhere.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -200,87 +199,37 @@ test("#otherBoards does not claim the board files are on the releases page; it s
   assert.ok(!/release files from the GitHub releases page/.test(readme), "README repeats the false claim");
 });
 
-// ---- held ESP8266 ------------------------------------------------------------------------------------------------------
+// ---- ESP8266 (served at the current release; the 0.3.3 image only behind the dedicated button) ---------------------------------
 const esp8266 = plain.builds.find((b) => b.chipFamily === "ESP8266");
-const held = esp8266.parts.every((p) => p.path.startsWith("fw/hold/"));
 
-test("ESP8266 wording matches whether the chip is still held (manifest.json parts under fw/hold/)", () => {
+test("ESP8266 wording: no held-chip text on the page, the card is plain, the dedicated 0.3.3 button is explained", () => {
+  assert.ok(!esp8266.parts.some((p) => p.path.startsWith("fw/hold/")), "manifest.json still lists the ESP8266 parts under fw/hold/");
   const note = notes.find((n) => n.startsWith("ESP8266?")) ?? "";
-  if (held) {
-    assert.equal(hold.version, "0.3.3", "update this test and the page text together when the held version changes");
-    assert.ok(cards.esp8266.includes(`installs ${hold.version} (held here on purpose)`), cards.esp8266);
-    assert.ok(note.includes(`This flasher installs ${hold.version} on ESP8266 (held here on purpose), from every button on this page`), note);
-    assert.ok(!/0\.4 is not out/.test(html), "0.4 for ESP8266 is released; this flasher holds the chip back on purpose");
-    assert.ok(note.includes("is for the other boards"), note);
-    // what the dialog does is scoped to what it can know (C10 F1): the held build carries its own version (esp8266-build-version.test.mjs),
-    // and the dialog uses it only when the board answers Improv; without an answer the chip is unknown when the question is written
-    assert.ok(note.includes(`The other two buttons never downgrade: when the install dialog can read what the board runs and it is newer than the version the page installs for it (an ESP8266 on a version after ${hold.version}, one on ${hold.version} is simply up to date; any other board on a release newer than this page's), it offers no Update and says so`), note);
-    assert.ok(note.includes("When it cannot read it (a blank board, a 0.3.x one that does not answer, or a board that takes more than about 1.5 seconds to answer), its question names both versions, such as") &&
-      new RegExp(`such as .install Fry Firmware 0\\.4\\.x \\(ESP8266: ${hold.version.replace(/\./g, "\\.")}\\).: for an ESP8266, read that as ${hold.version.replace(/\./g, "\\.")}, and any other board gets the first version, and the dialog adds that this page cannot check whether the board runs something newer\. A board that answers with a version that is not a plain version number gets no offer at all, and a line saying so`).test(note), note);
-    // C12 F2: the dedicated button is the way back and DOES downgrade, and the page says so plainly, in the words the dialog uses
-    assert.ok(note.includes(`This button is the dedicated ESP8266 one and the way back: it installs ${hold.version} even over newer firmware, and the dialog then says "Downgrade to ${hold.version}" and that ${hold.version} is older than what the board runs`), note);
-    assert.ok(!note.includes("always installs"), "the old 'always installs' claim is back");
-    assert.equal(hold.allow_downgrade, true, "manifest-hold.json must say allow_downgrade: true, or the dialog would call the way back an update");
-    assert.ok(dialogBundle.includes("Downgrade to ${this._targetVersion}"), "the vendored dialog has no 'Downgrade to' wording");
-    assert.ok(!/names 0\.3\.3 for an ESP8266 on every button/.test(html), "the over-claim 'the dialog names 0.3.3 for an ESP8266 on every button' is back");
-    assert.ok(script.includes('(ESP8266: v${held})'), "version line must name the ESP8266 version");
-  } else {
-    // ESP8266 moved to the current release: none of the held-chip wording may remain.
-    assert.ok(!note && !/0\.4 is not out|held here on purpose|from every button on this page|ESP8266: v/.test(html), "held-chip wording left behind after ESP8266 moved off fw/hold/");
-  }
+  const withoutButton = html.replace(/Connect &amp; Flash 0\.3\.3 \(ESP8266\)/g, "");
+  assert.ok(!/0\.4 is not out|held here on purpose|from every button on this page|ESP8266: v|heldEsp8266Version/.test(withoutButton), "held-chip wording left behind");
+  assert.ok(!/installs 0\.3\.3 on ESP8266|installs 0\.3\.3 \(held|from every button on this page/.test(withoutButton), "the held-chip claim 'installs 0.3.3 on every button' is back");
+  assert.ok(!/installs 0\.3\.3|held here/.test(cards.esp8266), cards.esp8266);
+  assert.ok(note.includes("Connect & Flash installs the current firmware on an ESP8266 like on every other board"), note);
+  // C12 F1: the other two buttons never downgrade; C12 F2: the dedicated button is the way back and says what it does, in the dialog's own words
+  assert.ok(note.includes("The other two Connect & Flash buttons never downgrade: when the install dialog can read what the board runs and it is newer than the version this page installs for it (a board already on a release newer than this page's), it offers no Update and says so"), note);
+  assert.ok(note.includes(`The button below installs the previous release, ${hold.version}, and is the way back: it installs ${hold.version} even over newer firmware, and the dialog then says "Downgrade to ${hold.version}" and that ${hold.version} is older than what the board runs`), note);
+  // C14 F2-F4: what the dialog does with an unreadable, missing or late version is on the page too, in plain words
+  assert.ok(note.includes("A board that answers with something that is not a plain version number gets no offer and a line saying so, and one that does not answer within about 1.5 seconds gets the plain Install with a line that this page cannot check whether it runs something newer"), note);
+  assert.equal(hold.allow_downgrade, true, "manifest-hold.json must say allow_downgrade: true, or the dialog would call the way back an update");
+  assert.ok(dialogBundle.includes("Downgrade to ${this._targetVersion}"), "the vendored dialog has no 'Downgrade to' wording");
+  assert.equal(hold.version, "0.3.3");
+  assert.ok(!script.includes("heldEsp8266Version"), "the held-version helper is still on the page");
+  assert.ok(script.includes("`Fry firmware v${manifest.version} — plug the board in and press Connect & Flash.`"), "version line");
 });
 
-// Run the page's own helper with stubs: the version line only mentions ESP8266 while the parts are held, and a failing or
-// missing hold manifest never breaks the line.
-const helper = /async function heldEsp8266Version\(timeoutMs = 4000\) \{[\s\S]*?\n\}\n/.exec(script)?.[0];
-const runHelper = async ({ manifest, fetchImpl, timeoutMs }) => {
-  const ctx = { manifest, document: { baseURI: "https://example.test/flash/" }, URL, String, fetch: fetchImpl, AbortController, setTimeout, clearTimeout };
-  return vm.runInNewContext(`${helper}\nheldEsp8266Version(${timeoutMs ?? ""})`, ctx);
-};
-const okFetch = (version) => async (u) => { assert.equal(String(u), "https://example.test/flash/manifest-hold.json"); return { ok: true, json: async () => ({ version }) }; };
-
-test("heldEsp8266Version: held parts -> the hold manifest version", async () => {
-  assert.ok(helper, "helper not found in the inline script");
-  const manifest = { builds: [{ chipFamily: "ESP32", parts: [{ path: "fw/firmware-esp32.bin" }] }, { chipFamily: "ESP8266", parts: [{ path: "fw/hold/firmware-esp8266.bin" }] }] };
-  assert.equal(await runHelper({ manifest, fetchImpl: okFetch("0.3.3") }), "0.3.3");
-});
-
-test("heldEsp8266Version: parts moved off fw/hold/, no ESP8266 build, hold fetch failing or non-ok -> empty (no wording)", async () => {
-  const moved = { builds: [{ chipFamily: "ESP8266", parts: [{ path: "fw/firmware-esp8266.bin" }] }] };
-  const none = { builds: [{ chipFamily: "ESP32", parts: [{ path: "fw/firmware-esp32.bin" }] }] };
-  const heldM = { builds: [{ chipFamily: "ESP8266", parts: [{ path: "fw/hold/firmware-esp8266.bin" }] }] };
-  const never = async () => { throw new Error("must not fetch"); };
-  assert.equal(await runHelper({ manifest: moved, fetchImpl: never }), "");
-  assert.equal(await runHelper({ manifest: none, fetchImpl: never }), "");
-  assert.equal(await runHelper({ manifest: heldM, fetchImpl: async () => { throw new Error("offline"); } }), "");
-  assert.equal(await runHelper({ manifest: heldM, fetchImpl: async () => ({ ok: false, json: async () => ({}) }) }), "");
-  assert.equal(await runHelper({ manifest: { builds: "garbage" }, fetchImpl: never }), "");
-});
-
-test("heldEsp8266Version: a stalled hold-manifest fetch is cut off after the timeout (it delays the version line by at most that long)", async () => {
-  const heldM = { builds: [{ chipFamily: "ESP8266", parts: [{ path: "fw/hold/firmware-esp8266.bin" }] }] };
-  let signal;
-  const stalled = (_u, init) => new Promise((_res, rej) => { signal = init.signal; init.signal.addEventListener("abort", () => rej(new Error("aborted"))); });
-  const t0 = Date.now();
-  assert.equal(await runHelper({ manifest: heldM, fetchImpl: stalled, timeoutMs: 40 }), "");
-  assert.ok(Date.now() - t0 < 1500, "the stalled fetch was not cut off");
-  assert.ok(signal && signal.aborted, "the fetch got no abort signal");
-  // a fast answer is not cut off, and the page's default is a few seconds, not zero
-  assert.equal(await runHelper({ manifest: heldM, fetchImpl: okFetch("0.3.3"), timeoutMs: 40 }), "0.3.3");
-  assert.match(script, /async function heldEsp8266Version\(timeoutMs = (\d+)\)/);
-  assert.ok(Number(/timeoutMs = (\d+)/.exec(script)[1]) >= 1000);
-  // the comment says what is true: the fetch can delay the line (up to the timeout), it does not "never" hold it back
-  assert.ok(html.includes("so a stalled request delays the version line by at most that long"), "comment above heldEsp8266Version");
-  assert.ok(!/can never hold the version line back/.test(html), "the 'never' claim is back");
-});
-
-test("README intro: all three buttons load the Fry web flasher, each manifest has its own role, ESP8266 is held on every button", () => {
+test("README intro: all three buttons load the Fry web flasher, each manifest has its own role, ESP8266 is served at the release by the two ESP buttons", () => {
   const readme = readFileSync(path.join(flashDir, "README.md"), "utf8").replace(/\s+/g, " ");
   const head = readme.slice(0, readme.indexOf("## Boards that are not flashed"));
   assert.ok(head.includes("All three install buttons load the Fry web flasher vendored under"), head);
   assert.ok(head.includes("The button's manifest decides what it installs"), head);
   assert.ok(head.includes("`manifest-hold.json`: ESP8266 only (the dedicated 0.3.3 button)"), head);
-  assert.ok(head.includes("this flasher installs 0.3.3 on an ESP8266 from every button"), head);
+  assert.ok(/ESP8266 is not held any more: `manifest\.json` and `manifest-fry\.json` list `fw\/firmware-esp8266\.bin`, the current release image/.test(readme), "README: ESP8266 paragraph");
+  assert.ok(!/ESP8266 is held at/.test(readme), "README: stale held paragraph");
   // the stale reading (only manifest-hold.json serves ESP8266) must not be back
   assert.ok(!/served by `?manifest-hold\.json`?/.test(readme), "stale 'served by manifest-hold.json'");
   // the manifests it names are the ones the page's three buttons use, and the ESP8266 part is the same file in all three
@@ -288,8 +237,8 @@ test("README intro: all three buttons load the Fry web flasher, each manifest ha
   assert.deepEqual(used, ["manifest.json", "manifest-hold.json", "manifest-fry.json"]);
   for (const m of used) assert.ok(head.includes(`\`${m}\``), `README intro does not name ${m}`);
   const e = (m) => JSON.stringify(json(m).builds.find((b) => b.chipFamily === "ESP8266").parts);
-  assert.equal(e("manifest.json"), e("manifest-hold.json"));
-  assert.equal(e("manifest-fry.json"), e("manifest-hold.json"));
+  assert.equal(e("manifest.json"), e("manifest-fry.json"));
+  assert.notEqual(e("manifest.json"), e("manifest-hold.json"), "the release image must not be the held one");
 });
 
 // ---- BK7231N / unsupported chips ----------------------------------------------------------------------------------------

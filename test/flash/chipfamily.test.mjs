@@ -105,7 +105,7 @@ test("every manifest build chipFamily is reached by the autodetect mapping", () 
   }
 });
 
-test("ESP8266 is served by manifest-hold.json with intact, checksummed parts", () => {
+test("manifest-hold.json keeps the 0.3.3 ESP8266 parts intact and checksummed; manifest.json serves the release image", () => {
   assert.equal(hold.builds.length, 1);
   const [build] = hold.builds;
   assert.equal(build.chipFamily, BOARD_LABELS.esp8266);
@@ -116,9 +116,10 @@ test("ESP8266 is served by manifest-hold.json with intact, checksummed parts", (
     assert.equal(sha256(part.path), part.sha256, `sha256 mismatch for ${part.path}`);
   }
   const main = manifest.builds.find((b) => b.chipFamily === "ESP8266");
-  assert.deepEqual(main.parts.map((p) => [p.path, p.offset, p.sha256]),
-    build.parts.map((p) => [p.path, p.offset, p.sha256]),
-    "manifest.json must list the same ESP8266 parts as the hold manifest");
+  // the unhold: manifest.json serves the release image, the hold manifest keeps the 0.3.3 image
+  assert.deepEqual(main.parts.map((p) => [p.path, p.offset]), [["fw/firmware-esp8266.bin", 0]]);
+  assert.equal(sha256(main.parts[0].path), main.parts[0].sha256, "sha256 mismatch for the release ESP8266 image");
+  // that the release image is not the held 0.3.3 image is asserted in esp8266-released-image.test.mjs
 });
 
 test("the mismatch message tells the user to pick a label that exists in the menu", () => {

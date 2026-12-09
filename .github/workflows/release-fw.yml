@@ -154,13 +154,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Flasher assets are consistent and the held chips stay on their held parts
+      - name: Flasher assets are consistent and ESP8266 is served at the release image
         env:
           # THE VERSION THE FLASHER MAY SERVE (review C16-12). Both gates below take their expectation from here, never from the manifests
           # they guard. It is not the tag: this job runs on `fw-v*` tags, and the flasher legitimately lags the tag (it moves only after the
           # canary, RELEASE-RUNBOOK.md section 5). Change it in the flasher move commit, together with the files, the PINNED/PIN tables and
           # the manifests; test/flash/release-fw-flasher-gate.test.mjs pins that it equals docs/flash/manifest.json's version.
-          FLASHER_VERSION: "0.4.34"
+          FLASHER_VERSION: "0.4.35"
         run: |
           set -eu
           python3 tools/check_flasher_assets.py --expect-version "$FLASHER_VERSION"
@@ -170,7 +170,12 @@ jobs:
           # the version the flasher may serve: committed in the job's env (FLASHER_VERSION), changed in the flasher move commit. NOT read from the
           # manifests it guards (review C16-12: a gate that takes its expectation from the file it checks checks nothing about the version)
           FLASHER = os.environ.get("FLASHER_VERSION", "")
-          # the release the ESP8266 is held at: the same pin as tools/check_flasher_assets.py (HELD_ESP8266); change both with the three manifests
+          # the release image of ESP8266 (fw/firmware-esp8266.bin), as the release published it: sha256 from the release's own manifest.json
+          # (builds.esp8266.sha256), size from its asset list, never read from this tree. EMPTY until the flasher move commit, which sets it
+          # here and in tools/check_flasher_assets.py with tools/refresh_esp8266_manifest_sha.py; empty fails closed (review C16-03)
+          RELEASE_ESP8266 = {"sha256": "81751ec43c949781f4593190a750b6e999e3300a69d6921705650181f301afc2", "size": 533808}  # the pin of the move
+          # the way back: manifest-hold.json and its 0.3.3 image under fw/hold/, pinned like tools/check_flasher_assets.py's HELD_ESP8266; they stay
+          # untouched after the unhold, and the two main manifests serve the released image fw/firmware-esp8266.bin instead
           HELD = {"version": "0.3.3", "parts": [{"path": "fw/hold/firmware-esp8266.bin", "offset": 0,
                   "sha256": "3f0c56c910bc16bd00ee6c08f6da3ed595b4d3ebe2e6cd7359bfb34aafe8f123"}]}
           CHIPS = {"ESP32": ("esp32", 0x1000, 0), "ESP32-C3": ("esp32c3", 0, 5), "ESP32-S3": ("esp32s3", 0, 9)}  # suffix, bootloader offset, image chip id
@@ -191,7 +196,7 @@ jobs:
               "fw/boot_app0-esp32.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
               "fw/boot_app0-esp32c3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
               "fw/boot_app0-esp32s3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
-              "boards/fry-bk7231n-app.0x011000.rbl": "39fce1dec2be7453b4be13216ebf64aba4ac008d5c469de240b22c3799773822",
+              "boards/fry-bk7231n-app.0x011000.rbl": "91c4b26ed897eb49ad97b73e30e517b20d7e2982f8edde13312f5079102ef29c",
           }
           TOP = {"manifest.json": {"name", "version", "builds", "new_install_prompt_erase", "new_install_improv_wait_time"}}
           TOP["manifest-fry.json"] = TOP["manifest.json"] | {"screen_presets"}
@@ -320,14 +325,59 @@ jobs:
 
 
           def crc2(b):
-              # CRC-32/MPEG-2, the RP2040 boot2 checksum
+              # CRC-32/MPEG-2, table driven: the RP2040 boot2 checksum, and the CRC elf2bin.py writes into an ESP8266 image
+              t = []
+              for i in range(256):
+                  c = i << 24
+                  for _ in range(8):
+                      c = ((c << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if c & 0x80000000 else (c << 1) & 0xFFFFFFFF
+                  t.append(c)
               c = 0xFFFFFFFF
               for x in b:
-                  c ^= x << 24
-                  for _ in range(8):
-                      c = (c << 1) ^ 0x04C11DB7 if c & 0x80000000 else c << 1
-                      c &= 0xFFFFFFFF
+                  c = ((c << 8) & 0xFFFFFFFF) ^ t[(c >> 24) ^ x]
               return c
+
+
+          def walk8266(d, base):
+              # (checksum offset, XOR of the segments seeded 0xEF) of the ESP8266 image whose header is at base, or (None, why)
+              if len(d) < base + 8 or d[base] != 0xE9 or not 1 <= d[base + 1] <= 16:
+                  return None, "has no ESP image header at 0x%x" % base
+              pos, x = base + 8, 0xEF
+              for _ in range(d[base + 1]):
+                  if pos + 8 > len(d):
+                      return None, "runs out inside a segment header"
+                  n = int.from_bytes(d[pos + 4:pos + 8], "little")
+                  pos += 8
+                  if pos + n > len(d):
+                      return None, "has a segment that runs past the end of the file"
+                  x ^= xorall(d[pos:pos + n])
+                  pos += n
+              c = pos + 15 - pos % 16
+              return (c, x) if c < len(d) else (None, "ends before its checksum byte")
+
+
+          def image8266(d):
+              # a whole ESP8266 flash image as elf2bin.py builds it: eboot image at 0, app image at 0x1000, below the sketch area ceiling
+              if len(d) > 0xFF000:
+                  return "is %d bytes, the sketch area ends at 1044480" % len(d)
+              if len(d) < 0x1018:
+                  return "is %d bytes, too short for an eboot image and an app image at 0x1000" % len(d)
+              c, x = walk8266(d, 0)
+              if c is None:
+                  return "eboot image " + x
+              if d[c] != x or c >= 0x1000:
+                  return "eboot image has a wrong checksum byte, or ends after 0x1000"
+              z = d[:0x1010] + bytes(8) + d[0x1018:]  # the size word and the CRC are counted as zero in the XOR and in the CRC
+              c, x = walk8266(z, 0x1000)
+              if c is None:
+                  return "app image " + x
+              if int.from_bytes(d[0x1008:0x100C], "little") != 0x40201010 or int.from_bytes(d[0x100C:0x1010], "little") < 8:
+                  return "app image: the first segment is not the irom0 text at 0x40201010"
+              if z[c] != x or c + 1 != len(d):
+                  return "app image has a wrong checksum byte, or does not end exactly at the end of the file"
+              if int.from_bytes(d[0x1010:0x1014], "little") != len(d) or int.from_bytes(d[0x1014:0x1018], "little") != crc2(z):
+                  return "app image: the size word or the CRC word is wrong"
+              return None
 
 
           def uf2(label, part, fam):
@@ -403,12 +453,29 @@ jobs:
                   if fam in CHIPS:
                       esp32(label, fam, b)
                       need(b.get("version") in (None, m["version"]), "%s: build version %r" % (label, b.get("version")))
-                  elif fam == "ESP8266":
-                      # while held, the ESP8266 is the pinned 0.3.3 image under fw/hold/ in every manifest, with its own "version"
-                      need(b.get("parts") == HELD["parts"] and b.get("version") == HELD["version"], "%s is not the pinned held build %r" % (label, HELD))
+                  elif fam == "ESP8266" and n == "manifest-hold.json":
+                      # the way back: the pinned 0.3.3 image under fw/hold/ with its own "version"
+                      need(b.get("parts") == HELD["parts"] and b.get("version") == HELD["version"], "%s is not the pinned way back %r" % (label, HELD))
                       data = raw(HELD["parts"][0]["path"], label)
                       shaok(label, HELD["parts"][0], data)
                       need(data is not None and data[:1] == b"\xe9", "%s: the held image is not an ESP image" % label)
+                  elif fam == "ESP8266":
+                      # released: the one whole-flash image, no version of its own, not the held bytes, and the release's own image
+                      need(b.get("parts") != HELD["parts"] and [p.get("path") for p in b.get("parts") or []] == ["fw/firmware-esp8266.bin"], "%s: ESP8266 is not served at fw/firmware-esp8266.bin (still the held parts?): %r" % (label, b.get("parts")))
+                      need(b.get("version", m["version"]) == m["version"], "%s: a released build carries no other version" % label)
+                      released = raw("fw/firmware-esp8266.bin", label)
+                      need(released is not None and hashlib.sha256(released).hexdigest() != HELD["parts"][0]["sha256"], "%s: fw/firmware-esp8266.bin carries the bytes of the held file %s" % (label, HELD["parts"][0]["path"]))
+                      if released is not None and b.get("parts"):
+                          # the bytes the dialog downloads must be the bytes the manifest hashes (tools/refresh_esp8266_manifest_sha.py writes this field)
+                          need(hashlib.sha256(released).hexdigest() == b["parts"][0].get("sha256"), "%s: the ESP8266 sha256 is not the hash of fw/firmware-esp8266.bin" % label)
+                          need(b["parts"][0].get("offset") == 0, "%s: the ESP8266 image is flashed at offset 0" % label)
+                          need(re.fullmatch(r"[0-9a-f]{64}", RELEASE_ESP8266["sha256"]) is not None and RELEASE_ESP8266["size"] > 0, "[pin] %s: RELEASE_ESP8266 is not set (tools/refresh_esp8266_manifest_sha.py sets it in the move commit)" % label)
+                          need(hashlib.sha256(released).hexdigest() == RELEASE_ESP8266["sha256"] and len(released) == RELEASE_ESP8266["size"], "[pin] %s: fw/firmware-esp8266.bin is not the pinned release image" % label)
+                          why = image8266(released)
+                          need(why is None, "[image] %s: fw/firmware-esp8266.bin %s" % (label, why))
+                          # the version string the firmware prints: src/esp8266/wifi_provisioning.cpp:121, "fw":"<FRY_FIRMWARE_VERSION>","chip":"ESP8266"
+                          markers("%s fw/firmware-esp8266.bin" % label, released, b'"fw":"%s","chip":"ESP8266"' % FLASHER.encode(), [b"Fry Firmware", b"IMPROV"])
+                          need(released.count(b'"fw":"%s","chip":"ESP8266"' % FLASHER.encode()) == 1, "[marker] %s: the version string comes from src/esp8266/wifi_provisioning.cpp:121 and is \"fw\":\"%s\",\"chip\":\"ESP8266\"" % (label, FLASHER))
                   elif fam in UF2:
                       uf2(label, (b.get("parts") or [{}])[0], fam)
                   elif fam == "BK7231N":
@@ -444,7 +511,7 @@ jobs:
                   need(flash == fac, "[factory] %s: %s is not the four parts merged at their offsets (0xff between)" % (env, f["url"]))
           if bad:
               raise SystemExit("flasher gate FAILED:\n  - " + "\n  - ".join(bad))
-          print("held:", held, "at", hold["version"], "- served:", main["version"], "- manifests:", sorted(manifests))
+          print("esp8266: served at fw/firmware-esp8266.bin, which reports", main["version"], "- way back:", held, "at", hold["version"], "- manifests:", sorted(manifests))
           EOF
 
   release:

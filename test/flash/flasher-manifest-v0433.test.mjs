@@ -15,16 +15,16 @@ const flashDir = path.resolve(here, "../../docs/flash");
 const json = (p) => JSON.parse(readFileSync(path.join(flashDir, p), "utf8"));
 const sha = (p) => createHash("sha256").update(readFileSync(path.join(flashDir, p))).digest("hex");
 
-const VERSION = "0.4.34";
+const VERSION = "0.4.35";
 
-// The release contract: sha256 of the assets published on the fw-v0.4.33 release (its manifest.json).
+// The release contract: sha256 of the assets published on the fw-v0.4.35 release (its manifest.json).
 const RELEASE = {
-  esp32: { app: "76408901d5327dcd763a1a2dfbd0ad8cea2ce9ea46ebde95c015b0342d7d94aa",
-           factory: "4c75c1837dc499fb9dedeefa6062f0d6f0b1460bedb2f552245f04fd8a5ef040" },
-  esp32c3: { app: "eb921be10164ae77d81e00fea67eb1148ce506942952732445fc6bcaddb2bd29",
-             factory: "b1d57f530e341f6e22cdf0d2d1084e42496237d0af198b58c699ceb466b4b843" },
-  esp32s3: { app: "1998a6ab4abc8b8f0417eb788b3f412daa87afb0fed8ab46592f0159d110338a",
-             factory: "0bc802e9d0db7b5e486644c012afea4c879b8fcc108d2f1bcc60049d32096410" },
+  esp32: { app: "f04914e70ec160fb9fa4efe76e0ef27dd86157693b3e4ca6a889865c5d82862c",
+           factory: "e671812fe1eeaac3fba780f5c28238620895828d4edef65088e96857db668b54" },
+  esp32c3: { app: "fa07d80ad23f5f6bc131a540fb1ce94bf03d724c12cc6d3788e8bd734106c2c8",
+             factory: "240bca6799c9c935c42d770e18ff66617316041b0e09da46d81bf04e7f7b3f19" },
+  esp32s3: { app: "63cf566d0dadd0b8f2fea311dd11828aa481304c43bcc1da18c7a26f6e467163",
+             factory: "11821f1003d4086f44ea46e483d2bc2a61011db7fa757dba76f0bad79a08546b" },
 };
 
 test("docs/flash/manifest.json is Fry Firmware 0.4.33", () => {
@@ -56,14 +56,15 @@ test("docs/flash/fw/manifest.json is 0.4.33 and its urls match the files", () =>
   }
 });
 
-test("ESP8266 stays on the held 0.3.3 parts", () => {
+test("ESP8266 is served from the release path; the hold manifest keeps the 0.3.3 parts", () => {
   const hold = json("manifest-hold.json");
   assert.equal(hold.version, "0.3.3");
   const m = json("manifest.json");
   const heldParts = hold.builds.find((b) => b.chipFamily === "ESP8266").parts;
   const served = m.builds.find((b) => b.chipFamily === "ESP8266").parts;
-  assert.deepEqual(served, heldParts);
-  for (const p of served) assert.ok(p.path.startsWith("fw/hold/"), p.path);
+  assert.notDeepEqual(served, heldParts);
+  for (const p of served) assert.ok(p.path.startsWith("fw/") && !p.path.startsWith("fw/hold/"), p.path);
+  for (const p of heldParts) assert.ok(p.path.startsWith("fw/hold/"), p.path);
 });
 
 for (const [env, want] of Object.entries(RELEASE)) {

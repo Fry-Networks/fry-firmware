@@ -139,19 +139,19 @@ export const C16_MUTANTS = [
   ["C16-A14", "manifest.json + manifest-fry.json: the ESP32-S3 build gets serialType 'uart' in both (a native USB-CDC S3 never matches)", ({ j, w }) => {
     for (const f of [MAIN, FRY]) { const m = j(f); build(m, "ESP32-S3").serialType = "uart"; w(f, m); }
   }, /\[keys\] .*ESP32-S3: build keys are .*serialType/, /\[keys\] manifest\.json ESP32-S3: build keys \[.*serialType/],
-  ["C16-A16", "all manifests and fw/manifest.json move consistently to the prerelease 0.4.34-rc1 (the literal of the job's env still says 0.4.34)", ({ j, w }) => {
-    for (const f of [MAIN, FRY]) { const m = j(f); m.version = "0.4.34-rc1"; w(f, m); }
-    const o = j("fw/manifest.json"); o.firmware_version = "0.4.34-rc1"; w("fw/manifest.json", o);
-  }, /web manifest manifest\.json says version='0\.4\.34-rc1' but the release is '0\.4\.34'/, /manifest\.json: version '0\.4\.34-rc1'/],
-  ["C16-A16b", "the same prerelease, with the job's literal edited as well (a move to 0.4.34-rc1 is not a release): a plain X.Y.Z is required", (s) => {
-    for (const f of [MAIN, FRY]) { const m = s.j(f); m.version = "0.4.34-rc1"; s.w(f, m); }
-    const o = s.j("fw/manifest.json"); o.firmware_version = "0.4.34-rc1"; s.w("fw/manifest.json", o);
-    s.version = "0.4.34-rc1";
-  }, /\[version\] the version the flasher may serve is '0\.4\.34-rc1', it must be a plain X\.Y\.Z/, /\[version\] FLASHER_VERSION '0\.4\.34-rc1' is not a plain X\.Y\.Z/],
-  ["C16-A17", "all manifests and fw/manifest.json rolled BACK to 0.4.33 consistently, the files unchanged", ({ j, w }) => {
-    for (const f of [MAIN, FRY]) { const m = j(f); m.version = "0.4.33"; w(f, m); }
-    const o = j("fw/manifest.json"); o.firmware_version = "0.4.33"; w("fw/manifest.json", o);
-  }, /web manifest manifest\.json says version='0\.4\.33' but the release is '0\.4\.34'/, /manifest\.json: version '0\.4\.33'/],
+  ["C16-A16", "all manifests and fw/manifest.json move consistently to the prerelease 0.4.35-rc1 (the literal of the job's env still says 0.4.35)", ({ j, w }) => {
+    for (const f of [MAIN, FRY]) { const m = j(f); m.version = "0.4.35-rc1"; w(f, m); }
+    const o = j("fw/manifest.json"); o.firmware_version = "0.4.35-rc1"; w("fw/manifest.json", o);
+  }, /web manifest manifest\.json says version='0\.4\.35-rc1' but the release is '0\.4\.35'/, /manifest\.json: version '0\.4\.35-rc1'/],
+  ["C16-A16b", "the same prerelease, with the job's literal edited as well (a move to 0.4.35-rc1 is not a release): a plain X.Y.Z is required", (s) => {
+    for (const f of [MAIN, FRY]) { const m = s.j(f); m.version = "0.4.35-rc1"; s.w(f, m); }
+    const o = s.j("fw/manifest.json"); o.firmware_version = "0.4.35-rc1"; s.w("fw/manifest.json", o);
+    s.version = "0.4.35-rc1";
+  }, /\[version\] the version the flasher may serve is '0\.4\.35-rc1', it must be a plain X\.Y\.Z/, /\[version\] FLASHER_VERSION '0\.4\.35-rc1' is not a plain X\.Y\.Z/],
+  ["C16-A17", "all manifests and fw/manifest.json rolled BACK to 0.4.34 consistently, the files unchanged", ({ j, w }) => {
+    for (const f of [MAIN, FRY]) { const m = j(f); m.version = "0.4.34"; w(f, m); }
+    const o = j("fw/manifest.json"); o.firmware_version = "0.4.34"; w("fw/manifest.json", o);
+  }, /web manifest manifest\.json says version='0\.4\.34' but the release is '0\.4\.35'/, /manifest\.json: version '0\.4\.34'/],
   ["C16-A18", "manifest.json + manifest-fry.json: a part-level key 'erase': true and a build-level key 'improv': false on the ESP32 build", ({ j, w }) => {
     for (const f of [MAIN, FRY]) { const m = j(f); const b = build(m, "ESP32"); b.parts[0].erase = true; b.improv = false; w(f, m); }
   }, /\[keys\] .*ESP32: part 'fw\/bootloader-esp32\.bin' has keys .*erase/, /\[keys\] manifest\.json ESP32: part \{.*'erase': True.* is not exactly path, offset, sha256/],
@@ -257,15 +257,15 @@ export const C16_MUTANTS = [
   }, /\[factory\] esp32: fw\/firmware-esp32-factory\.bin is not the four parts/, /\[factory\] esp32: fw\/firmware-esp32-factory\.bin is not the four parts merged at their offsets/],
 
   // ---- F: a version the bytes do not carry --------------------------------------------------------------------------------------------
-  ["C16-F01", "a 0.4.35 move commit that forgot to replace the apps: the manifests, fw/manifest.json and the job's literal say 0.4.35, every app is the 0.4.34 image", (s) => {
-    moveTo(s, "0.4.35", { apps: false, catalog: false }); s.version = "0.4.35";
-  }, /\[marker\] ESP32: fw\/firmware-esp32\.bin carries b'\\x000\.4\.35\\x00' 0 times/, /\[marker\] manifest\.json ESP32 fw\/firmware-esp32\.bin: carries b'\\x000\.4\.35\\x00' 0 times/],
-  ["C16-F02", "a 0.4.35 move that replaced the three ESP32 apps and left the Pico UF2 files at 0.4.34, manifest-fry.json bumped", (s) => {
-    moveTo(s, "0.4.35", { catalog: false }); s.version = "0.4.35";
-  }, /\[uf2\] manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 its image carries b'"fw":"0\.4\.35","chip":"RP2040"' 0 times/, /\[marker\] manifest-fry\.json RP2040 boards\/fry-rp2040\.uf2: carries b'"fw":"0\.4\.35","chip":"RP2040"' 0 times/],
-  ["C16-F03", "the manifests say 0.4.34 and the ESP32-S3 app is the (not canaried) 0.4.35 image, sealed and re-hashed", (s) => {
-    put(s, "fw/firmware-esp32s3.bin", reversionEspImage(s.read("fw/firmware-esp32s3.bin"), "0.4.34", "0.4.35"));
-  }, /\[marker\] ESP32-S3: fw\/firmware-esp32s3\.bin carries b'\\x000\.4\.34\\x00' 0 times/, /\[marker\] manifest\.json ESP32-S3 fw\/firmware-esp32s3\.bin: carries b'\\x000\.4\.34\\x00' 0 times/],
+  ["C16-F01", "a 0.4.36 move commit that forgot to replace the apps: the manifests, fw/manifest.json and the job's literal say 0.4.36, every app is the 0.4.35 image", (s) => {
+    moveTo(s, "0.4.36", { apps: false, catalog: false }); s.version = "0.4.36";
+  }, /\[marker\] ESP32: fw\/firmware-esp32\.bin carries b'\\x000\.4\.36\\x00' 0 times/, /\[marker\] manifest\.json ESP32 fw\/firmware-esp32\.bin: carries b'\\x000\.4\.36\\x00' 0 times/],
+  ["C16-F02", "a 0.4.36 move that replaced the three ESP32 apps and left the Pico UF2 files at 0.4.35, manifest-fry.json bumped", (s) => {
+    moveTo(s, "0.4.36", { catalog: false }); s.version = "0.4.36";
+  }, /\[uf2\] manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 its image carries b'"fw":"0\.4\.36","chip":"RP2040"' 0 times/, /\[marker\] manifest-fry\.json RP2040 boards\/fry-rp2040\.uf2: carries b'"fw":"0\.4\.36","chip":"RP2040"' 0 times/],
+  ["C16-F03", "the manifests say 0.4.35 and the ESP32-S3 app is the (not canaried) 0.4.36 image, sealed and re-hashed", (s) => {
+    put(s, "fw/firmware-esp32s3.bin", reversionEspImage(s.read("fw/firmware-esp32s3.bin"), "0.4.35", "0.4.36"));
+  }, /\[marker\] ESP32-S3: fw\/firmware-esp32s3\.bin carries b'\\x000\.4\.35\\x00' 0 times/, /\[marker\] manifest\.json ESP32-S3 fw\/firmware-esp32s3\.bin: carries b'\\x000\.4\.35\\x00' 0 times/],
   ["C16-F04", "fw/firmware-esp32.bin is a hardware-test image without FRY+DISPLAY (the screen chooser's command would be ignored), sealed and re-hashed", (s) => {
     const d = Buffer.from(s.read("fw/firmware-esp32.bin"));
     for (let i = d.indexOf("FRY+DISPLAY"); i >= 0; i = d.indexOf("FRY+DISPLAY", i + 1)) d.write("FRY-DISPLAY", i, "latin1");
@@ -313,7 +313,7 @@ export const C16_HARMLESS = [
   ["C16-A15", "manifest.json: the builds listed in another order", ({ j, w }) => { const m = j(MAIN); m.builds.reverse(); w(MAIN, m); }],
   ["C16-N01", "manifest.json: the same content with other whitespace", ({ read, write }) => { write("manifest.json", Buffer.from(JSON.stringify(JSON.parse(read("manifest.json").toString())) + "\n")); }],
   ["C16-N02", "a funding_url and a home_assistant_domain of the allowed shapes", ({ j, w }) => { const m = j(MAIN); m.funding_url = "https://example.org/fund?x=1"; m.home_assistant_domain = "fry_miner"; w(MAIN, m); }],
-  ["C16-N03", "a full move to 0.4.35 (apps and Pico files re-versioned, everything re-hashed, the job's literal changed)", (s) => { moveTo(s, "0.4.35"); s.version = "0.4.35"; }],
+  ["C16-N03", "a full move to 0.4.36 (apps and Pico files re-versioned, everything re-hashed, the job's literal changed)", (s) => { moveTo(s, "0.4.36"); s.version = "0.4.36"; }],
 ];
 
 /** Write `bytes` into a zero run inside UF2 payload blocks (skipping block 0 so RP2040 boot2 CRC stays intact). */
@@ -384,7 +384,7 @@ export const C18_MUTANTS = [
   ["C18-G4", "leading-zero version 0.04.3 moved consistently across manifests, apps, Pico files, and FLASHER_VERSION", (s) => {
     moveTo(s, "0.04.3"); s.version = "0.04.3";
   }, /\[version\] the version the flasher may serve is '0\.04\.3', it must be a plain X\.Y\.Z/, /\[version\] FLASHER_VERSION '0\.04\.3' is not a plain X\.Y\.Z/],
-  ["C18-G7", "G-NEW-7: 1-byte 0xE9 at fw/firmware-esp8266.bin referenced by both main manifests while ESP8266 is held", (s) => {
+  ["C18-G7", "1-byte 0xE9 at fw/firmware-esp8266.bin referenced by both main manifests (fails both gates)", (s) => {
     s.write("fw/firmware-esp8266.bin", Buffer.from([0xe9]));
     for (const f of [MAIN, FRY]) {
       const m = s.j(f);
@@ -394,7 +394,7 @@ export const C18_MUTANTS = [
       delete b.version;
       s.w(f, m);
     }
-  }, /ESP8266: while ESP8266 is held, the build must be the pinned held image/, /manifest\.json ESP8266 is not the pinned held build/],
+  }, /\[image\] ESP8266: fw\/firmware-esp8266\.bin is 1 bytes, too short/, /\[image\] manifest\.json ESP8266: fw\/firmware-esp8266\.bin is 1 bytes, too short/],
   ["C17-D5", "boards/fry-rp2350.uf2 has its IMAGE_DEF magic (d3 de ff ff) stripped from the first 4 KiB (re-hashed)", (s) => {
     const blocks = uf2Blocks(s.read("boards/fry-rp2350.uf2"));
     const magic = Buffer.from([0xd3, 0xde, 0xff, 0xff]);

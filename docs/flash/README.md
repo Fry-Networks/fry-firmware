@@ -33,31 +33,24 @@ ESP32-S3 TFT = ST7789 240x240 on SPI SCK 12, MOSI 11, MISO 13, CS 10, DC 9, RST 
 touch = the same ST7789 plus I2C touch SDA 4, SCL 5, RST 6, IRQ 7 (CST816S, FT6236 or GT911); OLED = SSD1306 128x64 on
 I2C 21/22 (ESP32) or 8/9 (ESP32-S3).
 
-ESP8266 is held at 0.3.3 on purpose: `manifest.json` and `manifest-fry.json` list the same `fw/hold/` part as
-`manifest-hold.json`, so this flasher installs 0.3.3 on an ESP8266 from every button even though those two manifests are
-labelled with the current version. The ESP8266 build in all three manifests carries `"version": "0.3.3"`, and the install dialog uses
-a build's own version for a device of that chip, but only when the board answers the dialog's Improv version check (0.3.1 has no
-Improv code; 0.3.2 and 0.3.3 answer only while the board is still in setup mode, before Wi-Fi is stored). A board that answers: an
-ESP8266 on 0.3.2 in setup mode is asked "update to Fry Firmware 0.3.3" (not the manifest's 0.4.x), and one already on 0.3.3 gets no
-Install / Update item. A board that does not answer within about 1.5 seconds (blank, an ESP8266 on 0.3.1, a 0.3.x one with Wi-Fi
-stored, or any board too busy to reply in time, a late answer is ignored) is offered Install, and its question names every version
-it may write: "install Fry Firmware 0.4.x (ESP8266: 0.3.3)"; an ESP8266 reads that as 0.3.3, any other board gets the first
-version, and an ESP8266 that already runs 0.3.3 is re-flashed with the same 0.3.3. The dashboard ("Version not reported") and the
-confirm page add that the page cannot check that the board does not run something newer and that Install replaces whatever is on it.
-`tools/make_manifest.py --ewt-merge manifest-hold.json` carries the field over with the held build, so keep it in `manifest-hold.json`.
+ESP8266 is not held any more: `manifest.json` and `manifest-fry.json` list `fw/firmware-esp8266.bin`, the current release image, so
+those two buttons install the current release on an ESP8266 like on every other chip. `manifest-hold.json` and
+`fw/hold/firmware-esp8266.bin` (0.3.3) stay, untouched, behind the dedicated button as the way back.
 
-The main buttons (`manifest.json`, `manifest-fry.json`) never downgrade, for any chip: a board that answers Improv with a
-version NEWER than the one the manifest installs for its chip (an ESP8266 on 0.4.33 or 0.4.34 against the held 0.3.3, an ESP32 on
-0.4.35 while this page still serves 0.4.34, because the flasher moves only after the OTA canary) gets no Install / Update /
-Erase User Data item, only "This page holds ESP8266 at 0.3.3" or "This page installs 0.4.34" and "Your board runs 0.4.35, which is
+The main buttons (`manifest.json`, `manifest-fry.json`) never downgrade, for any chip: a board that answers Improv (0.3.1 has no
+Improv code; 0.3.2 and 0.3.3 answer only while the board is in setup mode, before Wi-Fi is stored) with a version NEWER than the one
+the manifest installs (an ESP32 on 0.4.35 while this page still serves 0.4.34, because the flasher moves only after the OTA
+canary) gets no Install / Update / Erase User Data item, only "This page installs 0.4.34" and "Your board runs 0.4.35, which is
 newer, so nothing is offered". Versions are read as semantic versions (a leading v is allowed, "0.4.35-rc1" is below "0.4.35"); a
 board that answers with no version, or with one that is not a semantic version ("garbage", "fry-0.4.36", "0.4"), gets no Install /
-Update / Erase User Data item either, only "This page cannot tell which version your board runs" (the guard fails closed). The
-dedicated 0.3.3 button is the way back and DOES downgrade, on purpose: `manifest-hold.json`
-says `"allow_downgrade": true`, so a board on a newer version is offered "Downgrade to 0.3.3", the confirm page asks "Do you want
-to downgrade to Fry Firmware 0.3.3?", says 0.3.3 is OLDER than what the board runs, and writes 0.3.3 (also over firmware newer
-than the page). A board that answered Improv with a chip a manifest has no build for (an ESP32 on the 0.3.3 button, a Pico W on
-the plain button) is offered nothing and told "This button has no firmware for <chip>".
+Update / Erase User Data item either, only "This page cannot tell which version your board runs" (the guard fails closed). A board
+that does not answer within about 1.5 seconds (blank, 0.3.1, a 0.3.x one with Wi-Fi stored, or any board too busy to reply in time,
+a late answer is ignored) is offered the plain Install; the dashboard ("Version not reported") and the confirm page add that the
+page cannot check that the board does not run something newer and that Install replaces whatever is on it. The dedicated 0.3.3 button is the way back and DOES downgrade, on purpose: `manifest-hold.json` says
+`"allow_downgrade": true`, so a board on a newer version is offered "Downgrade to 0.3.3", the confirm page asks "Do you want to
+downgrade to Fry Firmware 0.3.3?", says 0.3.3 is OLDER than what the board runs, and writes 0.3.3 (also over firmware newer than
+the page). A board that answered Improv with a chip a manifest has no build for (an ESP32 on the 0.3.3 button, a Pico W on the plain
+button) is offered nothing and told "This button has no firmware for <chip>".
 
 Those decisions are made from the board that answered when the dialog opened, and made again before anything is written: when you
 press Install / Update / Erase User Data the dialog asks the board once more (firmware name, version, chip). When the answer differs

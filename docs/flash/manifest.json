@@ -1,6 +1,6 @@
 {
   "name": "Fry Firmware",
-  "version": "0.4.34",
+  "version": "0.4.35",
   "new_install_prompt_erase": true,
   "new_install_improv_wait_time": 20,
   "builds": [
@@ -25,7 +25,7 @@
         {
           "path": "fw/firmware-esp32.bin",
           "offset": 65536,
-          "sha256": "76408901d5327dcd763a1a2dfbd0ad8cea2ce9ea46ebde95c015b0342d7d94aa"
+          "sha256": "f04914e70ec160fb9fa4efe76e0ef27dd86157693b3e4ca6a889865c5d82862c"
         }
       ]
     },
@@ -50,7 +50,7 @@
         {
           "path": "fw/firmware-esp32c3.bin",
           "offset": 65536,
-          "sha256": "eb921be10164ae77d81e00fea67eb1148ce506942952732445fc6bcaddb2bd29"
+          "sha256": "fa07d80ad23f5f6bc131a540fb1ce94bf03d724c12cc6d3788e8bd734106c2c8"
         }
       ]
     },
@@ -75,18 +75,17 @@
         {
           "path": "fw/firmware-esp32s3.bin",
           "offset": 65536,
-          "sha256": "1998a6ab4abc8b8f0417eb788b3f412daa87afb0fed8ab46592f0159d110338a"
+          "sha256": "63cf566d0dadd0b8f2fea311dd11828aa481304c43bcc1da18c7a26f6e467163"
         }
       ]
     },
     {
       "chipFamily": "ESP8266",
-      "version": "0.3.3",
       "parts": [
         {
-          "path": "fw/hold/firmware-esp8266.bin",
+          "path": "fw/firmware-esp8266.bin",
           "offset": 0,
-          "sha256": "3f0c56c910bc16bd00ee6c08f6da3ed595b4d3ebe2e6cd7359bfb34aafe8f123"
+          "sha256": "81751ec43c949781f4593190a750b6e999e3300a69d6921705650181f301afc2"
         }
       ]
     }
