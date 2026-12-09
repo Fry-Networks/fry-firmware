@@ -14,6 +14,10 @@
 #include FRY_INC_LIB(display_renderer_v2.h)
 #include FRY_INC_LIB(touch_ui_v2.h)
 
+#ifndef FRY_FIRMWARE_VERSION
+#define FRY_FIRMWARE_VERSION "0.0.0-dev"
+#endif
+
 namespace fry_ui_fb {
 
 // Pack 8-bit R, G, B into big-endian-order numeric RGB565 (R5 G6 B5).
@@ -148,7 +152,7 @@ inline bool buildSyntheticBle0A(const char* stateName, fry::ui::Ble0AStatus& out
   out.epochS = 1764720250ULL;  // deterministic PoC slot/countdown
   strncpy(out.name, "FRY-CYD-DEMO", sizeof(out.name) - 1);
   strncpy(out.chip, "ESP32", sizeof(out.chip) - 1);
-  strncpy(out.fw, "0.4.33", sizeof(out.fw) - 1);
+  strncpy(out.fw, FRY_FIRMWARE_VERSION, sizeof(out.fw) - 1);
   strncpy(out.ota, "valid", sizeof(out.ota) - 1);
 
   if (strcmp(stateName, "live") == 0) {
@@ -424,7 +428,7 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
   status.status.uptimeS = 98765;
   status.status.lastHeartbeatOk = provisioned;
   strncpy(status.status.boardName, "FRY-CYD-DEMO", sizeof(status.status.boardName) - 1);
-  strncpy(status.status.fwVersion, "0.4.33", sizeof(status.status.fwVersion) - 1);
+  strncpy(status.status.fwVersion, FRY_FIRMWARE_VERSION, sizeof(status.status.fwVersion) - 1);
   if (provisioned) memcpy(status.status.minerKeyLast4, "0001", 4);
 
   // Static storage avoids ~1.5 KB stack usage on ESP32 while TouchUIv2::begin() resets all fields every call.
@@ -521,7 +525,7 @@ inline bool renderV2Touch(fry::disp::Canvas& canvas, const char* screenName) {
       return v2.v2Screen() == fry::ui::V2Screen::WifiSsid;
     }
     case T_WIFI_PASS:
-      v2.setConnectError(fry::ui::ConnectStage::Wifi, 3, false);  // FixTarget::Pass
+      v2.setConnectError(fry::ui::ConnectStage::Wifi, 2, false);  // detail=2 WifiAuth -> FixTarget::Pass
       v2.jumpToFixTarget(now);
       break;
     case T_CALIBRATE: {
