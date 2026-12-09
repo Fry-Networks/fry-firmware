@@ -432,6 +432,11 @@ uint32_t s_lastTickMs = 0;
 uint32_t s_lastStatusMs = 0;
 ui::MinerStatus s_cached;
 ui::Ble0AStatus s_cachedBle0A;
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_UI_BARE) && !defined(FRY_BOARDS_PORT)
+uint32_t s_heapLogStartMs = 0;
+uint32_t s_lastHeapLogMs = 0;
+uint8_t s_heapLogCount = 0;
+#endif
 #if defined(FRY_UI_TEST_CMD)
 disp::Info s_resolved;
 uint32_t s_tickCount = 0;
@@ -582,6 +587,13 @@ extern "C" void fry_ui_setup(void) {
     s_mode = disp::FRY_DISP_SCREEN_ONLY;
     FRY_PRINTLN("[ui] ScreenAnimator init");
   }
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_UI_BARE) && !defined(FRY_BOARDS_PORT)
+  s_heapLogStartMs = millis();
+  s_lastHeapLogMs = s_heapLogStartMs;
+  s_heapLogCount = 0;
+  FRY_PRINTF("[ui] boot_heap free=%u min=%u max_alloc=%u\n", (unsigned)ESP.getFreeHeap(),
+             (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+#endif
 }
 
 extern "C" void fry_ui_loop(void) {
@@ -592,6 +604,15 @@ extern "C" void fry_ui_loop(void) {
   const uint32_t now = millis();
   if ((uint32_t)(now - s_lastTickMs) < disp::loopIntervalMs(s_mode)) return;
   s_lastTickMs = now;
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_UI_BARE) && !defined(FRY_BOARDS_PORT)
+  if (s_heapLogCount < 4u && (uint32_t)(now - s_heapLogStartMs) <= 20000u &&
+      (uint32_t)(now - s_lastHeapLogMs) >= 5000u) {
+    s_lastHeapLogMs = now;
+    s_heapLogCount++;
+    FRY_PRINTF("[ui] telemetry free_heap=%u min_free_heap=%u max_alloc=%u\n", (unsigned)ESP.getFreeHeap(),
+               (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  }
+#endif
   if (s_touchUi) {
 #if defined(FRY_UI_TEST_CMD)
     if (fry_ui_fb::isFrozen()) return;  // bench V2_* frame pinned for FB_DUMP

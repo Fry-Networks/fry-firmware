@@ -240,6 +240,7 @@ class TouchUIv2 {
   static constexpr uint8_t kDirtyCore = 1u << 0;
   static constexpr uint8_t kDirtyInput = 1u << 1;
   static constexpr uint8_t kDirtyHoldBar = 1u << 2;
+  static constexpr uint8_t kDirtyTelemetry = 1u << 3;
   static constexpr uint8_t kDirtyAll = 0xFFu;
 
   void markDirty(uint8_t mask) { dirtyMask_ |= mask; }
@@ -257,6 +258,7 @@ class TouchUIv2 {
   void renderConsent();
   void renderHoldReset();
   void renderHoldBarOnly();
+  void renderNetworkTelemetry();
   void syncBle0AFromStatus();
   bool isEntryValid() const;
 

@@ -196,6 +196,114 @@ static void computeCoreLayout(const DerivedMode& m, DisplayTier tier, DisplayOri
   *footHOut = footH;
 }
 
+static void computeHeaderTelemetryBox(int16_t x, int16_t y, int16_t w, int16_t pad, int16_t headH, int16_t* boxX,
+                                      int16_t* boxY, int16_t* boxW, int16_t* boxH) {
+  int16_t bw = (int16_t)(w / 3);
+  if (bw > 84) bw = 84;
+  const int16_t maxAvail = (int16_t)(w - pad * 2);
+  if (bw < 20) bw = (maxAvail < 20) ? maxAvail : 20;
+  if (bw > maxAvail) bw = maxAvail;
+  if (bw < 0) bw = 0;
+  int16_t bh = (int16_t)(headH - 2);
+  if (bh < 0) bh = 0;
+  if (bh > 128) bh = 128;
+  *boxW = bw;
+  *boxH = bh;
+  *boxX = (int16_t)(x + w - pad - bw);
+  *boxY = (int16_t)(y + 1);
+}
+
+static void drawSmoothHeaderTelemetry(disp::Canvas& c, const Ble0AStatus& st, const DerivedMode& m, uint16_t tCol,
+                                      const Pal& p, int16_t x, int16_t y, int16_t w, int16_t pad, int16_t hdrBoxX) {
+  char buf[24];
+  const bool online = (st.s == 3) || (st.s == 4 && m.code >= 4 && m.code != 5);
+  const bool showDbm = (w >= 240 && online && st.hasRssi && st.rssi != 0);
+  int16_t rightUsed = 20;
+  if (showDbm) {
+    snprintf(buf, sizeof(buf), "%d dBm", (int)st.rssi);
+    const int16_t dw = c.measureStyledText(buf, disp::FontRole::MonoSm);
+    c.drawStyledText((int16_t)(x + w - pad), (int16_t)(y + 5), buf, disp::FontRole::MonoSm, p.dim, p.bg,
+                     disp::TextAlign::Right);
+    rightUsed = (int16_t)(dw + 24);
+  }
+  int16_t barsX = (int16_t)(x + w - pad - rightUsed + 2);
+  if (barsX < hdrBoxX) barsX = hdrBoxX;
+  const uint8_t bars = online ? rssiBars(st.rssi, st.hasRssi) : 0;
+  DisplayRendererV2::drawSignalBars(c, barsX, (int16_t)(y + 6), bars, online ? tCol : p.dim, smooth_pal::kB1);
+}
+
+static void drawSmoothTextStrip(disp::Canvas& c, int16_t rx, int16_t ry, int16_t rw, int16_t rh, uint16_t bg,
+                                const char* text, disp::FontRole role, uint16_t fg) {
+  if (rw <= 0 || rh <= 0) return;
+  const int16_t tileH = rh > 128 ? 128 : rh;
+  const int16_t firstW = rw > 128 ? 128 : rw;
+  if (c.beginRegion(rx, ry, firstW, tileH, bg)) {
+    drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+    c.endRegion();
+    const int16_t textW = c.measureStyledText(text, role);
+    int16_t off = firstW;
+    while (off < rw) {
+      const int16_t rem = (int16_t)(rw - off);
+      const int16_t tw = rem > 128 ? 128 : rem;
+      const int16_t tx = (int16_t)(rx + off);
+      if (c.beginRegion(tx, ry, tw, tileH, bg)) {
+        if (textW > off) {
+          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+        }
+        c.endRegion();
+      } else {
+        c.beginBatch();
+        c.fillRect(tx, ry, tw, tileH, bg);
+        if (textW > off) {
+          c.setClip(tx, ry, tw, tileH);
+          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+          c.clearClip();
+        }
+        c.endBatch();
+      }
+      off = (int16_t)(off + tw);
+    }
+    return;
+  }
+  c.beginBatch();
+  c.fillRect(rx, ry, rw, rh, bg);
+  drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+  c.endBatch();
+}
+
+static void drawSmoothProgressStrip(disp::Canvas& c, const Rect& pr, uint8_t progPct, const Pal& p) {
+  if (pr.w <= 0 || pr.h <= 0) return;
+  const int16_t tileH = pr.h > 128 ? 128 : pr.h;
+  const int16_t firstW = pr.w > 128 ? 128 : pr.w;
+  if (c.beginRegion(pr.x, pr.y, firstW, tileH, p.bg)) {
+    drawProgress(c, pr, progPct, p);
+    c.endRegion();
+    int16_t off = firstW;
+    while (off < pr.w) {
+      const int16_t rem = (int16_t)(pr.w - off);
+      const int16_t tw = rem > 128 ? 128 : rem;
+      const int16_t tx = (int16_t)(pr.x + off);
+      if (c.beginRegion(tx, pr.y, tw, tileH, p.bg)) {
+        drawProgress(c, pr, progPct, p);
+        c.endRegion();
+      } else {
+        c.beginBatch();
+        c.fillRect(tx, pr.y, tw, tileH, p.bg);
+        c.setClip(tx, pr.y, tw, tileH);
+        drawProgress(c, pr, progPct, p);
+        c.clearClip();
+        c.endBatch();
+      }
+      off = (int16_t)(off + tw);
+    }
+    return;
+  }
+  c.beginBatch();
+  c.fillRect(pr.x, pr.y, pr.w, pr.h, p.bg);
+  drawProgress(c, pr, progPct, p);
+  c.endBatch();
+}
+
 }  // namespace
 #endif
 
@@ -483,25 +591,17 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
 
     // ---- Smooth Header ----
     if (showHead) {
+      int16_t hdrBoxX = 0, hdrBoxY = 0, hdrBoxW = 0, hdrBoxH = 0;
+      computeHeaderTelemetryBox(x, y, w, pad, headH, &hdrBoxX, &hdrBoxY, &hdrBoxW, &hdrBoxH);
       c.drawLogoMark((int16_t)(x + pad + 10), (int16_t)(y + headH / 2 - 1), 20, p.primary, p.bg);
       c.drawStyledText((int16_t)(x + pad + 24), (int16_t)(y + 4), "FRY", disp::FontRole::HeadingMd, p.fg, p.bg);
-      const bool online = (st.s == 3) || (st.s == 4 && m.code >= 4 && m.code != 5);
-      const bool showDbm = (w >= 240 && online && st.hasRssi && st.rssi != 0);
-      int16_t rightUsed = 20;
-      if (showDbm) {
-        snprintf(buf, sizeof(buf), "%d dBm", (int)st.rssi);
-        const int16_t dw = c.measureStyledText(buf, disp::FontRole::MonoSm);
-        c.drawStyledText((int16_t)(x + w - pad), (int16_t)(y + 5), buf, disp::FontRole::MonoSm, p.dim, p.bg,
-                         disp::TextAlign::Right);
-        rightUsed = (int16_t)(dw + 24);
-      }
-      const uint8_t bars = online ? rssiBars(st.rssi, st.hasRssi) : 0;
-      drawSignalBars(c, (int16_t)(x + w - pad - rightUsed + 2), (int16_t)(y + 6), bars, online ? tCol : p.dim,
-                     smooth_pal::kB1);
+      drawSmoothHeaderTelemetry(c, st, m, tCol, p, x, y, w, pad, hdrBoxX);
       if (showId && st.name[0]) {
         const int16_t idX = (int16_t)(x + pad + 54);
-        const int16_t idMaxW = (int16_t)(w - pad * 2 - 58 - rightUsed);
-        drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+        const int16_t idMaxW = (int16_t)(hdrBoxX - 4 - idX);
+        if (idMaxW > 4) {
+          drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+        }
       }
       c.fillRect((int16_t)(x + pad), (int16_t)(y + headH - 1), (int16_t)(w - pad * 2), 1, smooth_pal::kB0);
     }
@@ -1049,10 +1149,157 @@ void DisplayRendererV2::drawCoreRegion(disp::Canvas& c, const Ble0AStatus& st, u
   if (bx + bw > x + w) bw = (int16_t)(x + w - bx);
   if (by + bh > y + h - footH) bh = (int16_t)(y + h - footH - by);
 
-  c.beginBatch();
-  if (bw > 0 && bh > 0) c.fillRect(bx, by, bw, bh, p.bg);
+  if (bw <= 0 || bh <= 0) return;
+  const bool buffered = c.beginRegion(bx, by, bw, bh, p.bg);
+  if (!buffered) {
+    c.beginBatch();
+    c.fillRect(bx, by, bw, bh, p.bg);
+  }
   drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
-  c.endBatch();
+  if (buffered) {
+    c.endRegion();
+  } else {
+    c.endBatch();
+  }
+}
+
+void DisplayRendererV2::drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x,
+                                            int16_t y, int16_t w, int16_t h, bool full) {
+  (void)frame;
+  if (!c.hasSmooth()) {
+    draw(c, st, frame, x, y, w, h, full);
+    return;
+  }
+  if (!full) return;
+
+  const Pal p = palette(c.mono());
+  const DerivedMode m = deriveMode(st);
+  const DisplayTier tier = tierOf((uint16_t)(w > 0 ? w : 1), (uint16_t)(h > 0 ? h : 1));
+  const DisplayOrient orient = orientOf((uint16_t)(w > 0 ? w : 1), (uint16_t)(h > 0 ? h : 1));
+  const uint16_t tCol = toneColor(m.tone, p);
+
+  uint8_t progPct = 0;
+  if (m.mode == DisplayMode::Updating) {
+    progPct = (uint8_t)(st.upd < 0 ? 0 : (st.upd > 100 ? 100 : st.upd));
+  } else if (m.mode == DisplayMode::Retry && st.retry >= 0 && st.retryOf > 0) {
+    progPct = (uint8_t)((uint32_t)st.retry * 100u / (uint32_t)st.retryOf);
+  }
+
+  int16_t coreCx, coreCy, coreRad, mainX, mainY, mainW, mainH, pad, headH, footH;
+  computeCoreLayout(m, tier, orient, x, y, w, h, true, &coreCx, &coreCy, &coreRad, &mainX, &mainY, &mainW, &mainH,
+                    &pad, &headH, &footH);
+
+  // 1. Header RSSI/bars fixed telemetry box (<= 84x20 <= 128x128)
+  if (headH > 0) {
+    int16_t hdrBoxX = 0, hdrBoxY = 0, hdrBoxW = 0, hdrBoxH = 0;
+    computeHeaderTelemetryBox(x, y, w, pad, headH, &hdrBoxX, &hdrBoxY, &hdrBoxW, &hdrBoxH);
+    if (hdrBoxW > 0 && hdrBoxH > 0) {
+      const bool buf = c.beginRegion(hdrBoxX, hdrBoxY, hdrBoxW, hdrBoxH, p.bg);
+      if (!buf) {
+        c.beginBatch();
+        c.fillRect(hdrBoxX, hdrBoxY, hdrBoxW, hdrBoxH, p.bg);
+      }
+      drawSmoothHeaderTelemetry(c, st, m, tCol, p, x, y, w, pad, hdrBoxX);
+      if (buf) c.endRegion();
+      else c.endBatch();
+    }
+  }
+
+  const char* word = displayWordForMode(m);
+  const disp::FontRole wordRole =
+      (c.measureStyledText(word, disp::FontRole::BrandTitle) <= mainW) ? disp::FontRole::BrandTitle
+                                                                       : disp::FontRole::HeadingMd;
+  int16_t ty = (int16_t)(mainY + c.styledFontHeight(wordRole) + 4);
+  char buf[56];
+
+  switch (m.mode) {
+    case DisplayMode::Mining: {
+      char upBuf[20];
+      fmtUptimeV2(st.up, tier <= DisplayTier::S ? UptimeStyle::Compact : UptimeStyle::Full, upBuf, sizeof(upBuf));
+      snprintf(buf, sizeof(buf), "Up %s", upBuf);
+      drawSmoothTextStrip(c, mainX, ty, mainW, 16, p.bg, buf, disp::FontRole::BodyBold, p.fg);
+      ty += 16;
+
+      char clk[16];
+      fmtClock(pocNextS(st.epochS), clk, sizeof(clk));
+      char hbStr[16];
+      fmtAgo(st.hb, hbStr, sizeof(hbStr));
+      char* agoPos = strstr(hbStr, " ago");
+      if (agoPos) *agoPos = 0;
+
+      if (tier >= DisplayTier::S && mainW >= 120 && mainY + mainH - ty >= 82) {
+        const int16_t gap = 5;
+        const int16_t cw = (int16_t)((mainW - gap) / 2);
+        const int16_t ch = (mainY + mainH - ty >= 104) ? 35 : 31;
+        const char* labels[4] = {"NEXT POC", "CHECK-IN", "SIGNAL", "RELAY"};
+        char vals[4][24];
+        snprintf(vals[0], sizeof(vals[0]), "%s #%u", clk, (unsigned)pocSlot(st.epochS));
+        snprintf(vals[1], sizeof(vals[1]), "%s", hbStr);
+        if (st.hasRssi) snprintf(vals[2], sizeof(vals[2]), "%d dBm", (int)st.rssi);
+        else snprintf(vals[2], sizeof(vals[2]), "n/a");
+        if (st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
+        else snprintf(vals[3], sizeof(vals[3]), "%s", st.vpn > 0 ? "Online" : "Off");
+
+        for (int i = 0; i < 4; i++) {
+          const int16_t cx0 = (int16_t)(mainX + (i % 2) * (cw + gap));
+          const int16_t cy0 = (int16_t)(ty + (i / 2) * (ch + gap));
+          const bool buffered = (cw <= 128 && ch <= 128) && c.beginRegion(cx0, cy0, cw, ch, p.bg);
+          if (!buffered) {
+            c.beginBatch();
+            c.fillRect(cx0, cy0, cw, ch, p.bg);
+          }
+          drawCard(c, cx0, cy0, cw, ch, smooth_pal::kS1, smooth_pal::kB0, 5);
+          drawTruncStyled(c, (int16_t)(cx0 + 5), (int16_t)(cy0 + 3), (int16_t)(cw - 10), labels[i],
+                          disp::FontRole::MonoSm, p.dim, smooth_pal::kS1);
+          drawTruncStyled(c, (int16_t)(cx0 + 5), (int16_t)(cy0 + (ch >= 34 ? 16 : 14)), (int16_t)(cw - 10), vals[i],
+                          disp::FontRole::MonoMd, p.fg, smooth_pal::kS1);
+          if (buffered) c.endRegion();
+          else c.endBatch();
+        }
+      } else {
+        snprintf(buf, sizeof(buf), "PoC %s #%u", clk, (unsigned)pocSlot(st.epochS));
+        drawSmoothTextStrip(c, mainX, ty, mainW, 14, p.bg, buf, disp::FontRole::MonoSm, p.dim);
+        ty += 14;
+        snprintf(buf, sizeof(buf), "Check-in %s", hbStr);
+        drawSmoothTextStrip(c, mainX, ty, mainW, 14, p.bg, buf, disp::FontRole::MonoSm, p.dim);
+      }
+      break;
+    }
+
+    case DisplayMode::Updating: {
+      snprintf(buf, sizeof(buf), "Firmware %s (%u%%)", st.updTo[0] ? st.updTo : "update", (unsigned)progPct);
+      drawSmoothTextStrip(c, mainX, ty, mainW, 18, p.bg, buf, disp::FontRole::BodyBold, p.fg);
+      ty += 18;
+      if (ty + 12 <= mainY + mainH) {
+        Rect pr = {mainX, ty, (int16_t)(mainW - 2), 10};
+        drawSmoothProgressStrip(c, pr, progPct, p);
+      }
+      break;
+    }
+
+    case DisplayMode::Retry: {
+      ty += 18;
+      if (st.retry >= 0) {
+        char clk[16];
+        fmtClock((uint32_t)st.retry, clk, sizeof(clk));
+        snprintf(buf, sizeof(buf), "Next try in %s", clk);
+        drawSmoothTextStrip(c, mainX, ty, mainW, 18, p.bg, buf, disp::FontRole::MonoMd, p.warn);
+      }
+      break;
+    }
+
+    case DisplayMode::Idle: {
+      ty += 34;
+      char hbStr[16];
+      fmtAgo(st.hb, hbStr, sizeof(hbStr));
+      snprintf(buf, sizeof(buf), "Check-in: %s", hbStr);
+      drawSmoothTextStrip(c, mainX, ty, mainW, 16, p.bg, buf, disp::FontRole::MonoSm, p.dim);
+      break;
+    }
+
+    default:
+      break;
+  }
 }
 #endif
 
