@@ -32,6 +32,11 @@ class DisplayRendererV2 {
   // Partial dirty-rect redraw: redraws ONLY the animated hex core box without clearing headers/cards/footer.
   static void drawCoreRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y, int16_t w,
                              int16_t h, bool full = true);
+
+  // Partial dirty-rect redraw: redraws ONLY live numeric telemetry sub-regions (<= 128x128 each) without clearing
+  // the full screen or touching the animated hex core.
+  static void drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y,
+                                  int16_t w, int16_t h, bool full = true);
 #endif
 };
 

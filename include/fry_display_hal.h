@@ -106,6 +106,15 @@ struct Canvas {  // drawing target; device impl = U8g2 / LovyanGFX; native = in-
   virtual bool hasSmooth() const { return false; }
   virtual void beginBatch() {}
   virtual void endBatch() {}
+  virtual bool beginRegion(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t bg) {
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)bg;
+    return false;
+  }
+  virtual void endRegion() {}
   virtual void setClip(int16_t x, int16_t y, int16_t w, int16_t h) { (void)x; (void)y; (void)w; (void)h; }
   virtual void clearClip() {}
   virtual void fillRoundRect(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint16_t c) {

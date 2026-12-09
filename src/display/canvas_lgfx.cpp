@@ -180,7 +180,7 @@ class Dev : public lgfx::LGFX_Device {
 
 class LgfxCanvas : public fry::disp::Canvas {
  public:
-  explicit LgfxCanvas(Dev& d) : d_(d) {
+  explicit LgfxCanvas(Dev& d) : d_(d), regionSprite_(&d) {
     d_.setTextWrap(false, false);
     d_.setTextDatum(lgfx::top_left);
     for (size_t i = 0; i < kFontCount; i++) {
@@ -188,52 +188,168 @@ class LgfxCanvas : public fry::disp::Canvas {
       vlwLoaded_[i] = vlwFonts_[i].loadFont(&vlwWrappers_[i]);
     }
   }
+  void initRegionSprite() {
+    const uint32_t freePre = ESP.getFreeHeap();
+    const uint32_t maxAllocPre = ESP.getMaxAllocHeap();
+    spriteReady_ = false;
+    spriteDepth_ = 0;
+
+    // Tier 1: 16-bit RGB565 (128x128x2 = 32,768 B) when pre-Wi-Fi contiguous & total heap comfortably clear floor.
+    if (maxAllocPre >= (32768u + 114688u) && freePre >= (32768u + 131072u)) {
+      regionSprite_.setColorDepth(16);
+      if (regionSprite_.createSprite(kMaxRegionW, kMaxRegionH) != nullptr) {
+        spriteReady_ = true;
+        spriteDepth_ = 16;
+      } else {
+        regionSprite_.deleteSprite();
+      }
+    }
+
+    // Tier 2: 8-bit RGB332 fallback (128x128x1 = 16,384 B) if tighter heap.
+    if (!spriteReady_) {
+      const uint32_t freeT2 = ESP.getFreeHeap();
+      const uint32_t maxAllocT2 = ESP.getMaxAllocHeap();
+      if (maxAllocT2 >= (16384u + 49152u) && freeT2 >= (16384u + 65536u)) {
+        regionSprite_.setColorDepth(8);
+        if (regionSprite_.createSprite(kMaxRegionW, kMaxRegionH) != nullptr) {
+          spriteReady_ = true;
+          spriteDepth_ = 8;
+        } else {
+          regionSprite_.deleteSprite();
+        }
+      }
+    }
+
+    // Tier 3: Direct fallback (no sprite allocation).
+    if (!spriteReady_) {
+      regionSprite_.deleteSprite();
+      spriteDepth_ = 0;
+    } else {
+      regionSprite_.setTextWrap(false, false);
+      regionSprite_.setTextDatum(lgfx::top_left);
+    }
+
+    const uint32_t freePost = ESP.getFreeHeap();
+    const uint32_t minFreePost = ESP.getMinFreeHeap();
+    const uint32_t maxAllocPost = ESP.getMaxAllocHeap();
+    if (spriteReady_) {
+      const uint32_t bytes = (uint32_t)kMaxRegionW * (uint32_t)kMaxRegionH * (uint32_t)(spriteDepth_ / 8u);
+      Serial.printf("[ui] region sprite ready depth=%d w=%d h=%d bytes=%u free_heap=%u min_free_heap=%u max_alloc=%u\n",
+                    (int)spriteDepth_, (int)kMaxRegionW, (int)kMaxRegionH, (unsigned)bytes,
+                    (unsigned)freePost, (unsigned)minFreePost, (unsigned)maxAllocPost);
+    } else {
+      Serial.printf("[ui] region sprite fallback=direct free_heap=%u min_free_heap=%u max_alloc=%u\n",
+                    (unsigned)freePost, (unsigned)minFreePost, (unsigned)maxAllocPost);
+    }
+  }
   uint16_t width() const override { return d_.width(); }
   uint16_t height() const override { return d_.height(); }
   bool mono() const override { return false; }
   bool hasSmooth() const override { return true; }
-  void beginBatch() override { d_.startWrite(); }
-  void endBatch() override { d_.endWrite(); }
-  void setClip(int16_t x, int16_t y, int16_t w, int16_t h) override { d_.setClipRect(x, y, w, h); }
-  void clearClip() override { d_.clearClipRect(); }
-  void clear(uint16_t c) override { d_.fillScreen(col(c)); }
-  void fillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t c) override { d_.fillRect(x, y, w, h, col(c)); }
-  void drawPixel(int16_t x, int16_t y, uint16_t c) override { d_.drawPixel(x, y, col(c)); }
+  void beginBatch() override {
+    if (!inRegion_) d_.startWrite();
+  }
+  void endBatch() override {
+    if (!inRegion_) d_.endWrite();
+  }
+  bool beginRegion(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t bg) override {
+    if (inRegion_) endRegion();
+    if (!spriteReady_ || w <= 0 || h <= 0 || w > kMaxRegionW || h > kMaxRegionH) return false;
+    regX_ = x;
+    regY_ = y;
+    regW_ = w;
+    regH_ = h;
+    regionSprite_.clearClipRect();
+    regionSprite_.setClipRect(0, 0, regW_, regH_);
+    regionSprite_.fillRect(0, 0, regW_, regH_, col(bg));
+    inRegion_ = true;
+    return true;
+  }
+  void endRegion() override {
+    if (!inRegion_) return;
+    regionSprite_.clearClipRect();
+    inRegion_ = false;
+    d_.startWrite();
+    d_.setClipRect(regX_, regY_, regW_, regH_);
+    regionSprite_.pushSprite(&d_, regX_, regY_);
+    d_.waitDMA();
+    d_.clearClipRect();
+    d_.endWrite();
+  }
+  void setClip(int16_t x, int16_t y, int16_t w, int16_t h) override {
+    if (inRegion_) {
+      int16_t lx = (int16_t)(x - regX_);
+      int16_t ly = (int16_t)(y - regY_);
+      int16_t rx = (int16_t)(lx + w);
+      int16_t ry = (int16_t)(ly + h);
+      if (lx < 0) lx = 0;
+      if (ly < 0) ly = 0;
+      if (rx > regW_) rx = regW_;
+      if (ry > regH_) ry = regH_;
+      const int16_t cw = (rx > lx) ? (int16_t)(rx - lx) : 0;
+      const int16_t ch = (ry > ly) ? (int16_t)(ry - ly) : 0;
+      regionSprite_.setClipRect(lx, ly, cw, ch);
+      return;
+    }
+    d_.setClipRect(x, y, w, h);
+  }
+  void clearClip() override {
+    if (inRegion_) {
+      regionSprite_.setClipRect(0, 0, regW_, regH_);
+      return;
+    }
+    d_.clearClipRect();
+  }
+  void clear(uint16_t c) override {
+    if (inRegion_) {
+      regionSprite_.clearClipRect();
+      inRegion_ = false;
+    }
+    d_.fillScreen(col(c));
+  }
+  void fillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t c) override {
+    target().fillRect(tx(x), ty(y), w, h, col(c));
+  }
+  void drawPixel(int16_t x, int16_t y, uint16_t c) override { target().drawPixel(tx(x), ty(y), col(c)); }
   void drawText(int16_t x, int16_t y, const char* s, uint8_t size, uint16_t fg, uint16_t bg) override {
-    d_.setFont(&fonts::Font0);  // 6x8 cell, the metric legacy V1 layout assumes
-    d_.setTextSize(size);
-    d_.setTextColor(col(fg), col(bg));
-    d_.setCursor(x, y);
-    d_.print(s);
+    auto& t = target();
+    t.setFont(&fonts::Font0);  // 6x8 cell, the metric legacy V1 layout assumes
+    t.setTextSize(size);
+    t.setTextColor(col(fg), col(bg));
+    t.setCursor(tx(x), ty(y));
+    t.print(s);
   }
   void drawBitmap1(int16_t x, int16_t y, const uint8_t* bits, int16_t w, int16_t h, uint16_t fg) override {
-    d_.drawBitmap(x, y, bits, w, h, col(fg));
+    target().drawBitmap(tx(x), ty(y), bits, w, h, col(fg));
   }
   void fillRoundRect(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint16_t c) override {
     if (w <= 0 || h <= 0) return;
+    auto& t = target();
     if (r <= 0) {
-      d_.fillRect(x, y, w, h, col(c));
+      t.fillRect(tx(x), ty(y), w, h, col(c));
       return;
     }
-    d_.fillSmoothRoundRect(x, y, w, h, r, col(c));
+    t.fillSmoothRoundRect(tx(x), ty(y), w, h, r, col(c));
   }
   void drawRoundRect(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint16_t c) override {
     if (w < 2 || h < 2) return;
+    auto& t = target();
     if (r <= 0) {
-      d_.drawRect(x, y, w, h, col(c));
+      t.drawRect(tx(x), ty(y), w, h, col(c));
       return;
     }
-    d_.drawRoundRect(x, y, w, h, r, col(c));
+    t.drawRoundRect(tx(x), ty(y), w, h, r, col(c));
   }
   void fillCircle(int16_t x, int16_t y, int16_t r, uint16_t c) override {
+    auto& t = target();
     if (r <= 0) {
-      d_.drawPixel(x, y, col(c));
+      t.drawPixel(tx(x), ty(y), col(c));
       return;
     }
-    d_.fillSmoothCircle(x, y, r, col(c));
+    t.fillSmoothCircle(tx(x), ty(y), r, col(c));
   }
   void fillTriangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t c) override {
-    d_.fillTriangle(x0, y0, x1, y1, x2, y2, col(c));
+    target().fillTriangle(tx(x0), ty(y0), tx(x1), ty(y1), tx(x2), ty(y2), col(c));
   }
   void drawArc(int16_t x, int16_t y, int16_t rOut, int16_t rIn, float a0, float a1, uint16_t fg, uint16_t bg,
                bool roundEnds = true) override {
@@ -253,43 +369,48 @@ class LgfxCanvas : public fry::disp::Canvas {
     if (hw < 0.6f) hw = 0.6f;
     const lgfx::rgb565_t fgCol = col(fg);
     constexpr float kDegToRad = 3.14159265f / 180.0f;
+    const int16_t ax = tx(x);
+    const int16_t ay = ty(y);
     float prevRad = a0 * kDegToRad;
-    float px = (float)x + cosf(prevRad) * rm;
-    float py = (float)y + sinf(prevRad) * rm;
-    d_.startWrite();
+    float px = (float)ax + cosf(prevRad) * rm;
+    float py = (float)ay + sinf(prevRad) * rm;
+    auto& t = target();
+    const bool direct = !inRegion_;
+    if (direct) d_.startWrite();
     for (int i = 1; i <= steps; i++) {
       const float curRad = (a0 + span * ((float)i / (float)steps)) * kDegToRad;
-      const float nx = (float)x + cosf(curRad) * rm;
-      const float ny = (float)y + sinf(curRad) * rm;
-      d_.drawWideLine((int32_t)lroundf(px), (int32_t)lroundf(py), (int32_t)lroundf(nx), (int32_t)lroundf(ny), hw, fgCol);
+      const float nx = (float)ax + cosf(curRad) * rm;
+      const float ny = (float)ay + sinf(curRad) * rm;
+      t.drawWideLine((int32_t)lroundf(px), (int32_t)lroundf(py), (int32_t)lroundf(nx), (int32_t)lroundf(ny), hw, fgCol);
       px = nx;
       py = ny;
     }
-    d_.endWrite();
+    if (direct) d_.endWrite();
   }
   void drawWideLine(int16_t x0, int16_t y0, int16_t x1, int16_t y1, float r, uint16_t c) override {
-    d_.drawWideLine(x0, y0, x1, y1, r, col(c));
+    target().drawWideLine(tx(x0), ty(y0), tx(x1), ty(y1), r, col(c));
   }
   void drawStyledText(int16_t x, int16_t y, const char* s, fry::disp::FontRole role, uint16_t fg, uint16_t bg,
                       fry::disp::TextAlign align = fry::disp::TextAlign::Left, int16_t padW = 0) override {
     if (!s) return;
-    selectRole(role);
-    const int16_t tw = (int16_t)d_.textWidth(s);
-    int16_t dx = x;
-    if (align == fry::disp::TextAlign::Center) dx = (int16_t)(x - tw / 2);
-    else if (align == fry::disp::TextAlign::Right) dx = (int16_t)(x - tw);
-    d_.setTextColor(col(fg), col(bg));
-    if (padW > 0) d_.setTextPadding((uint16_t)padW);
-    d_.drawString(s, dx, y);
-    if (padW > 0) d_.setTextPadding(0);
+    auto& t = target();
+    selectRole(t, role);
+    const int16_t tw = (int16_t)t.textWidth(s);
+    int16_t dx = tx(x);
+    if (align == fry::disp::TextAlign::Center) dx = (int16_t)(dx - tw / 2);
+    else if (align == fry::disp::TextAlign::Right) dx = (int16_t)(dx - tw);
+    t.setTextColor(col(fg), col(bg));
+    if (padW > 0) t.setTextPadding((uint16_t)padW);
+    t.drawString(s, dx, ty(y));
+    if (padW > 0) t.setTextPadding(0);
   }
   int16_t measureStyledText(const char* s, fry::disp::FontRole role) const override {
     if (!s) return 0;
-    selectRole(role);
+    selectRole(d_, role);
     return (int16_t)d_.textWidth(s);
   }
   int16_t styledFontHeight(fry::disp::FontRole role) const override {
-    selectRole(role);
+    selectRole(d_, role);
     const int16_t h = (int16_t)d_.fontHeight();
     return h > 0 ? h : 12;
   }
@@ -297,7 +418,11 @@ class LgfxCanvas : public fry::disp::Canvas {
                      uint16_t bg) override {
     if (!a8 || w <= 0 || h <= 0) return;
     lgfx::rgb565_t row[64];
-    d_.startWrite();
+    auto& t = target();
+    const int16_t dx = tx(x);
+    const int16_t dy = ty(y);
+    const bool direct = !inRegion_;
+    if (direct) d_.startWrite();
     for (int16_t yy = 0; yy < h; yy++) {
       int16_t rem = w;
       int16_t off = 0;
@@ -307,12 +432,12 @@ class LgfxCanvas : public fry::disp::Canvas {
           const uint8_t a = pgm_read_byte(a8 + (size_t)yy * (size_t)w + (size_t)(off + i));
           row[i] = col(blend565(fg, bg, a));
         }
-        d_.pushImage(x + off, y + yy, chunk, 1, row);
+        t.pushImage(dx + off, dy + yy, chunk, 1, row);
         off += chunk;
         rem -= chunk;
       }
     }
-    d_.endWrite();
+    if (direct) d_.endWrite();
   }
   void drawLogoMark(int16_t cx, int16_t cy, int16_t size, uint16_t fg, uint16_t bg) override {
     (void)fg;
@@ -326,6 +451,13 @@ class LgfxCanvas : public fry::disp::Canvas {
 
  private:
   static constexpr size_t kFontCount = (size_t)fry::disp::FontRole::Count;
+  static constexpr int16_t kMaxRegionW = 128;
+  static constexpr int16_t kMaxRegionH = 128;
+  lgfx::LovyanGFX& target() {
+    return inRegion_ ? static_cast<lgfx::LovyanGFX&>(regionSprite_) : static_cast<lgfx::LovyanGFX&>(d_);
+  }
+  int16_t tx(int16_t x) const { return inRegion_ ? (int16_t)(x - regX_) : x; }
+  int16_t ty(int16_t y) const { return inRegion_ ? (int16_t)(y - regY_) : y; }
   static lgfx::rgb565_t col(uint16_t c) {
     lgfx::rgb565_t v;
     v.raw = c;
@@ -359,7 +491,11 @@ class LgfxCanvas : public fry::disp::Canvas {
     const lgfx::rgb565_t bgCol = col(bg);
     uint32_t pos = 0;
     int16_t rx = 0, ry = 0;
-    d_.startWrite();
+    auto& t = target();
+    const int16_t dx = tx(x);
+    const int16_t dy = ty(y);
+    const bool direct = !inRegion_;
+    if (direct) d_.startWrite();
     while (pos < asset.len && ry < (int16_t)asset.h) {
       const uint8_t tag = pgm_read_byte(asset.data + pos++);
       uint16_t count = 0;
@@ -387,25 +523,30 @@ class LgfxCanvas : public fry::disp::Canvas {
         rx += take;
         count -= (uint16_t)take;
         if (rx >= (int16_t)asset.w) {
-          d_.pushImage(x, y + ry, asset.w, 1, rowBuf);
+          t.pushImage(dx, dy + ry, asset.w, 1, rowBuf);
           rx = 0;
           ry++;
         }
       }
     }
-    d_.endWrite();
+    if (direct) d_.endWrite();
   }
-  void selectRole(fry::disp::FontRole role) const {
+  void selectRole(lgfx::LovyanGFX& t, fry::disp::FontRole role) const {
     const size_t idx = ((size_t)role < kFontCount) ? (size_t)role : 0u;
     if (vlwLoaded_[idx]) {
-      d_.setFont(&vlwFonts_[idx]);
-      d_.setTextSize(1);
+      t.setFont(&vlwFonts_[idx]);
+      t.setTextSize(1);
     } else {
-      d_.setFont(&fonts::Font0);
-      d_.setTextSize(role == fry::disp::FontRole::HeadingLg ? 2 : 1);
+      t.setFont(&fonts::Font0);
+      t.setTextSize(role == fry::disp::FontRole::HeadingLg ? 2 : 1);
     }
   }
   Dev& d_;
+  lgfx::LGFX_Sprite regionSprite_;
+  bool spriteReady_ = false;
+  uint8_t spriteDepth_ = 0;
+  bool inRegion_ = false;
+  int16_t regX_ = 0, regY_ = 0, regW_ = 0, regH_ = 0;
   lgfx::PointerWrapper vlwWrappers_[kFontCount];
   lgfx::VLWfont vlwFonts_[kFontCount];
   bool vlwLoaded_[kFontCount] = {};
@@ -456,7 +597,31 @@ class LgfxTouch : public fry::ui::TouchHal {
     }
 #endif
     int32_t x = 0, y = 0;
-    const bool down = d_.getTouch(&x, &y);
+    const bool rawDown = d_.getTouch(&x, &y);
+    bool down = false;
+    if (!hwPressed_) {
+      if (rawDown) {
+        if (++hwPressStreak_ >= 2) {
+          hwPressed_ = true;
+          hwReleaseStreak_ = 0;
+          down = true;
+        }
+      } else {
+        hwPressStreak_ = 0;
+      }
+    } else {
+      if (rawDown) {
+        hwReleaseStreak_ = 0;
+        down = true;
+      } else {
+        down = false;
+        if (++hwReleaseStreak_ >= 2) {
+          hwPressed_ = false;
+          hwPressStreak_ = 0;
+          hwReleaseStreak_ = 0;
+        }
+      }
+    }
 #if defined(FRY_UI_TEST_CMD)
     if (down && !g_lastDown) g_edges++;
     g_lastDown = down;
@@ -482,6 +647,9 @@ class LgfxTouch : public fry::ui::TouchHal {
   Dev& d_;
   float A_[6] = {1, 0, 0, 0, 1, 0};
   bool calOk_ = false;
+  uint8_t hwPressStreak_ = 0;
+  uint8_t hwReleaseStreak_ = 0;
+  bool hwPressed_ = false;
 };
 
 Dev* s_dev = nullptr;
@@ -506,6 +674,7 @@ bool lgfxInit(const fry::disp::Info& info, const fry::disp::BoardPins& pins, con
     s_dev->fillScreen(bg);
   }
   s_canvas = new LgfxCanvas(*s_dev);
+  s_canvas->initRegionSprite();
   s_hasTouch = info.touch != fry::disp::Touch::None;
   if (s_hasTouch) {
     s_touch = new LgfxTouch(*s_dev);

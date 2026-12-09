@@ -47,34 +47,143 @@ bool isAnimatedV2(V2Screen s, HomeTab tab, bool saver) {
   return false;
 }
 
-bool ble0AChangeAffectsScreen(V2Screen s, HomeTab tab, bool saver, const Ble0AStatus& a, const Ble0AStatus& b) {
-  if (saver || s == V2Screen::Connect || s == V2Screen::Done || s == V2Screen::Update ||
-      (s == V2Screen::Home && tab == HomeTab::Status)) {
-    return memcmp(&a, &b, sizeof(Ble0AStatus)) != 0;
-  }
-  if (s == V2Screen::AppQr) {
-    return (a.s == 1) != (b.s == 1);
-  }
-  if (s == V2Screen::Home && tab == HomeTab::Network) {
-    return a.vpn != b.vpn || a.relayed != b.relayed || a.p50 != b.p50;
-  }
-  if (s == V2Screen::Home && tab == HomeTab::Miner) {
-    return a.kc != b.kc || strcmp(a.chip, b.chip) != 0;
-  }
-  return false;
+enum class DirtyImpact : uint8_t {
+  None = 0,
+  Telemetry = 1,
+  Full = 2,
+};
+
+bool isMiningLike(MinerState s) {
+  return s == MinerState::Mining || s == MinerState::HeartbeatOk;
 }
 
-bool statusChangeAffectsScreen(V2Screen s, HomeTab tab, bool saver, const MinerStatus& a, const MinerStatus& b) {
+DirtyImpact ble0AChangeImpact(V2Screen s, HomeTab tab, bool saver, const Ble0AStatus& a, const Ble0AStatus& b) {
   if (saver || s == V2Screen::Connect || s == V2Screen::Done || s == V2Screen::Update ||
       (s == V2Screen::Home && tab == HomeTab::Status)) {
-    return memcmp(&a, &b, sizeof(MinerStatus)) != 0;
+    const bool structural =
+        a.boot != b.boot ||
+        (a.upd < 0) != (b.upd < 0) ||
+        a.s != b.s ||
+        a.e != b.e ||
+        a.d != b.d ||
+        a.k != b.k ||
+        a.kc != b.kc ||
+        a.vpn != b.vpn ||
+        a.olo != b.olo ||
+        (a.retry < 0) != (b.retry < 0) ||
+        strcmp(a.name, b.name) != 0 ||
+        strcmp(a.chip, b.chip) != 0 ||
+        strcmp(a.fw, b.fw) != 0 ||
+        strcmp(a.ota, b.ota) != 0 ||
+        strcmp(a.ssid, b.ssid) != 0 ||
+        strcmp(a.ip, b.ip) != 0 ||
+        strcmp(a.updTo, b.updTo) != 0;
+    if (structural) return DirtyImpact::Full;
+    const bool telemetry =
+        a.up != b.up ||
+        a.epochS != b.epochS ||
+        a.hb != b.hb ||
+        a.rssi != b.rssi ||
+        a.hasRssi != b.hasRssi ||
+        a.relayed != b.relayed ||
+        a.p50 != b.p50 ||
+        a.p95 != b.p95 ||
+        (a.upd >= 0 && a.upd != b.upd) ||
+        (a.retry >= 0 && (a.retry != b.retry || a.retryOf != b.retryOf));
+    return telemetry ? DirtyImpact::Telemetry : DirtyImpact::None;
   }
-  if (s == V2Screen::Home && (tab == HomeTab::Network || tab == HomeTab::Miner)) {
-    MinerStatus ca = a;
-    ca.uptimeS = b.uptimeS;
-    return memcmp(&ca, &b, sizeof(MinerStatus)) != 0;
+  if (s == V2Screen::AppQr) {
+    return ((a.s == 1) != (b.s == 1)) ? DirtyImpact::Full : DirtyImpact::None;
   }
-  return false;
+  if (s == V2Screen::Home && tab == HomeTab::Network) {
+    if (a.vpn != b.vpn) return DirtyImpact::Full;
+    if (a.relayed != b.relayed || a.p50 != b.p50 || a.rssi != b.rssi || a.hasRssi != b.hasRssi) {
+      return DirtyImpact::Telemetry;
+    }
+    return DirtyImpact::None;
+  }
+  if (s == V2Screen::Home && tab == HomeTab::Miner) {
+    return (a.kc != b.kc || strcmp(a.chip, b.chip) != 0) ? DirtyImpact::Full : DirtyImpact::None;
+  }
+  return DirtyImpact::None;
+}
+
+DirtyImpact statusChangeImpact(V2Screen s, HomeTab tab, bool saver, const MinerStatus& a, const MinerStatus& b) {
+  const bool stateStructural = (a.state != b.state) && !(isMiningLike(a.state) && isMiningLike(b.state));
+  const bool stateHbFlip = (a.state != b.state) && !stateStructural;
+  if (saver || s == V2Screen::Connect || s == V2Screen::Done || s == V2Screen::Update ||
+      (s == V2Screen::Home && tab == HomeTab::Status)) {
+    const bool structural =
+        stateStructural ||
+        a.lastHeartbeatOk != b.lastHeartbeatOk ||
+        a.errCode != b.errCode ||
+        strcmp(a.ssid, b.ssid) != 0 ||
+        strcmp(a.ip, b.ip) != 0 ||
+        strcmp(a.otaStage, b.otaStage) != 0 ||
+        strcmp(a.apSsid, b.apSsid) != 0 ||
+        strcmp(a.apIp, b.apIp) != 0 ||
+        strcmp(a.boardName, b.boardName) != 0 ||
+        strcmp(a.fwVersion, b.fwVersion) != 0 ||
+        strcmp(a.minerKeyLast4, b.minerKeyLast4) != 0;
+    if (structural) return DirtyImpact::Full;
+    const bool telemetry =
+        stateHbFlip ||
+        a.uptimeS != b.uptimeS ||
+        a.rssi != b.rssi ||
+        a.otaPct != b.otaPct;
+    return telemetry ? DirtyImpact::Telemetry : DirtyImpact::None;
+  }
+  if (s == V2Screen::Home && tab == HomeTab::Network) {
+    const bool structural =
+        stateStructural ||
+        a.lastHeartbeatOk != b.lastHeartbeatOk ||
+        a.errCode != b.errCode ||
+        strcmp(a.ssid, b.ssid) != 0 ||
+        strcmp(a.ip, b.ip) != 0 ||
+        strcmp(a.boardName, b.boardName) != 0 ||
+        strcmp(a.fwVersion, b.fwVersion) != 0;
+    if (structural) return DirtyImpact::Full;
+    return (a.rssi != b.rssi) ? DirtyImpact::Telemetry : DirtyImpact::None;
+  }
+  if (s == V2Screen::Home && tab == HomeTab::Miner) {
+    const bool structural =
+        stateStructural ||
+        a.lastHeartbeatOk != b.lastHeartbeatOk ||
+        a.errCode != b.errCode ||
+        strcmp(a.boardName, b.boardName) != 0 ||
+        strcmp(a.fwVersion, b.fwVersion) != 0 ||
+        strcmp(a.minerKeyLast4, b.minerKeyLast4) != 0;
+    return structural ? DirtyImpact::Full : DirtyImpact::None;
+  }
+  return DirtyImpact::None;
+}
+
+bool screenShowsPressFeedback(V2Screen s, HomeTab tab, bool saver, uint8_t connectErrCode) {
+  if (saver) return false;
+  switch (s) {
+    case V2Screen::Welcome:
+    case V2Screen::AppQr:
+    case V2Screen::Key:
+    case V2Screen::WifiList:
+    case V2Screen::WifiSsid:
+    case V2Screen::WifiPass:
+    case V2Screen::Wallet:
+    case V2Screen::Earn:
+    case V2Screen::OlostepConsent:
+    case V2Screen::Review:
+      return true;
+    case V2Screen::Connect:
+      return connectErrCode != 0;
+    case V2Screen::Home:
+      return tab != HomeTab::Status;
+    case V2Screen::Boot:
+    case V2Screen::Done:
+    case V2Screen::Update:
+    case V2Screen::ResetHold:
+    case V2Screen::Calibrate:
+    default:
+      return false;
+  }
 }
 
 void drawWrapped(disp::Canvas& c, int16_t x, int16_t y, int16_t maxW, int16_t maxLines, const char* text, uint16_t fg,
@@ -130,6 +239,45 @@ void drawWrapped(disp::Canvas& c, int16_t x, int16_t y, int16_t maxW, int16_t ma
 }
 
 #if defined(FRY_HAS_SMOOTH_UI)
+void drawNetworkTextStrip(disp::Canvas& c, int16_t rx, int16_t ry, int16_t rw, int16_t rh, uint16_t bg,
+                          const char* text, disp::FontRole role, uint16_t fg) {
+  if (rw <= 0 || rh <= 0) return;
+  const int16_t tileH = rh > 128 ? 128 : rh;
+  const int16_t firstW = rw > 128 ? 128 : rw;
+  if (c.beginRegion(rx, ry, firstW, tileH, bg)) {
+    drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+    c.endRegion();
+    const int16_t textW = c.measureStyledText(text, role);
+    int16_t off = firstW;
+    while (off < rw) {
+      const int16_t rem = (int16_t)(rw - off);
+      const int16_t tw = rem > 128 ? 128 : rem;
+      const int16_t tx = (int16_t)(rx + off);
+      if (c.beginRegion(tx, ry, tw, tileH, bg)) {
+        if (textW > off) {
+          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+        }
+        c.endRegion();
+      } else {
+        c.beginBatch();
+        c.fillRect(tx, ry, tw, tileH, bg);
+        if (textW > off) {
+          c.setClip(tx, ry, tw, tileH);
+          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+          c.clearClip();
+        }
+        c.endBatch();
+      }
+      off = (int16_t)(off + tw);
+    }
+    return;
+  }
+  c.beginBatch();
+  c.fillRect(rx, ry, rw, rh, bg);
+  drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+  c.endBatch();
+}
+
 void drawChoiceCard(disp::Canvas& c, const Rect& r, const char* title, const char* sub, uint16_t accentStripe,
                     const Pal& p) {
   const bool pressed = p.down && r.contains(p.downX, p.downY);
@@ -219,16 +367,12 @@ void TouchUIv2::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource
 }
 
 void TouchUIv2::setBle0AStatus(const Ble0AStatus& st) {
-  const bool wasExternal = externalBle0A_;
   const Ble0AStatus prev = ble0a_;
   ble0a_ = st;
   externalBle0A_ = true;
-  const bool screenUsesBle0A =
-      saverActive_ || screen_ == V2Screen::AppQr || screen_ == V2Screen::Connect || screen_ == V2Screen::Done ||
-      screen_ == V2Screen::Update || (screen_ == V2Screen::Home && tab_ != HomeTab::Settings);
-  if (screenUsesBle0A && (!wasExternal || ble0AChangeAffectsScreen(screen_, tab_, saverActive_, prev, st))) {
-    markDirty(kDirtyAll);
-  }
+  const DirtyImpact impact = ble0AChangeImpact(screen_, tab_, saverActive_, prev, st);
+  if (impact == DirtyImpact::Full) markDirty(kDirtyAll);
+  else if (impact == DirtyImpact::Telemetry) markDirty(kDirtyTelemetry);
 }
 
 void TouchUIv2::syncBle0AFromStatus() {
@@ -819,7 +963,9 @@ void TouchUIv2::poll(uint32_t now) {
   src_->read(status_);
   syncBle0AFromStatus();
   animFrame_++;
-  if (statusChangeAffectsScreen(screen_, tab_, saverActive_, old, status_)) markDirty(kDirtyAll);
+  const DirtyImpact impact = statusChangeImpact(screen_, tab_, saverActive_, old, status_);
+  if (impact == DirtyImpact::Full) markDirty(kDirtyAll);
+  else if (impact == DirtyImpact::Telemetry) markDirty(kDirtyTelemetry);
 
   if ((screen_ == V2Screen::Welcome || screen_ == V2Screen::AppQr) && snap_.hasWifi && snap_.hasMinerKey &&
       snap_.provDone) {
@@ -1139,12 +1285,14 @@ void TouchUIv2::renderHome() {
         drawCard(*c_, 8, 28, (int16_t)(W - 16), 62, smooth_pal::kS1, smooth_pal::kB0, 6);
         drawTruncStyled(*c_, 16, 34, (int16_t)(W - 60), ssid[0] ? ssid : "Not connected", disp::FontRole::HeadingMd,
                         p.fg, smooth_pal::kS1);
-        DisplayRendererV2::drawSignalBars(*c_, (int16_t)(W - 32), 36, rssiBars(status_.rssi, status_.rssi < 0),
+        const int8_t netRssi = externalBle0A_ ? ble0a_.rssi : status_.rssi;
+        const bool netHasRssi = externalBle0A_ ? ble0a_.hasRssi : (status_.rssi < 0);
+        DisplayRendererV2::drawSignalBars(*c_, (int16_t)(W - 32), 36, rssiBars(netRssi, netHasRssi),
                                           p.accent, smooth_pal::kB1);
         snprintf(buf, sizeof(buf), "IP  %s", status_.ip[0] ? status_.ip : "n/a");
         drawTruncStyled(*c_, 16, 54, (int16_t)(W - 32), buf, disp::FontRole::MonoSm, p.dim, smooth_pal::kS1);
-        snprintf(buf, sizeof(buf), "Signal  %d dBm (%s)", (int)status_.rssi,
-                 rssiWord(status_.rssi, status_.rssi < 0));
+        snprintf(buf, sizeof(buf), "Signal  %d dBm (%s)", (int)netRssi,
+                 rssiWord(netRssi, netHasRssi));
         drawTruncStyled(*c_, 16, 70, (int16_t)(W - 32), buf, disp::FontRole::MonoSm, p.dim, smooth_pal::kS1);
 
         drawCard(*c_, 8, 96, (int16_t)(W - 16), 64, smooth_pal::kS1, smooth_pal::kB0, 6);
@@ -1306,32 +1454,87 @@ void TouchUIv2::renderHome() {
   }
 }
 
+void TouchUIv2::renderNetworkTelemetry() {
+#if defined(FRY_HAS_SMOOTH_UI)
+  if (!c_->hasSmooth()) return;
+  const int W = c_->width();
+  const Pal p = palette(c_->mono());
+  const int8_t netRssi = externalBle0A_ ? ble0a_.rssi : status_.rssi;
+  const bool netHasRssi = externalBle0A_ ? ble0a_.hasRssi : (status_.rssi < 0);
+  char buf[56];
+
+  // Signal bars sub-region inside top Network card (20x14 <= 128x128)
+  const int16_t barsRx = (int16_t)(W - 34);
+  if (barsRx >= 0) {
+    const bool buffered = c_->beginRegion(barsRx, 34, 20, 14, smooth_pal::kS1);
+    if (!buffered) {
+      c_->beginBatch();
+      c_->fillRect(barsRx, 34, 20, 14, smooth_pal::kS1);
+    }
+    DisplayRendererV2::drawSignalBars(*c_, (int16_t)(W - 32), 36, rssiBars(netRssi, netHasRssi), p.accent,
+                                      smooth_pal::kB1);
+    if (buffered) c_->endRegion();
+    else c_->endBatch();
+  }
+
+  // Signal line inside top Network card (tiled <= 128x16)
+  snprintf(buf, sizeof(buf), "Signal  %d dBm (%s)", (int)netRssi, rssiWord(netRssi, netHasRssi));
+  drawNetworkTextStrip(*c_, 16, 70, (int16_t)(W - 32), 16, smooth_pal::kS1, buf, disp::FontRole::MonoSm, p.dim);
+
+  // Relayed + p50 line inside second Network card (tiled <= 128x16)
+  char bStr[16];
+  fmtBytes(ble0a_.relayed, bStr, sizeof(bStr));
+  snprintf(buf, sizeof(buf), "Relayed %s  |  p50 %ums", bStr, (unsigned)ble0a_.p50);
+  drawNetworkTextStrip(*c_, 16, 134, (int16_t)(W - 32), 16, smooth_pal::kS1, buf, disp::FontRole::MonoSm, p.fg);
+#endif
+}
+
 void TouchUIv2::renderPartial(uint8_t mask) {
 #if defined(FRY_HAS_SMOOTH_UI)
   const int W = c_->width(), H = c_->height();
-  if (mask == kDirtyCore) {
+  bool drew = false;
+  if (mask & kDirtyCore) {
     if (saverActive_) {
       DisplayRendererV2::drawCoreRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
+      drew = true;
     } else if (screen_ == V2Screen::Home && tab_ == HomeTab::Status) {
       DisplayRendererV2::drawCoreRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)(H - 36), true);
+      drew = true;
     } else if (screen_ == V2Screen::Connect) {
       DisplayRendererV2::drawCoreRegion(*c_, ble0a_, animFrame_, 8, 30, 88, 120, false);
+      drew = true;
     } else if (screen_ == V2Screen::Done) {
       DisplayRendererV2::drawCoreRegion(*c_, ble0a_, animFrame_, 8, 44, 90, 96, false);
+      drew = true;
     } else if (screen_ == V2Screen::Update) {
       DisplayRendererV2::drawCoreRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
+      drew = true;
     }
-    c_->flush();
-    return;
   }
-  if (mask == kDirtyHoldBar && screen_ == V2Screen::ResetHold) {
+  if (mask & kDirtyTelemetry) {
+    if (saverActive_) {
+      DisplayRendererV2::drawTelemetryRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
+      drew = true;
+    } else if (screen_ == V2Screen::Home && tab_ == HomeTab::Status) {
+      DisplayRendererV2::drawTelemetryRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)(H - 36), true);
+      drew = true;
+    } else if (screen_ == V2Screen::Update) {
+      DisplayRendererV2::drawTelemetryRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
+      drew = true;
+    } else if (screen_ == V2Screen::Home && tab_ == HomeTab::Network) {
+      renderNetworkTelemetry();
+      drew = true;
+    } else if (screen_ == V2Screen::Connect || screen_ == V2Screen::Done) {
+      drew = true;
+    }
+  }
+  if ((mask & kDirtyHoldBar) && screen_ == V2Screen::ResetHold) {
     c_->beginBatch();
     renderHoldBarOnly();
     c_->endBatch();
-    c_->flush();
-    return;
+    drew = true;
   }
-  if (mask == kDirtyInput &&
+  if ((mask & kDirtyInput) &&
       (screen_ == V2Screen::Key || screen_ == V2Screen::WifiSsid || screen_ == V2Screen::WifiPass ||
        screen_ == V2Screen::Wallet)) {
     const char* title = (screen_ == V2Screen::Key)        ? "FEM- miner key"
@@ -1350,13 +1553,16 @@ void TouchUIv2::renderPartial(uint8_t mask) {
     if (!valid) c_->drawRoundRect(okr.x, okr.y, okr.w, okr.h, 4, smooth_pal::kB1);
     drawCenteredStyled(*c_, okr, "Next", disp::FontRole::BodyBold, fg, bg);
     c_->endBatch();
-    c_->flush();
-    return;
+    drew = true;
   }
+  if (drew) {
+    c_->flush();
+  }
+  return;
 #else
   (void)mask;
-#endif
   render();
+#endif
 }
 
 void TouchUIv2::render() {
@@ -1677,7 +1883,9 @@ bool TouchUIv2::tick(uint32_t now) {
   if (t_->read(p)) {
     if (p.pressed) {
       lastInputMs_ = now;
-      if (!prevPressed_) markDirty(kDirtyAll);
+      if (!prevPressed_ && !saverActive_ && screenShowsPressFeedback(screen_, tab_, saverActive_, connectErrCode_)) {
+        markDirty(kDirtyAll);
+      }
       last_ = p;
       prevPressed_ = true;
       relCount_ = 0;
@@ -1710,18 +1918,21 @@ bool TouchUIv2::tick(uint32_t now) {
       }
     } else if (prevPressed_) {
       if (++relCount_ >= 2) {
+        const bool hadPressFeedback = screenShowsPressFeedback(screen_, tab_, saverActive_, connectErrCode_);
         prevPressed_ = false;
         relCount_ = 0;
         lastInputMs_ = now;
-        markDirty(kDirtyAll);
 
         // Release during hold-to-reset cancels cleanly without reset
         if (holdReset_.holding) {
           memset(&holdReset_, 0, sizeof(holdReset_));
+          markDirty(kDirtyHoldBar);
         } else if (saverActive_) {
           // Consume wake tap: exit saver cleanly without triggering underlying Home control
           saverActive_ = false;
+          markDirty(kDirtyAll);
         } else {
+          if (hadPressFeedback) markDirty(kDirtyAll);
           onTap(last_.x, last_.y, now);
         }
       }
