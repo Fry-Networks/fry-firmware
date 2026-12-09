@@ -81,6 +81,7 @@
     },
     {
       "chipFamily": "ESP8266",
+      "version": "0.3.3",
       "parts": [
         {
           "path": "fw/hold/firmware-esp8266.bin",

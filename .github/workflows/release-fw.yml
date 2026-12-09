@@ -155,25 +155,296 @@ jobs:
           python-version: '3.11'
 
       - name: Flasher assets are consistent and the held chips stay on their held parts
+        env:
+          # THE VERSION THE FLASHER MAY SERVE (review C16-12). Both gates below take their expectation from here, never from the manifests
+          # they guard. It is not the tag: this job runs on `fw-v*` tags, and the flasher legitimately lags the tag (it moves only after the
+          # canary, RELEASE-RUNBOOK.md section 5). Change it in the flasher move commit, together with the files, the PINNED/PIN tables and
+          # the manifests; test/flash/release-fw-flasher-gate.test.mjs pins that it equals docs/flash/manifest.json's version.
+          FLASHER_VERSION: "0.4.34"
         run: |
           set -eu
-          served=$(python3 -c "import json; print(json.load(open('docs/flash/manifest.json'))['version'])")
-          python3 tools/check_flasher_assets.py --expect-version "$served"
+          python3 tools/check_flasher_assets.py --expect-version "$FLASHER_VERSION"
           python3 - <<'EOF'
-          import hashlib, json, os
-          main = json.load(open("docs/flash/manifest.json"))
-          hold = json.load(open("docs/flash/manifest-hold.json"))
-          held = {b["chipFamily"]: b["parts"] for b in hold["builds"]}
-          assert sorted(held) == ["ESP8266"], sorted(held)
-          for b in main["builds"]:
-              if b["chipFamily"] in held:
-                  assert b["parts"] == held[b["chipFamily"]], b["chipFamily"]
-          for parts in held.values():
-              for p in parts:
-                  assert p["path"].startswith("fw/hold/"), p["path"]
-                  data = open(os.path.join("docs/flash", p["path"]), "rb").read()
-                  assert hashlib.sha256(data).hexdigest() == p["sha256"], p["path"]
-          print("held:", sorted(held), "at", hold["version"], "- served:", main["version"])
+          import hashlib, json, os, re, struct
+          FL = "docs/flash"
+          # the version the flasher may serve: committed in the job's env (FLASHER_VERSION), changed in the flasher move commit. NOT read from the
+          # manifests it guards (review C16-12: a gate that takes its expectation from the file it checks checks nothing about the version)
+          FLASHER = os.environ.get("FLASHER_VERSION", "")
+          # the release the ESP8266 is held at: the same pin as tools/check_flasher_assets.py (HELD_ESP8266); change both with the three manifests
+          HELD = {"version": "0.3.3", "parts": [{"path": "fw/hold/firmware-esp8266.bin", "offset": 0,
+                  "sha256": "3f0c56c910bc16bd00ee6c08f6da3ed595b4d3ebe2e6cd7359bfb34aafe8f123"}]}
+          CHIPS = {"ESP32": ("esp32", 0x1000, 0), "ESP32-C3": ("esp32c3", 0, 5), "ESP32-S3": ("esp32s3", 0, 9)}  # suffix, bootloader offset, image chip id
+          UF2 = {"RP2040": ("boards/fry-rp2040.uf2", 0xE48BFF56, 0x10200000), "RP2350": ("boards/fry-rp2350.uf2", 0xE48BFF59, 0x10400000)}
+          APP_END = {"RP2040": 0x10100000, "RP2350": 0x10300000}  # flash end minus the 1 MiB filesystem
+          RBL = ("boards/fry-bk7231n-app.0x011000.rbl", 0x11000)
+          SCREENS = {"ESP32": ["none", "oled", "cyd"], "ESP32-S3": ["none", "oled", "s3tft", "s3cap"]}
+          MAIN = ["ESP32", "ESP32-C3", "ESP32-S3", "ESP8266"]
+          WANT = {"manifest.json": MAIN, "manifest-fry.json": MAIN + ["RP2040", "RP2350", "BK7231N"], "manifest-hold.json": ["ESP8266"]}
+          # the published files (sha256): the same table as PINNED in tools/check_flasher_assets.py; edit both in the flasher move commit
+          PIN = {
+              "fw/bootloader-esp32.bin": "3d234a7471f67b013686dabd4dee7c1fa915c9928463616a94bc9297acf1abf8",
+              "fw/bootloader-esp32c3.bin": "30d47ab1f344cfa69f6b2f718ffa72fc7baea6db047eaabefea162db29e6821c",
+              "fw/bootloader-esp32s3.bin": "e01a2300de23c8d601e9f2a37684b5dbc83ae37132d5a8833e23520afd895f92",
+              "fw/partitions-esp32.bin": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+              "fw/partitions-esp32c3.bin": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+              "fw/partitions-esp32s3.bin": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+              "fw/boot_app0-esp32.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+              "fw/boot_app0-esp32c3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+              "fw/boot_app0-esp32s3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+              "boards/fry-bk7231n-app.0x011000.rbl": "39fce1dec2be7453b4be13216ebf64aba4ac008d5c469de240b22c3799773822",
+          }
+          TOP = {"manifest.json": {"name", "version", "builds", "new_install_prompt_erase", "new_install_improv_wait_time"}}
+          TOP["manifest-fry.json"] = TOP["manifest.json"] | {"screen_presets"}
+          TOP["manifest-hold.json"] = TOP["manifest.json"] | {"allow_downgrade"}
+          OTA = {"esp32": "ESP32", "esp32c3": "ESP32-C3", "esp32s3": "ESP32-S3"}
+          bad = []
+
+
+          def need(ok, msg):
+              if not ok:
+                  bad.append(msg)
+
+
+          def load(name):
+              def refuse(constant):
+                  raise ValueError("%s is not valid JSON (the browser's JSON.parse rejects it)" % constant)
+              try:
+                  return json.load(open(os.path.join(FL, name), encoding="utf-8"), parse_constant=refuse)
+              except ValueError as e:
+                  raise SystemExit("flasher gate FAILED:\n  - [json] %s: %s" % (name, e))
+
+
+          def raw(path, label):
+              # a part path is a plain relative path under fw/ or boards/ (never a URL, "..", an escape); the file must exist
+              ok = isinstance(path, str) and re.fullmatch(r"(fw|boards)/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*", path) and ".." not in path.split("/")
+              need(ok, "%s: part path %r is not a plain relative path under fw/ or boards/" % (label, path))
+              full = os.path.join(FL, path) if ok else ""
+              need(ok and os.path.isfile(full), "%s: %r is named by the manifest but not present" % (label, path))
+              return open(full, "rb").read() if ok and os.path.isfile(full) else None
+
+
+          def shaok(label, part, data):
+              need(data is not None and hashlib.sha256(data).hexdigest() == part.get("sha256"), "%s: %s sha256 differs from the manifest" % (label, part.get("path")))
+
+
+          def table(b):
+              rows = []
+              for i in range(0, len(b) - 31, 32):
+                  e = b[i:i + 32]
+                  if e[:2] == b"\xeb\xeb":
+                      continue
+                  if e[:2] != b"\xaa\x50":
+                      break
+                  rows.append((e[2], e[3], int.from_bytes(e[4:8], "little"), int.from_bytes(e[8:12], "little"), e[12:28].rstrip(b"\0").decode("latin1")))
+              return rows
+
+
+          def xorall(b):
+              # XOR of every byte: fold the buffer onto itself by halves until one byte is left
+              while len(b) > 1:
+                  h = (len(b) + 1) // 2
+                  b = (int.from_bytes(b[:h], "little") ^ int.from_bytes(b[h:], "little")).to_bytes(h, "little")
+              return b[0] if b else 0
+
+
+          def image(d):
+              # an ESP application image whole: header, segments inside the file, the XOR checksum byte, the appended SHA-256, nothing after it
+              if len(d) < 32 or d[0] != 0xE9 or not 1 <= d[1] <= 16:
+                  return "is not an ESP image with 1..16 segments"
+              pos, x = 24, 0xEF
+              for _ in range(d[1]):
+                  if pos + 8 > len(d):
+                      return "runs out inside a segment header"
+                  n = int.from_bytes(d[pos + 4:pos + 8], "little")
+                  pos += 8
+                  if pos + n > len(d):
+                      return "has a segment that runs past the end of the file"
+                  x ^= xorall(d[pos:pos + n])
+                  pos += n
+              c = pos + 15 - pos % 16  # the checksum is the last byte of the 16-byte row after the last segment
+              if c >= len(d) or d[c] != x:
+                  return "has a wrong XOR checksum byte"
+              if d[23] != 1 or len(d) != c + 33 or hashlib.sha256(d[:c + 1]).digest() != d[c + 1:]:
+                  return "has no matching appended SHA-256, or bytes after it"
+              return None
+
+
+          def markers(label, d, token, names):
+              need(d.count(token) == 1, "[marker] %s: carries %r %d times, a build of the served version has it once" % (label, token, d.count(token)))
+              for n in names:
+                  need(n in d, "[marker] %s: does not contain %r" % (label, n))
+              need(b"set_wg" not in d, "[marker] %s: contains 'set_wg', the serial provisioning command of a lab build" % label)
+              need(b"releases/download/ota-test/" not in d, "[marker] %s: contains 'releases/download/ota-test/', the ota-test channel URL (never in a prod image)" % label)
+
+
+          def esp32(label, fam, build):
+              suffix, boot, chip = CHIPS[fam]
+              kinds = ["bootloader", "partitions", "boot_app0", "firmware"]
+              parts = build.get("parts") or []
+              paths = ["fw/%s-%s.bin" % (k, suffix) for k in kinds]
+              need([p.get("path") for p in parts] == paths, "%s: parts are %r, a %s build serves exactly %r" % (label, [p.get("path") for p in parts], fam, paths))
+              data = [raw(p.get("path"), label) for p in parts]
+              for p, d in zip(parts, data):
+                  shaok(label, p, d)
+              if [p.get("path") for p in parts] != paths or None in data:
+                  return
+              offs = [p.get("offset") for p in parts]
+              need(all(type(o) is int for o in offs), "%s: an offset is not an integer" % label)
+              rows = table(data[1])
+              apps = sorted(r for r in rows if r[0] == 0)
+              otadata = [r for r in rows if r[0] == 1 and r[1] == 0]
+              nvs = [r for r in rows if r[0] == 1 and r[4] == "nvs"]
+              need(len(nvs) == 1 and nvs[0][2:4] == (0x9000, 0x5000), "%s: the partition table has no nvs partition at 0x9000..0xe000" % label)
+              if not (apps and len(otadata) == 1 and all(type(o) is int for o in offs)):
+                  need(False, "%s: the partition table has no app partition or not one otadata, or an offset is not an integer" % label)
+                  return
+              apps.sort(key=lambda r: r[2])
+              need(offs == [boot, 0x8000, otadata[0][2], apps[0][2]], "%s: part offsets %s, the %s layout is %s" % (label, [hex(o) for o in offs], fam, [hex(boot), "0x8000", hex(otadata[0][2]), hex(apps[0][2])]))
+              for name, d in (("bootloader", data[0]), ("app", data[3])):
+                  need(len(d) > 24 and d[0] == 0xE9 and int.from_bytes(d[12:14], "little") == chip, "%s: the %s is not an ESP image for chip id %d" % (label, name, chip))
+              need(offs[0] + len(data[0]) <= 0x8000 and len(data[1]) <= 0x1000, "%s: the bootloader or the partition table is too big for its slot" % label)
+              need(len(data[2]) <= otadata[0][3] and len(data[3]) <= apps[0][3], "%s: boot_app0 or the app does not fit its partition" % label)
+              spans = sorted((o, o + len(d), k) for o, d, k in zip(offs, data, kinds))
+              for s, e, k in spans:
+                  need(e <= 0x400000 and not (s < 0xE000 and 0x9000 < e), "%s: %s (0x%x..0x%x) lies in the NVS window 0x9000..0xe000 or beyond the 4 MB flash" % (label, k, s, e))
+                  for r in rows:
+                      need(not (r[0] == 1 and r[1] != 0 and s < r[2] + r[3] and r[2] < e), "%s: %s (0x%x..0x%x) overlaps data partition %s" % (label, k, s, e, r[4]))
+              for a, b in zip(spans, spans[1:]):
+                  need(b[0] >= a[1], "%s: parts %s and %s overlap" % (label, a[2], b[2]))
+              # round 8 (review C16): the small parts are the published files, the app is a whole image of THIS release
+              for p, d in zip(parts[:3], data[:3]):
+                  need(hashlib.sha256(d).hexdigest() == PIN[p["path"]], "[pin] %s: %s is not the pinned published file" % (label, p["path"]))
+              why = image(data[3])
+              need(why is None, "[image] %s: %s %s" % (label, paths[3], why))
+              markers("%s %s" % (label, paths[3]), data[3], b"\0" + FLASHER.encode() + b"\0", [b"Fry Firmware", b"IMPROV"] + ([b"FRY+DISPLAY"] if fam != "ESP32-C3" else []))
+
+
+          def crc2(b):
+              # CRC-32/MPEG-2, the RP2040 boot2 checksum
+              c = 0xFFFFFFFF
+              for x in b:
+                  c ^= x << 24
+                  for _ in range(8):
+                      c = (c << 1) ^ 0x04C11DB7 if c & 0x80000000 else c << 1
+                      c &= 0xFFFFFFFF
+              return c
+
+
+          def uf2(label, part, fam):
+              path, family, end = UF2[fam]
+              need([(p.get("path"), p.get("offset")) for p in [part]] == [(path, 0)], "%s: a %s build serves exactly %s at offset 0" % (label, fam, path))
+              if part.get("path") != path:
+                  return
+              d = raw(path, label)
+              shaok(label, part, d)
+              n = len(d or b"") // 512
+              ok = bool(d) and len(d) % 512 == 0
+              for i in range(n if ok else 0):
+                  m0, m1, flags, addr, size, seq, total, fid = struct.unpack_from("<8I", d, i * 512)
+                  ok = ok and (m0, m1) == (0x0A324655, 0x9E5D5157) and struct.unpack_from("<I", d, i * 512 + 508)[0] == 0x0AB16F30
+                  ok = ok and not (flags & 0x0001) and bool(flags & 0x2000) and fid == family and size == 256 and (seq, total) == (i, n) and addr >= 0x10000000 and addr + size <= end
+              need(ok, "%s: %s is not a UF2 with family id 0x%08x, whole blocks and addresses in the chip's flash window" % (label, path, family))
+              if not ok:
+                  return
+              # round 8: one contiguous image from 0x10000000 inside the app window, a boot2 / IMAGE_DEF the ROM accepts, and the served version
+              pay, at, whole = b"", 0x10000000, True
+              for i in range(n):
+                  a, sz = struct.unpack_from("<II", d, i * 512 + 12)
+                  whole = whole and a == at and sz == 256
+                  pay += d[i * 512 + 32:i * 512 + 32 + sz]
+                  at += sz
+              need(whole, "[uf2] %s: %s is not one contiguous image from 0x10000000" % (label, path))
+              need(at <= APP_END[fam], "[uf2] %s: %s ends at 0x%08x, past the app window end 0x%08x" % (label, path, at, APP_END[fam]))
+              if fam == "RP2040":
+                  need(len(pay) >= 256 and crc2(pay[:252]) == int.from_bytes(pay[252:256], "little"), "[uf2] %s: %s has no valid boot2 CRC" % (label, path))
+              else:
+                  need(b"\xd3\xde\xff\xff" in pay[:4096], "[uf2] %s: %s has no IMAGE_DEF block in its first 4 KiB" % (label, path))
+              markers("%s %s" % (label, path), pay, b'"fw":"%s","chip":"%s"' % (FLASHER.encode(), fam.encode()), [b"Fry Firmware", b"IMPROV"])
+
+
+          def rbl(label, part):
+              need((part.get("path"), part.get("offset")) == RBL, "%s: a BK7231N build serves exactly %s at offset 0x%x" % (label, RBL[0], RBL[1]))
+              if part.get("path") != RBL[0]:
+                  return
+              d = raw(RBL[0], label)
+              shaok(label, part, d)
+              head = (d or b"")[-160:]
+              at = head.find(b"RBL\0")
+              h = head[at:].decode("latin1") if at >= 0 else ""
+              need(at >= 0 and "app\0" in h and re.search("bk7231n", h, re.I) and not re.search(r"bk7231[tqu]|bk7238|bk7252|bl602|rtl8710", h, re.I), "%s: no RBL app header for a bk7231n build" % label)
+              need(d is not None and hashlib.sha256(d).hexdigest() == PIN[RBL[0]], "[pin] %s: %s is not the pinned published file" % (label, RBL[0]))
+
+
+          need(re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", FLASHER) is not None, "[version] FLASHER_VERSION %r is not a plain X.Y.Z" % FLASHER)
+          manifests = {n: load(n) for n in WANT}
+          main, fry, hold = manifests["manifest.json"], manifests["manifest-fry.json"], manifests["manifest-hold.json"]
+          name = re.search(r'kImprovFirmwareName\[\]\s*=\s*"([^"]*)"', open("src/core/improv_serial_glue.cpp").read()).group(1)
+          for n, m in manifests.items():
+              need(m.get("version") == (HELD["version"] if n == "manifest-hold.json" else FLASHER), "%s: version %r" % (n, m.get("version")))
+              need(m.get("name") == name, "%s: name %r is not the Improv name %r" % (n, m.get("name"), name))
+              need(TOP[n] <= set(m) <= TOP[n] | {"funding_url", "home_assistant_domain"}, "[keys] %s: top-level keys %r are not exactly %r" % (n, sorted(m), sorted(TOP[n])))
+              need(m.get("new_install_prompt_erase") is True, "[erase] %s: new_install_prompt_erase is %r, not the JSON boolean true" % (n, m.get("new_install_prompt_erase")))
+              w = m.get("new_install_improv_wait_time")
+              need(type(w) is int and 1 <= w <= 120, "[wait] %s: new_install_improv_wait_time is %r, not an integer in 1..120" % (n, w))
+              need("funding_url" not in m or (isinstance(m["funding_url"], str) and re.fullmatch(r"https?://[^\s\"'<>`\\]+", m["funding_url"])), "[value] %s: funding_url %r is not an http(s) URL" % (n, m.get("funding_url")))
+              need("home_assistant_domain" not in m or (isinstance(m["home_assistant_domain"], str) and re.fullmatch(r"[A-Za-z0-9_]+", m["home_assistant_domain"])), "[value] %s: home_assistant_domain %r is not a plain domain name" % (n, m.get("home_assistant_domain")))
+              if n == "manifest-hold.json":
+                  # the dedicated 0.3.3 button is the way back and downgrades on purpose; the main buttons never do
+                  need(m.get("allow_downgrade") is True, "manifest-hold.json lost allow_downgrade")
+              else:
+                  need("allow_downgrade" not in m, "%s carries allow_downgrade" % n)
+              need((m.get("screen_presets") == SCREENS) if n == "manifest-fry.json" else ("screen_presets" not in m), "%s: screen_presets are not the firmware's" % n)
+              need(sorted(b.get("chipFamily") or "" for b in m["builds"]) == sorted(WANT[n]), "%s serves chip families %r, not exactly %r" % (n, [b.get("chipFamily") for b in m["builds"]], WANT[n]))
+              for b in m["builds"]:
+                  fam, label = b.get("chipFamily"), "%s %s" % (n, b.get("chipFamily"))
+                  need({"chipFamily", "parts"} <= set(b) <= {"chipFamily", "parts"} | ({"version"} if fam == "ESP8266" else set()), "[keys] %s: build keys %r are not exactly those of a %s build" % (label, sorted(b), fam))
+                  for p in b.get("parts") or []:
+                      need(isinstance(p, dict) and set(p) == {"path", "offset", "sha256"}, "[keys] %s: part %r is not exactly path, offset, sha256" % (label, p))
+                  if fam in CHIPS:
+                      esp32(label, fam, b)
+                      need(b.get("version") in (None, m["version"]), "%s: build version %r" % (label, b.get("version")))
+                  elif fam == "ESP8266":
+                      # while held, the ESP8266 is the pinned 0.3.3 image under fw/hold/ in every manifest, with its own "version"
+                      need(b.get("parts") == HELD["parts"] and b.get("version") == HELD["version"], "%s is not the pinned held build %r" % (label, HELD))
+                      data = raw(HELD["parts"][0]["path"], label)
+                      shaok(label, HELD["parts"][0], data)
+                      need(data is not None and data[:1] == b"\xe9", "%s: the held image is not an ESP image" % label)
+                  elif fam in UF2:
+                      uf2(label, (b.get("parts") or [{}])[0], fam)
+                  elif fam == "BK7231N":
+                      rbl(label, (b.get("parts") or [{}])[0])
+          byfam = lambda m: {b.get("chipFamily"): b for b in m["builds"]}
+          for fam in MAIN:
+              need(byfam(main).get(fam) == byfam(fry).get(fam), "%s: manifest.json and manifest-fry.json serve different builds" % fam)
+          held = sorted(b["chipFamily"] for b in hold["builds"])
+          need(held == ["ESP8266"], "manifest-hold.json serves %r, not only ESP8266" % held)
+          # the OTA manifest the release publishes: prod, three environments, and a factory image that is the four parts merged at their offsets
+          fw = load("fw/manifest.json")
+          need(set(fw) == {"builds", "channel", "firmware_version", "olostep_kill"}, "[ota] fw/manifest.json keys %r are not exactly builds, channel, firmware_version, olostep_kill" % sorted(fw))
+          need(fw.get("channel") == "prod" and fw.get("olostep_kill") is False, "[ota] fw/manifest.json channel %r olostep_kill %r, not a prod release" % (fw.get("channel"), fw.get("olostep_kill")))
+          need(fw.get("firmware_version") == FLASHER, "[ota] fw/manifest.json firmware_version %r is not the served %r" % (fw.get("firmware_version"), FLASHER))
+          need(isinstance(fw.get("builds"), dict) and set(fw["builds"]) == set(OTA), "[ota] fw/manifest.json builds are not exactly %r" % sorted(OTA))
+          for env, fam in OTA.items():
+              e = (fw.get("builds") or {}).get(env) or {}
+              suffix, boot, _chip = CHIPS[fam]
+              f = e.get("factory") if isinstance(e, dict) else None
+              shape = isinstance(e, dict) and set(e) == {"factory", "sha256", "url"} and isinstance(f, dict) and set(f) == {"sha256", "url"}
+              need(shape and e["url"] == "fw/firmware-%s.bin" % suffix and f["url"] == "fw/firmware-%s-factory.bin" % suffix, "[ota] fw/manifest.json %s is not exactly the url and factory of the %s build" % (env, fam))
+              if not shape:
+                  continue
+              plain, fac = raw(e["url"], "fw/manifest.json " + env), raw(f["url"], "fw/manifest.json " + env + " factory")
+              need(plain is not None and hashlib.sha256(plain).hexdigest() == e["sha256"], "[ota] fw/manifest.json %s: %s sha256 differs from the manifest" % (env, e["url"]))
+              need(fac is not None and hashlib.sha256(fac).hexdigest() == f["sha256"], "[ota] fw/manifest.json %s: %s sha256 differs from the manifest" % (env, f["url"]))
+              pieces = [raw("fw/%s-%s.bin" % (k, suffix), "factory " + env) for k in ("bootloader", "partitions", "boot_app0", "firmware")]
+              if fac is not None and None not in pieces:
+                  flash = b""
+                  for off, piece in zip((boot, 0x8000, 0xE000, 0x10000), pieces):
+                      flash = flash.ljust(off, b"\xff")
+                      flash = flash[:off] + piece + flash[off + len(piece):]
+                  need(flash == fac, "[factory] %s: %s is not the four parts merged at their offsets (0xff between)" % (env, f["url"]))
+          if bad:
+              raise SystemExit("flasher gate FAILED:\n  - " + "\n  - ".join(bad))
+          print("held:", held, "at", hold["version"], "- served:", main["version"], "- manifests:", sorted(manifests))
           EOF
 
   release:
