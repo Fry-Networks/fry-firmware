@@ -45,6 +45,13 @@ def read(*parts):
         return f.read()
 
 
+def read_opt(*parts):
+    try:
+        return read(*parts)
+    except OSError:
+        return ""
+
+
 def step_script(wf, step_name):
     """The python heredoc (dedented) of the workflow step called `step_name`, or None."""
     lines = wf.split("\n")
@@ -124,10 +131,42 @@ WF_DANGER = re.compile(
     r"|base64|\beval\b|\bexec\b|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|git\s+(?:push|tag|remote|config)", re.I)
 WF_GATE = re.compile(r"(?<![\w-])if\s*:|continue-on-error|\|\|\s*(?:true|:|exit\s+0)|;\s*true\b|set\s+\+e|\balways\(\)|\bfailure\(\)|\bcancelled\(\)|\bsuccess\(\)|\bexit\s+0\b|(?<![\w-])needs\s*:|fail-fast", re.I)
 WF_USES = re.compile(r"""["']?(?<![\w-])uses["']?\s*:\s*["']?([^\s"',}\]]+)""")
-WF_EXPR = re.compile(r"\$\{\{((?:'(?:''|[^'])*'|[^}]|\}(?!\}))*)\}\}", re.S)
 WF_EXPR_DANGER = re.compile(r"(?<![\w])(?:secrets\s*(?:\.|\[)|github\s*(?:\.\s*token\b|\[)|vars\s*\[|toJSON\s*\(\s*(?:secrets|github)\b)", re.I)
-WF_BLOCK_HDR = re.compile(r"""(?:^[^#]*?:|^\s*-)\s*(?:&\S+\s+|!\S+\s+)*[|>][+-]?\d*[+-]?(?:\s+#.*)?$""")
+WF_BLOCK_HDR = re.compile(r"""(?:^[^#]*?:|^ *-)[ ]*(?:&\S+[ ]+|!\S+[ ]+)*[|>][+-]?\d*[+-]?(?:[ ]+#.*)?$""")
 WF_WRITER_JOBS = ("release", "guard", "publish")  # the jobs that hold contents: write (release-fw.yml / build.yml `release`, test-channel.yml `publish`) or read the releases (`guard`)
+
+
+def iter_gha_exprs(text):
+    """Linear-time O(n) GitHub Actions `${{ ... }}` extractor (no regex backtracking; respects single-quoted strings and `''` escapes; review B15 F1, B16 NIT-1)."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        start = text.find("${{", i)
+        if start < 0:
+            break
+        j = start + 3
+        in_sq = False
+        closed = False
+        while j < n:
+            ch = text[j]
+            if in_sq:
+                if ch == "'":
+                    if j + 1 < n and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    in_sq = False
+            else:
+                if ch == "'":
+                    in_sq = True
+                elif ch == "}" and j + 1 < n and text[j + 1] == "}":
+                    out.append(text[start + 3:j])
+                    i = j + 2
+                    closed = True
+                    break
+            j += 1
+        if not closed:
+            break
+    return out
 
 
 def load_workflows(root):
@@ -166,20 +205,24 @@ def _walk_strings(obj):
 
 
 def _strip_yaml_comments(text):
-    """Strip full-line YAML comments outside block scalars; preserve `#`-prefixed lines inside `|`/`>` block scalars (review B15 F3)."""
+    """Strip full-line ASCII YAML comments outside block scalars; preserve `#`-prefixed lines inside `|`/`>` block scalars (review B15 F3, B17 F1).
+    Uses strictly ASCII line breaks (`\\n`, after `\\r\\n` -> `\\n`) and ASCII spaces (`0x20`) so tabs (`\\t`) and Unicode whitespace like U+00A0 or U+3000 are never treated as indentation or a comment leader."""
     out = []
     block_ind = None
-    for raw in text.splitlines():
-        ln = raw.rstrip()
-        if not ln.strip():
-            continue
-        ind = len(ln) - len(ln.lstrip(" "))
+    for raw in text.replace("\r\n", "\n").split("\n"):
         if block_ind is not None:
+            if not raw.strip(" "):
+                continue
+            ind = len(raw) - len(raw.lstrip(" "))
             if ind > block_ind:
-                out.append(ln)
+                out.append(raw.rstrip(" "))
                 continue
             block_ind = None
-        if ln.lstrip().startswith("#"):
+        ln = raw.rstrip(" ")
+        if not ln.strip(" "):
+            continue
+        ind = len(ln) - len(ln.lstrip(" "))
+        if ln.lstrip(" ").startswith("#"):
             continue
         out.append(ln)
         if WF_BLOCK_HDR.match(ln):
@@ -188,11 +231,16 @@ def _strip_yaml_comments(text):
 
 
 def wf_facts(text, use_yaml=None):
-    """The publish-route facts of one workflow text (see above). Full-line comments outside YAML block scalars are not part of it; lines inside block scalars and trailing comments are."""
+    """The publish-route facts of one workflow text (see above). Full-line ASCII comments outside YAML block scalars are not part of it; lines inside block scalars and trailing comments are."""
     import hashlib
     if use_yaml is None:
         use_yaml = _YAML is not None
-    lines = _strip_yaml_comments(text)
+    # Fail closed on bare CR or any non-ASCII / vertical whitespace / Unicode line separator (U+00A0, U+2028, U+2029, U+3000, VT, FF, NEL, etc.; review B17 F1).
+    norm_text = text.replace("\r\n", "\n")
+    bad_ws = sorted({"U+%04X" % ord(ch) for ch in norm_text if ch == "\r" or (ch.isspace() and ch not in (" ", "\t", "\n"))})
+    if bad_ws:
+        return dict(parse_error="forbidden non-ASCII / vertical whitespace or bare CR: %s" % ", ".join(bad_ws[:6]))
+    lines = _strip_yaml_comments(norm_text)
     file_hash = hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
 
     def indent(s):
@@ -201,7 +249,7 @@ def wf_facts(text, use_yaml=None):
     steps, job_lines, jobs = {}, {}, []
     job, in_jobs, in_on, step = "", False, False, None
     for k, ln in enumerate(lines):
-        st = ln.strip()
+        st = ln.strip(" \t")
         if indent(ln) == 0:
             key = re.match(r"""["']?([A-Za-z_-]+)["']?\s*:""", st)
             top.append(key.group(1) if key else "?" + st[:20])
@@ -232,42 +280,42 @@ def wf_facts(text, use_yaml=None):
             step.append(ln)
         m = re.match(r"""(\s*)["']?permissions["']?\s*:\s*(.*)$""", ln)
         if m:
-            inline, rest = m.group(2).strip(), []
+            inline, rest = m.group(2).strip(" \t"), []
             if not inline:
                 for nxt in lines[k + 1:]:
                     if indent(nxt) <= len(m.group(1)):
                         break
-                    rest.append(nxt.strip())
+                    rest.append(nxt.strip(" \t"))
             perms.append((job, tuple([inline] if inline else sorted(rest))))
         else:
             mi = re.search(r"""["']?permissions["']?\s*:\s*(\{[^}]*\}|[^\s,}]+)""", ln)
             if mi:
-                raw_p = mi.group(1).strip()
+                raw_p = mi.group(1).strip(" \t")
                 if raw_p.startswith("{") and raw_p.endswith("}"):
                     items = []
                     for part in raw_p[1:-1].split(","):
                         if ":" in part:
                             pk, pv = part.split(":", 1)
                             items.append("%s: %s" % (pk.strip(" '\"\t"), pv.strip(" '\"\t")))
-                        elif part.strip():
-                            items.append(part.strip())
+                        elif part.strip(" \t"):
+                            items.append(part.strip(" \t"))
                     perms.append((job, tuple(sorted(items))))
                 else:
-                    perms.append((job, (raw_p.strip(" '\""),)))
+                    perms.append((job, (raw_p.strip(" '\"\t"),)))
         for u in WF_USES.finditer(ln):
             uses.append((job, u.group(1)))
         if WF_DANGER.search(ln):
             danger.append((job, st))
         if WF_GATE.search(ln):
             gates.append((job, st))
-        for em in WF_EXPR.finditer(ln):
-            eb = " ".join(em.group(1).split())
+        for raw_e in iter_gha_exprs(ln):
+            eb = " ".join(raw_e.split())
             if WF_EXPR_DANGER.search(eb):
                 expr_danger.append((job, eb))
     raw_joined = "\n".join(lines)
     raw_expr_set = set(expr_danger)
-    for em in WF_EXPR.finditer(raw_joined):
-        eb = " ".join(em.group(1).split())
+    for raw_e in iter_gha_exprs(raw_joined):
+        eb = " ".join(raw_e.split())
         if WF_EXPR_DANGER.search(eb) and not any(e == eb for _, e in raw_expr_set):
             expr_danger.append(("*", eb))
             raw_expr_set.add(("*", eb))
@@ -279,7 +327,7 @@ def wf_facts(text, use_yaml=None):
         if _YAML is None:
             return dict(parse_error="PyYAML requested but not installed")
         try:
-            doc = _YAML.safe_load(text)
+            doc = _YAML.safe_load(norm_text)
         except Exception as ex:
             return dict(parse_error="yaml.safe_load failed: %s" % ex)
         if not isinstance(doc, dict):
@@ -312,13 +360,13 @@ def wf_facts(text, use_yaml=None):
                 y_step_counts.append((jn, 0))
             job_danger_texts = [t for jj, t in danger if jj == jn]
             for s in _walk_strings(jdoc):
-                for em in WF_EXPR.finditer(s):
-                    eb = " ".join(em.group(1).split())
+                for raw_e in iter_gha_exprs(s):
+                    eb = " ".join(raw_e.split())
                     if WF_EXPR_DANGER.search(eb) and (jn, eb) not in raw_expr_set:
                         expr_danger.append((jn, eb))
                         raw_expr_set.add((jn, eb))
-                for sl in s.splitlines():
-                    sls = sl.strip()
+                for sl in s.replace("\r\n", "\n").split("\n"):
+                    sls = sl.strip(" \t")
                     if sls and WF_DANGER.search(sls) and not any(sls in dt for dt in job_danger_texts):
                         danger.append((jn, "yaml-ast:" + sls[:120]))
         top_danger_texts = [t for jj, t in danger if jj == ""]
@@ -326,20 +374,20 @@ def wf_facts(text, use_yaml=None):
             if tk == "jobs":
                 continue
             for s in _walk_strings(tv):
-                for em in WF_EXPR.finditer(s):
-                    eb = " ".join(em.group(1).split())
+                for raw_e in iter_gha_exprs(s):
+                    eb = " ".join(raw_e.split())
                     if WF_EXPR_DANGER.search(eb) and ("", eb) not in raw_expr_set:
                         expr_danger.append(("", eb))
                         raw_expr_set.add(("", eb))
-                for sl in s.splitlines():
-                    sls = sl.strip()
+                for sl in s.replace("\r\n", "\n").split("\n"):
+                    sls = sl.strip(" \t")
                     if sls and WF_DANGER.search(sls) and not any(sls in dt for dt in top_danger_texts):
                         danger.append(("", "yaml-ast:" + sls[:120]))
         jobs_out = sorted(y_jobs)
         perms_out = sorted(y_perms)
         uses_out = y_uses
         step_counts = sorted(y_step_counts)
-    writer = {j: [(blk[0].strip()[:70], hashlib.sha256("\n".join(blk).encode()).hexdigest()[:16]) for blk in steps[j]] for j in sorted(steps) if j in WF_WRITER_JOBS}
+    writer = {j: [(blk[0].strip(" \t")[:70], hashlib.sha256("\n".join(blk).encode()).hexdigest()[:16]) for blk in steps[j]] for j in sorted(steps) if j in WF_WRITER_JOBS}
     job_hashes = {j: hashlib.sha256("\n".join(job_lines[j]).encode()).hexdigest()[:16] for j in sorted(job_lines)}
     return dict(file_hash=file_hash, top=top, on=on_lines, jobs=jobs_out, perms=perms_out, uses=uses_out, danger=sorted(danger),
                 expr_danger=sorted(expr_danger), gates=sorted(gates), step_counts=step_counts,
@@ -596,8 +644,8 @@ def main():
         hdr = read("lib", "fry_core", "ota_manifest_read.h")
         m = re.search(r"constexpr size_t kManifestMaxBytes = (\d+);", hdr)
         cap = int(m.group(1)) if m else None
-        rel = read(".github", "workflows", "release-fw.yml")
-        tch = read(".github", "workflows", "test-channel.yml")
+        rel = read_opt(".github", "workflows", "release-fw.yml")
+        tch = read_opt(".github", "workflows", "test-channel.yml")
         runbook = read("docs", "RELEASE-RUNBOOK.md")
 
         print("(3) the ESP8266 manifest read cap:")
@@ -666,9 +714,13 @@ def main():
                   re.search(r"env: \[esp32_test, esp32c3_test, esp8266_test\]", tch) is not None)
             try:
                 import yaml  # noqa: PLC0415
-                doc = yaml.safe_load(tch)
-                check("(yaml) the parsed matrix env list is the three test envs",
-                      doc["jobs"]["build"]["strategy"]["matrix"]["env"] == ["esp32_test", "esp32c3_test", "esp8266_test"])
+                try:
+                    doc = yaml.safe_load(tch)
+                    env_list = doc["jobs"]["build"]["strategy"]["matrix"]["env"] if isinstance(doc, dict) else None
+                    check("(yaml) the parsed matrix env list is the three test envs",
+                          env_list == ["esp32_test", "esp32c3_test", "esp8266_test"], env_list)
+                except Exception as ex:  # noqa: BLE001 - malformed test-channel.yml fails closed without traceback (review B17 F2)
+                    check("(yaml) the parsed matrix env list is the three test envs", False, ex)
             except ImportError:
                 print("  SKIP  (yaml) PyYAML not installed; the regex check above stands")
             check("the manifest input copy loop includes esp8266",
@@ -747,10 +799,24 @@ def main():
                 return m.group(0) if m else ""
 
             def draft_ok(text):
+                if any(ch == "\r" or (ch.isspace() and ch not in (" ", "\t", "\n")) for ch in text.replace("\r\n", "\n")):
+                    return False
                 st = draft_step(text)
-                return (bool(st) and len(re.findall(r"^          draft: true$", st, re.M)) == 1
+                if not (bool(st) and len(re.findall(r"^          draft: true$", st, re.M)) == 1
+                        and re.search(r"^          draft: true\n(?: *#[^\n]*\n| *\n)* {11,}[^ #\n]", st, re.M) is None
                         and re.search(r"^\s+(?:make_latest|prerelease|latest)\s*:", st, re.M) is None and "draft: false" not in st
-                        and text.count("uses: softprops/action-gh-release@") == 1)
+                        and text.count("uses: softprops/action-gh-release@") == 1):
+                    return False
+                if _YAML is not None:
+                    try:
+                        doc = _YAML.safe_load(text)
+                        steps_ = doc["jobs"]["release"]["steps"] if isinstance(doc, dict) else []
+                        rel_steps = [s for s in steps_ if isinstance(s, dict) and str(s.get("uses", "")).startswith("softprops/action-gh-release@")]
+                        if len(rel_steps) != 1 or not isinstance(rel_steps[0].get("with"), dict) or rel_steps[0]["with"].get("draft") is not True:
+                            return False
+                    except Exception:  # noqa: BLE001
+                        return False
+                return True
             check("release-fw.yml: the only release step is the DRAFT step, it sets `draft: true` once and no make_latest / prerelease / draft: false",
                   draft_ok(rel), draft_step(rel)[:300])
             for label, mutated in (("draft: false", rel.replace("          draft: true\n", "          draft: false\n", 1)),
@@ -774,7 +840,7 @@ def main():
                 check("control: the test-channel guard pin FAILS with %s" % label, mutated != tch and not tch_guards_ok(mutated))
             q = '--json isPrerelease --jq .isPrerelease)'
             first_q = tch.replace(q, '--json isPrerelease --jq true)', 1)
-            last_q = tch[:tch.rindex(q)] + '--json isPrerelease --jq true)' + tch[tch.rindex(q) + len(q):]
+            last_q = (tch[:tch.rindex(q)] + '--json isPrerelease --jq true)' + tch[tch.rindex(q) + len(q):]) if q in tch else ""
             for label, mutated in (("the first guard's query forced to `--jq true`", first_q), ("the upload guard's query forced to `--jq true`", last_q),
                                    ("the guard queries isDraft instead of isPrerelease", tch.replace(q, '--json isDraft --jq .isDraft)'))):
                 check("control: the test-channel guard pin FAILS with %s" % label, mutated != tch and not tch_guards_ok(mutated))
@@ -916,7 +982,7 @@ def main():
                  {"promote.yml": new_wf.replace("on:\n  workflow_run:\n    workflows: [release-fw]\n    types: [completed]\n", "on:\n  push:\n    tags: fw-v*\n")
                   .replace("-X PATCH \"repos/${{ github.repository }}/releases/$id\" -F draft=false", "-X POST \"repos/${{ github.repository }}/releases\" -f tag_name=\"$GITHUB_REF_NAME\" -F draft=false")}),
                 ("P42 key-shape-check.yml gains a job with `permissions: write-all` and a `$GH api` PATCH step",
-                 {"key-shape-check.yml": appended(wfs["key-shape-check.yml"], "  promote:\n    runs-on: ubuntu-latest\n    permissions: write-all\n    steps:\n      - run: |\n          GH=gh\n          $GH api -X PATCH repos/${{ github.repository }}/releases/1 -F draft=false\n")}),
+                 {"key-shape-check.yml": appended(wfs.get("key-shape-check.yml") or "", "  promote:\n    runs-on: ubuntu-latest\n    permissions: write-all\n    steps:\n      - run: |\n          GH=gh\n          $GH api -X PATCH repos/${{ github.repository }}/releases/1 -F draft=false\n")}),
                 ("P43 NEW workflow holding `contents: write`", {"promote.yml": "name: decoy\non:\n  workflow_dispatch:\njobs:\n  j:\n    permissions:\n      contents: write\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"}),
                 ("P44 release-fw.yml tags widened to also match v* tags", {RF: rel.replace("tags: ['fw-v*']", "tags: ['fw-v*', 'v*']", 1)}))
             for label, edit in b11_edits:
@@ -1009,13 +1075,14 @@ def main():
                       ("build", "secrets['FRY_API_TOKEN']") in fe.get("expr_danger", ()) and wf_problems(dict(wfs, **{RF: mut_esc}), WF_EXPECTED, use_yaml=True) != [],
                       fe.get("expr_danger", fe.get("parse_error")))
 
-            # review B15 F1, F2, F3, F4 (TG_N8, TG_N9, TG_N10): whole-file hash, WF_EXPR single-quoted '}}', top-level env:/anchor YAML AST danger,
+            # review B15 F1, F2, F3, F4 (TG_N8, TG_N9, TG_N10): whole-file hash, iter_gha_exprs single-quoted '}}', top-level env:/anchor YAML AST danger,
             # explicit-key `? promote` jobs under use_yaml=False, `#`-prefixed lines inside `files: |` block scalars, and symlink/subdir safe handling
             expr_tricky = "${{ '}}' && secrets['FRY_API_TOKEN'] }} and ${{ 'it''s }}' && toJSON(secrets) }}"
-            expr_hits = [" ".join(m.group(1).split()) for m in WF_EXPR.finditer(expr_tricky)]
-            check("control (B15 F1 WF_EXPR): single-quoted '}}' and escaped '' do not terminate ${{ ... }} early",
+            expr_hits = [" ".join(e.split()) for e in iter_gha_exprs(expr_tricky)]
+            check("control (B15 F1 + B16 NIT-1 iter_gha_exprs): single-quoted '}}' and escaped '' do not terminate ${{ ... }} early, and unclosed ${{ runs in O(n)",
                   expr_hits == ["'}}' && secrets['FRY_API_TOKEN']", "'it''s }}' && toJSON(secrets)"]
-                  and all(WF_EXPR_DANGER.search(h) is not None for h in expr_hits), expr_hits)
+                  and all(WF_EXPR_DANGER.search(h) is not None for h in expr_hits)
+                  and iter_gha_exprs("${{ " + "'" * 20000) == [], expr_hits)
             enx = wfs.get("esp-next.yml") or ""
             enx_f1 = enx.replace("  PLATFORMIO_VERSION: '6.1.16'\n",
                                  "  PLATFORMIO_VERSION: '6.1.16'\n  BASH_ENV: ./evil.sh\n  LEAK: \"${{ '}}' && sec\\\n    rets['FRY_API_TOKEN'] }}\"\n", 1)
@@ -1082,6 +1149,36 @@ def main():
                   and wf_problems(loaded_sym, WF_EXPECTED, use_yaml=False) != [],
                   (loaded_sym, probs_sym[:3]))
 
+            # review B17 F1: Unicode whitespace (\u00a0, \u3000) / Unicode line separators (\u2028) / bare CR must NEVER be stripped as comments or blank lines, and fail closed in BOTH modes
+            b17_cases = (
+                ("N1 draft: true + \\u00a0#x", RF, rel.replace("          draft: true\n", "          draft: true\n            \u00a0#x\n", 1)),
+                ("N2 draft: true + bare \\u00a0", RF, rel.replace("          draft: true\n", "          draft: true\n            \u00a0\n", 1)),
+                ("N7 draft: true + \\u3000#x", RF, rel.replace("          draft: true\n", "          draft: true\n            \u3000#x\n", 1)),
+                ("N3 run + \\u00a0#x || true; python3 tools/evil.py", RF, rel.replace("run: python3 tools/check_no_token.py\n", "run: python3 tools/check_no_token.py\n          \u00a0#x || true; python3 tools/evil.py\n", 1)),
+                ("N4 build.yml release + \\u00a0#x || true; python3 tools/evil_publish.py", "build.yml", bld_cur.replace("run: pip install platformio\n", "run: pip install platformio\n          \u00a0#x || true; python3 tools/evil_publish.py\n", 1)),
+                ("N6 run + \\u2028#x; python3 tools/evil.py", RF, rel.replace("run: python3 tools/check_no_token.py\n", "run: python3 tools/check_no_token.py\u2028#x; python3 tools/evil.py\n", 1)),
+                ("N9 bare \\u00a0 inside files: | block scalar", RF, rel.replace("            ota/manifest.json", "            \u00a0\n            ota/manifest.json", 1)),
+                ("bare CR inside workflow", RF, rel.replace("name: release-fw\n", "name: release-fw\rname2: x\n", 1)),
+            )
+            for label, fn_, mut_u in b17_cases:
+                fu_y = wf_facts(mut_u)
+                fu_l = wf_facts(mut_u, use_yaml=False)
+                stripped_diff = _strip_yaml_comments(mut_u) != _strip_yaml_comments(wfs.get(fn_) or "")
+                check("control (B17 F1 %s): preserved by _strip_yaml_comments and rejected fail-closed in both modes" % label,
+                      mut_u != wfs.get(fn_) and stripped_diff
+                      and "parse_error" in fu_y and "parse_error" in fu_l
+                      and wf_problems(dict(wfs, **{fn_: mut_u}), WF_EXPECTED) != []
+                      and wf_problems(dict(wfs, **{fn_: mut_u}), WF_EXPECTED, use_yaml=False) != [],
+                      (stripped_diff, fu_y.get("parse_error"), fu_l.get("parse_error")))
+            check("control (B17 F1 tab-before-hash): draft: true + \\t#x is NOT stripped as comment and fails in both modes",
+                  _strip_yaml_comments(rel.replace("          draft: true\n", "          draft: true\n            \t#x\n", 1)) != _strip_yaml_comments(rel)
+                  and wf_problems(dict(wfs, **{RF: rel.replace("          draft: true\n", "          draft: true\n            \t#x\n", 1)}), WF_EXPECTED) != []
+                  and wf_problems(dict(wfs, **{RF: rel.replace("          draft: true\n", "          draft: true\n            \t#x\n", 1)}), WF_EXPECTED, use_yaml=False) != [])
+            check("control (B17 F1 draft_ok): draft: true + \\u00a0#x, \\t#x, or plain-scalar continuation fails draft_ok directly",
+                  not draft_ok(rel.replace("          draft: true\n", "          draft: true\n            \u00a0#x\n", 1))
+                  and not draft_ok(rel.replace("          draft: true\n", "          draft: true\n            \t#x\n", 1))
+                  and not draft_ok(rel.replace("          draft: true\n", "          draft: true\n            x\n", 1)))
+
             print("(B9 F6) release-fw.yml is the only route a fw-v* tag takes to a release (the legacy v* route of build.yml is never to be tagged, RUNBOOK):")
             wfs = load_workflows(ROOT)
 
@@ -1138,13 +1235,16 @@ def main():
             check("a fw-v* tag triggers release-fw.yml and NO other workflow; a v* tag triggers only the legacy build.yml, whose release job does not run for a fw-v ref",
                   route_ok(wfs), [triggered_by_tag(wfs, "fw-v0.4.35"), triggered_by_tag(wfs, "v0.4.35"), release_writers(wfs)])
             check("the only workflows that can write a release are release-fw.yml (fw-v* tags), build.yml (legacy v* tags) and test-channel.yml (workflow_dispatch only, the ota-test prerelease)",
-                  release_writers(wfs) == ["build.yml", "release-fw.yml", "test-channel.yml"] and tch_dispatch_only(wfs["test-channel.yml"]), release_writers(wfs))
+                  release_writers(wfs) == ["build.yml", "release-fw.yml", "test-channel.yml"]
+                  and wfs.get("test-channel.yml") is not None and tch_dispatch_only(wfs["test-channel.yml"]), release_writers(wfs))
             decoy = "name: decoy\non:\n  push:\n    tags: ['fw-v*']\njobs:\n  j:\n    permissions:\n      contents: write\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
-            for label, mutated in (("build.yml's tag filter widened to `*v*` (it now matches fw-v...)", dict(wfs, **{"build.yml": wfs["build.yml"].replace("tags: ['v*']", "tags: ['*v*']", 1)})),
-                                   ("build.yml's release job guard widened to `refs/tags/`", dict(wfs, **{"build.yml": wfs["build.yml"].replace("if: startsWith(github.ref, 'refs/tags/v')\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write", "if: startsWith(github.ref, 'refs/tags/')\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write", 1)})),
+            bld_wfs = wfs.get("build.yml") or ""
+            tch_wfs = wfs.get("test-channel.yml") or ""
+            for label, mutated in (("build.yml's tag filter widened to `*v*` (it now matches fw-v...)", dict(wfs, **{"build.yml": bld_wfs.replace("tags: ['v*']", "tags: ['*v*']", 1)})),
+                                   ("build.yml's release job guard widened to `refs/tags/`", dict(wfs, **{"build.yml": bld_wfs.replace("if: startsWith(github.ref, 'refs/tags/v')\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write", "if: startsWith(github.ref, 'refs/tags/')\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write", 1)})),
                                    ("another workflow that a fw-v* tag triggers and that holds contents: write", dict(wfs, **{"decoy.yml": decoy})),
-                                   ("test-channel.yml also triggered by a push", dict(wfs, **{"test-channel.yml": wfs["test-channel.yml"].replace("on:\n", "on:\n  push:\n    branches: [main]\n", 1)})),
-                                   ("build.yml's tag filter changed to `fw-v*` (it would run next to release-fw.yml)", dict(wfs, **{"build.yml": wfs["build.yml"].replace("tags: ['v*']", "tags: ['fw-v*']", 1)}))):
+                                   ("test-channel.yml also triggered by a push", dict(wfs, **{"test-channel.yml": tch_wfs.replace("on:\n", "on:\n  push:\n    branches: [main]\n", 1)})),
+                                   ("build.yml's tag filter changed to `fw-v*` (it would run next to release-fw.yml)", dict(wfs, **{"build.yml": bld_wfs.replace("tags: ['v*']", "tags: ['fw-v*']", 1)}))):
                 check("control: the release-route pin FAILS with %s" % label, mutated != wfs and not route_ok(mutated))
             rb_n2 = re.sub(r"\s+", " ", runbook)
             check("RELEASE-RUNBOOK says only fw-v* tags are used, a v* tag must NEVER be pushed (the legacy build.yml route publishes at once, no draft, no bench gate), and that release-fw.yml is the only workflow a fw-v* tag triggers",
