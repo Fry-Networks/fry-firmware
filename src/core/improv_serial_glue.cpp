@@ -276,11 +276,10 @@ void pollWifiOutcome() {
   }
 
   if (fry_provisioning::state() == fry::ProvState::Error) {
-    const fry::ProvErr err = fry_provisioning::lastError();
-    if (err == fry::ProvErr::WifiAuth || err == fry::ProvErr::NoIp ||
-        err == fry::ProvErr::BadSsid) {
+    const Error impErr = fry::improv::provErrToImprovError(fry_provisioning::lastError());
+    if (impErr != Error::None) {
       s_awaitingWifi = false;
-      sendError(Error::UnableToConnect);
+      sendError(impErr);
       sendState(State::Ready);  // back to ready so the client can offer another network
     }
   }
