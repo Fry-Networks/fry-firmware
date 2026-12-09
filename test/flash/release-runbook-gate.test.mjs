@@ -18,7 +18,7 @@ test("the gate block is the three commands the runbook names: the checker, the n
 test("control: on a correct tree the block runs to the end (no NameError, no failed assertion)", withSandbox((s) => {
   const r = runRunbookGate(s);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^check_flasher_assets: OK - flasher serves 0\.4\.34, /m);
+  assert.match(r.stdout, /^check_flasher_assets: OK - flasher serves 0\.4\.35, /m);
   assert.match(r.stdout, /^fw\/ builds: \['esp32', 'esp32c3', 'esp32s3'\]$/m);
   assert.doesNotMatch(r.stderr, /Traceback|NameError/);
 }));
@@ -35,10 +35,24 @@ test("mutant: a manifest-fry.json part with a wrong sha256 stops the block at th
 
 test("mutant: fw/manifest.json lists a build the flasher must not serve -> the block stops (round 8: at the checker, which reads that file now)", withSandbox((s) => {
   const fw = s.j("fw/manifest.json");
-  fw.builds.esp8266 = { ...fw.builds.esp32 };
+  fw.builds.esp8266 = { ...fw.builds.esp32 }; // (--include-env esp8266 would put one there: the OTA manifest stays at three builds)
   s.w("fw/manifest.json", fw);
   const r = runRunbookGate(s);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /\[ota\] fw\/manifest\.json builds are \['esp32', 'esp32c3', 'esp32s3', 'esp8266'\], expected exactly \['esp32', 'esp32c3', 'esp32s3'\]/);
   assert.doesNotMatch(r.stdout, /fw\/ builds:/);
+}));
+
+// after the ESP8266 unhold: the held bytes under the release name stop the block at its first command, as an operator would see it
+test("mutant: the held 0.3.3 bytes under fw/firmware-esp8266.bin (hash re-written) stop the block at the checker", withSandbox((s) => {
+  s.write("fw/firmware-esp8266.bin", s.read("fw/hold/firmware-esp8266.bin"));
+  for (const f of ["manifest.json", "manifest-fry.json"]) {
+    const m = s.j(f);
+    build(m, "ESP8266").parts[0].sha256 = s.sha("fw/firmware-esp8266.bin");
+    s.w(f, m);
+  }
+  const r = runRunbookGate(s);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /fw\/firmware-esp8266\.bin carries the bytes of the held file fw\/hold\/firmware-esp8266\.bin/);
+  assert.doesNotMatch(r.stdout, /fw\/ builds:/, "the block must stop at the first failure");
 }));

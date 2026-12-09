@@ -255,7 +255,7 @@
       <li class="board-card" data-board="esp32"><img src="img/esp32-wroom.webp" width="88" height="66" loading="lazy" alt="ESP32 WROOM development board shown sideways: USB-C port, BOOT and EN buttons, and a metal-shielded ESP32-WROOM module" /><span>ESP32 WROOM<small> &mdash; headless, OLED or CYD touchscreen, one firmware</small></span></li>
       <li class="board-card" data-board="esp32-s3"><img src="img/esp32-s3.svg" width="88" height="66" loading="lazy" alt="Illustration of an ESP32-S3 development board with an ESP32-S3 module, two USB-C ports, BOOT and RESET buttons and two rows of pin headers" /><span>ESP32-S3<small> &mdash; headless, OLED, TFT, touch: pick in the all-boards chooser</small></span></li>
       <li class="board-card" data-board="esp32-c3"><img src="img/esp32c3-super-mini.webp" width="88" height="66" loading="lazy" alt="ESP32-C3 Super Mini board with a USB-C port, BOOT and reset buttons and two loose pin header strips" /><span>ESP32-C3 Super Mini</span></li>
-      <li class="board-card" data-board="esp8266"><img src="img/esp8266.webp" width="88" height="66" loading="lazy" alt="NodeMCU ESP8266 development board with a micro-USB port" /><span>ESP8266<small> &mdash; installs 0.3.3 (held here on purpose)</small></span></li>
+      <li class="board-card" data-board="esp8266"><img src="img/esp8266.webp" width="88" height="66" loading="lazy" alt="NodeMCU ESP8266 development board with a micro-USB port" /><span>ESP8266</span></li>
       <li class="board-card" data-board="pico"><img src="img/pico-w.webp" width="88" height="66" loading="lazy" alt="Raspberry Pi Pico W board with a metal Wi-Fi module" /><span>Raspberry Pi Pico W / Pico 2 W</span></li>
       <li class="board-card" data-board="bk7231n"><img src="img/bk7231n.svg" width="88" height="66" loading="lazy" alt="Illustration of a BK7231N Wi-Fi module with generic castellated edge pads" /><span>BK7231N</span></li>
       <li class="board-card" data-board="cyd"><img src="img/cyd.svg" width="88" height="66" loading="lazy" alt="Illustration of the ESP32-2432S028 Cheap Yellow Display touchscreen board" /><span>CYD (flash ESP32, then pick the CYD screen)<small> &mdash; in the all-boards chooser</small></span></li>
@@ -273,19 +273,16 @@
     <span slot="not-allowed" class="unsupported-msg">Flashing needs a secure context — open this page over HTTPS.</span>
   </esp-web-install-button>
 
-  <!-- Firmware 0.4 is held back for ESP8266 until a real board has passed. Its 0.3.3 parts live in
-       fw/hold/ with their own manifest (manifest-hold.json), which no release tooling ever
-       rewrites; manifest.json above lists the same parts for that chip. -->
-  <p class="note"><strong>ESP8266?</strong> This flasher installs 0.3.3 on ESP8266 (held here on purpose),
-  from every button on this page &mdash; the 0.4.x version at the top of this page is for the other
-  boards. The other two buttons never downgrade: when the install dialog can read what the board runs and it is
-  newer than the version the page installs for it (an ESP8266 on a version after 0.3.3, one on 0.3.3 is simply up to date; any other
-  board on a release newer than this page's), it offers no Update and says so. When it cannot read it (a blank board, a 0.3.x one that
-  does not answer, or a board that takes more than about 1.5 seconds to answer), its question names both versions, such as
-  &ldquo;install Fry Firmware 0.4.x (ESP8266: 0.3.3)&rdquo;: for an ESP8266, read that as 0.3.3, and any other board gets the first
-  version, and the dialog adds that this page cannot check whether the board runs something newer. A board that answers with a
-  version that is not a plain version number gets no offer at all, and a line saying so. <strong>This button is the dedicated ESP8266 one and the way back: it installs 0.3.3 even over
-  newer firmware</strong>, and the dialog then says &ldquo;Downgrade to 0.3.3&rdquo; and that 0.3.3 is older than what the board runs.</p>
+  <!-- ESP8266 is served at the current release by manifest.json and manifest-fry.json (fw/firmware-esp8266.bin), like every other chip.
+       The dedicated button below installs the previous release (fw/hold/, manifest-hold.json, which no release tooling ever
+       rewrites): a way back for a board that should not move to 0.4.x yet. -->
+  <p class="note"><strong>ESP8266?</strong> Connect &amp; Flash installs the current firmware on an ESP8266 like on every other
+  board. The other two Connect &amp; Flash buttons never downgrade: when the install dialog can read what the board runs and it is
+  newer than the version this page installs for it (a board already on a release newer than this page's), it offers no Update and
+  says so. A board that answers with something that is not a plain version number gets no offer and a line saying so, and one that
+  does not answer within about 1.5 seconds gets the plain Install with a line that this page cannot check whether it runs something
+  newer. <strong>The button below installs the previous release, 0.3.3, and is the way back: it installs 0.3.3 even over newer
+  firmware</strong>, and the dialog then says &ldquo;Downgrade to 0.3.3&rdquo; and that 0.3.3 is older than what the board runs.</p>
   <esp-web-install-button manifest="manifest-hold.json">
     <button slot="activate" class="primary-btn" type="button">Connect &amp; Flash 0.3.3 (ESP8266)</button>
     <span slot="unsupported" class="unsupported-msg">Web Serial requires Chrome or Edge on desktop</span>
@@ -445,33 +442,13 @@ const els = {
 
 let manifest = null;
 
-// While manifest.json lists the ESP8266 parts from fw/hold/, every button installs the held release on that chip, so the
-// version line must not read as if an ESP8266 got manifest.version. Returns the held version, or "" once ESP8266 has moved.
-// The extra fetch is cut off after timeoutMs, so a stalled request delays the version line by at most that long.
-async function heldEsp8266Version(timeoutMs = 4000) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  try {
-    const parts = manifest.builds.find((b) => b.chipFamily === "ESP8266")?.parts ?? [];
-    if (!parts.length || !parts.every((p) => p.path.startsWith("fw/hold/"))) return "";
-    const res = await fetch(new URL("manifest-hold.json", document.baseURI).toString(), { cache: "no-store", signal: ctl.signal });
-    if (!res.ok) return "";
-    return String((await res.json()).version || "");
-  } catch {
-    return "";
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function loadManifest() {
   try {
     const res = await fetch(MANIFEST_URL, { cache: "no-store" });
     if (!res.ok) throw new Error(`manifest.json fetch returned HTTP ${res.status}`);
     manifest = await res.json();
-    const held = await heldEsp8266Version();
     els.manifestStatus.textContent =
-      `Fry firmware v${manifest.version}${held ? ` (ESP8266: v${held})` : ""} — plug the board in and press Connect & Flash.`;
+      `Fry firmware v${manifest.version} — plug the board in and press Connect & Flash.`;
   } catch (err) {
     els.manifestStatus.textContent =
       "Firmware release info unavailable — flashing may fail until manifest.json is published.";

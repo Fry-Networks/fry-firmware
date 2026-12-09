@@ -216,11 +216,14 @@ Consequences to plan for:
 
 ## 5. Flasher move (after the canary): local gate before pushing the commit
 
-The Pages flasher (`docs/flash/`) stays at 0.3.3 until the canary passed; then ESP32, ESP32-C3 and
-ESP32-S3 are served from `docs/flash/fw/` at 0.4.x while only ESP8266 keeps its 0.3.3 part under
-`docs/flash/fw/hold/` (`manifest-hold.json`, second button). Nothing gates that commit BEFORE it lands (`release-fw.yml`'s
-`flasher-assets` job only runs on the *next* `fw-v*` tag; `build.yml`'s `flasher-node-tests` job runs the node suite on the push, after
-the fact), so gate it locally and paste the output into the commit message.
+After the ESP8266 unhold commit (`patches/flasher/esp8266-unhold.patch`) `manifest.json` and `manifest-fry.json` serve ESP8266 from
+`docs/flash/fw/firmware-esp8266.bin` (the release image, offset 0) like the other chips. `docs/flash/manifest-hold.json` and
+`docs/flash/fw/hold/` stay untouched: the 0.3.3 way back, behind the dedicated button.
+
+The Pages flasher (`docs/flash/`) keeps serving the previous release until the canary passed; then ESP32, ESP32-C3, ESP32-S3 and
+ESP8266 are served from `docs/flash/fw/` at X.Y.Z. Nothing gates that commit BEFORE it lands (`release-fw.yml`'s `flasher-assets` job
+only runs on the *next* `fw-v*` tag; `build.yml`'s `flasher-node-tests` job runs the node suite on the push, after the fact), so gate it
+locally and paste the output into the commit message.
 
 1. Take the **published** `firmware-<env>.bin` assets (`gh release download fw-vX.Y.Z --repo $REPO -p 'firmware-*.bin'`)
    and confirm each sha256 equals the `builds.<env>.sha256` in the release's `manifest.json` — the asset
@@ -233,13 +236,23 @@ the fact), so gate it locally and paste the output into the commit message.
    `partitions.bin`), copy the published `firmware-<env>-factory.bin` into `docs/flash/fw/` first (the tool
    reuses a factory image that is already there instead of re-merging, and verifies every part against
    it), then write the flasher manifests with `--release-base fw` — the page resolves `fw/manifest.json`
-   urls against `docs/flash`, so they must be relative, never the release URL — carrying the held chips
-   over unchanged:
+   urls against `docs/flash`, so they must be relative, never the release URL. ESP8266 is built like the other chips now: the
+   published `firmware-esp8266.bin` goes in as `manifest_input/esp8266/firmware.bin` (it has no bootloader / partition table; the tool
+   writes it to `docs/flash/fw/firmware-esp8266.bin` at offset 0) and `esp8266` is in `--envs` when generating `docs/flash/manifest.json`.
+   Do NOT keep `--ewt-merge docs/flash/manifest-hold.json` and do NOT leave `esp8266` out of the EWT `--envs`: a merge appends the held
+   build for every chip that was not built, which would put the 0.3.3 parts back under the flasher. Because `tools/ota_channels.json`
+   includes `esp8266` in prod OTA from 0.4.35 while `docs/flash/fw/manifest.json` stays the three ESP32-family builds with merged factory
+   images (both flasher gates require `fw/manifest.json` to list exactly `esp32`, `esp32c3`, `esp32s3`), generate `docs/flash/fw/manifest.json`
+   with the three ESP32-family envs and `docs/flash/manifest.json` with all four:
    ```sh
    python3 tools/make_manifest.py --version X.Y.Z --channel prod --envs esp32,esp32c3,esp32s3 \
-     --include-env esp32s3 --release-base fw \
-     --build-dir manifest_input --out docs/flash/fw/manifest.json --dist docs/flash/fw \
-     --ewt-out docs/flash/manifest.json --ewt-merge docs/flash/manifest-hold.json \
+     --include-env esp32s3 --release-base fw --build-dir manifest_input \
+     --out docs/flash/fw/manifest.json --dist docs/flash/fw \
+     --boot-app0 <copy of boot_app0.bin outside docs/flash/fw>
+   python3 tools/make_manifest.py --version X.Y.Z --channel prod --envs esp32,esp32c3,esp32s3,esp8266 \
+     --include-env esp32s3 --release-base fw --build-dir manifest_input \
+     --out /tmp/flasher-ota-4chip.json --dist docs/flash/fw \
+     --ewt-out docs/flash/manifest.json \
      --boot-app0 <copy of boot_app0.bin outside docs/flash/fw>
    ```
    `--boot-app0` must NOT point at `docs/flash/fw/boot_app0-*.bin`: the tool copies boot_app0 onto
@@ -252,7 +265,7 @@ the fact), so gate it locally and paste the output into the commit message.
    ```sh
    python3 tools/update_fry_manifest.py --expect-version X.Y.Z --expect-rbl-sha256 <sha256 of the PUBLISHED firmware-bk7231n-app.0x011000.rbl>
    ```
-   It copies manifest.json's name, version and every build (the held ESP8266 included, with its own `version`) into
+   It copies manifest.json's name, version and every build (ESP8266 included: the released image, no `version` of its own) into
    `manifest-fry.json` and writes the catalog builds fresh (one pinned part each, no `version`, no `serialType`; `screen_presets` are the
    firmware's). It does not take the catalog files on trust: it refuses, and writes nothing, unless manifest.json says X.Y.Z, each Pico
    UF2 carries X.Y.Z inside (the `"fw":"X.Y.Z","chip":"..."` token of its image), lies in the chip's app window and has a valid boot2 /
@@ -261,6 +274,12 @@ the fact), so gate it locally and paste the output into the commit message.
    re-verifies the files and must say the file is up to date. Never edit `manifest-fry.json` by hand.
 
    **The pins of the move** (review C16), all in the move commit, all from the release's own assets:
+   - `RELEASE_ESP8266` in `tools/check_flasher_assets.py` and `.github/workflows/release-fw.yml`, and the ESP8266 part sha256 in both
+     main manifests (`manifest.json` and `manifest-fry.json`): run this after `update_fry_manifest.py` (with the release's own
+     `manifest.json` and asset size from step 1, never from this tree):
+     ```sh
+     python3 tools/refresh_esp8266_manifest_sha.py --release-manifest <the release's manifest.json> --release-size <bytes of firmware-esp8266.bin>
+     ```
    - `FLASHER_VERSION` in the `flasher-assets` job of `.github/workflows/release-fw.yml` becomes X.Y.Z. Both gates take the version they
      serve from it, never from the manifests they guard; it is not the tag, because the flasher lags the tag until the canary passed.
      `test/flash/release-fw-flasher-gate.test.mjs` pins that it equals `docs/flash/manifest.json`'s version.
@@ -279,13 +298,14 @@ the fact), so gate it locally and paste the output into the commit message.
    assert sorted(fw["builds"]) == ["esp32", "esp32c3", "esp32s3"], sorted(fw["builds"])
    print("fw/ builds:", sorted(fw["builds"]))
    EOF
+   sha256sum docs/flash/fw/firmware-esp8266.bin   # must equal builds.esp8266.sha256 of the published release manifest.json (step 1)
    ```
    `check_flasher_assets.py` reads ALL THREE web manifests (`manifest.json`, `manifest-fry.json`, `manifest-hold.json`): every part
    is the file its chip needs (right name, right chip id in the ESP image header, right UF2 family or RBL header), has the sha256
    claimed, sits at the offset of that chip's partition layout, fits there, and lies nowhere in the NVS window `0x9000..0xE000` or
    any other data partition; the two main manifests flash the same ESP builds; no allow_downgrade except on the hold manifest; and a
    firmware image outside `fw/hold/` must not have the bytes of one inside it (the held ESP8266 image sitting under a release
-   name). Since round 8 it also looks INSIDE the files and at every key the dialog reads (each failure line carries a tag, listed in
+   name; after the unhold that is the one thing that separates "served" from "still held"). Since round 8 it also looks INSIDE the files and at every key the dialog reads (each failure line carries a tag, listed in
    the checker's docstring): the key sets of the manifests, builds and parts are exact; `new_install_prompt_erase` is the JSON boolean
    `true` and `new_install_improv_wait_time` an integer in 1..120 in all three (a missing or false prompt erases boards that do not
    answer Improv, a wait of 0 switches the downgrade guard off); NaN / Infinity are refused; the bootloader, partition table and
@@ -293,29 +313,29 @@ the fact), so gate it locally and paste the output into the commit message.
    bytes) that carries X.Y.Z, `Fry Firmware`, `IMPROV` (and `FRY+DISPLAY` on the ESP32 and S3) and no `set_wg`; the factory image of
    `fw/manifest.json` is exactly the four parts merged at their offsets, and that file is channel `prod` with `olostep_kill` false;
    each Pico UF2 is one contiguous image inside the chip's app window with a valid boot2 CRC (RP2040) or IMAGE_DEF (RP2350) and
-   the X.Y.Z token; the RBL is the pinned asset. The node suite includes the same script `release-fw.yml`'s `flasher-assets` job runs
+   the X.Y.Z token; the RBL is the pinned asset. The ESP8266 image `fw/firmware-esp8266.bin`, which `manifest.json` and `manifest-fry.json` serve, is the release image: its sha256 and size
+   equal `RELEASE_ESP8266` (pinned in the move commit from the release's own `manifest.json` and asset list, see step 2), it is no larger
+   than the 0xFF000-byte sketch area, it is an ESP8266 whole-flash image (the eboot image, and the app image at 0x1000 with its XOR
+   checksum, the size word and the CRC `elf2bin.py` writes into it, ending exactly at the end of the file), it carries
+   `"fw":"X.Y.Z","chip":"ESP8266"` once, `Fry Firmware` and `IMPROV`, and no `set_wg`; `manifest-hold.json` stays pinned to the held
+   0.3.3 image. The node suite includes the same script `release-fw.yml`'s `flasher-assets` job runs
    (`test/flash/release-fw-flasher-gate.test.mjs` runs it on this tree) and C14's 21 mutants against both gates, so a green suite
    means both gates pass here; the `flasher-v04NN-*.test.mjs` / `release-v04NN*.test.mjs` files pin the release the flasher serves
    (version, legacy hashes), so update their pins in the move commit. Do NOT put `[skip ci]` / `[ci skip]` in the move commit's
    message: `build.yml`'s `flasher-node-tests` job (read-only token, node 22) is the second line behind this local gate, it runs after
    the push (which is the Pages deploy), and those two words skip it. Expected: `check_flasher_assets: OK - flasher serves X.Y.Z, ...`,
    `# fail 0` from node, and `fw/ builds: ['esp32', 'esp32c3', 'esp32s3']`.
-4. The ESP Web Tools manifest `version` becomes X.Y.Z for all chips, but the held ESP8266 build keeps its own
-   `"version": "0.3.3"` (it lives in `manifest-hold.json`; `--ewt-merge` carries the build over unchanged). The install dialog
-   uses a build's version for a device of that chip when the board answers Improv: an ESP8266 on 0.3.2 (still in setup mode;
-   0.3.1 has no Improv code, and 0.3.2 / 0.3.3 answer only in setup mode) is asked "update to Fry Firmware 0.3.3", one already on
-   0.3.3 gets no Install / Update item. For ANY chip a board on a version newer than the one a main button installs for it gets
-   no Install / Update / Erase User Data item and a line saying the page holds (ESP8266) or installs (other chips) an older version:
-   the flasher moves only after the OTA canary, so there is always a window in which boards run X+1 and the page serves X, and the
-   page never downgrades them. That decision is made from the board that answered when the dialog opened and is made AGAIN when you
-   press Install / Update / Erase User Data: the dialog asks the board once more (firmware, version, chip) and, when the answer
-   differs, is missing, or the board answered twice with different answers, goes back to the dashboard with "The board changed" and
-   writes nothing; `flash.ts` also refuses when the chip esptool finds is not the chip the Improv answer named. (A board swapped
-   behind the same adapter inside the last milliseconds before the first byte is written is the one thing no browser page can rule
-   out.) The dedicated 0.3.3 button (`manifest-hold.json` carries `"allow_downgrade": true`) is the way back
-   and does downgrade: "Downgrade to 0.3.3" / "Do you want to downgrade to Fry Firmware 0.3.3?", with a line that 0.3.3 is older
-   than what the board runs. A board that does not answer Improv within about 1.5 s (blank, 0.3.1, a 0.3.x with Wi-Fi stored, or
-   one too busy to reply in time) is offered Install with the text "install Fry Firmware X.Y.Z (ESP8266: 0.3.3)", plus a line that
-   the page cannot check that the board does not run something newer, and an ESP8266 already on 0.3.3 is then re-flashed with the
-   same 0.3.3. A board that answers with a version that is not a semantic version (or none) is offered nothing: "This page cannot
-   tell which version your board runs". The gate above fails when the held build lost the field.
+4. The ESP Web Tools manifest `version` is X.Y.Z for every chip, ESP8266 included, and its ESP8266 build carries no `version` of its
+   own: the install dialog names X.Y.Z for an ESP8266 like for every other chip, and offers no Update or Install to a board that
+   already runs a NEWER version than the page (for any chip: the flasher moves only after the OTA canary, so boards run X+1 while
+   the page serves X). That decision is made from the board that answered when
+   the dialog opened and is made AGAIN when you press Install / Update / Erase User Data: the dialog asks the board once more
+   (firmware, version, chip) and, when the answer differs, is missing, or the board answered twice with different answers, goes back
+   to the dashboard with "The board changed" and writes nothing; `flash.ts` also refuses when the chip esptool finds is not the chip
+   the Improv answer named. (A board swapped behind the same adapter inside the last milliseconds before the first byte is written
+   is the one thing no browser page can rule out.) A board that answers with a version that is not a semantic version (or none) is offered nothing ("This page
+   cannot tell which version your board runs"), and one that does not answer within about 1.5 s gets the plain Install plus a line that
+   the page cannot check that it does not run something newer. `manifest-hold.json` keeps `"version": "0.3.3"` (top level and on its build) and `"allow_downgrade": true`,
+   so the dedicated "Connect & Flash 0.3.3 (ESP8266)" button is the way back and downgrades on purpose: "Downgrade to 0.3.3" /
+   "Do you want to downgrade to Fry Firmware 0.3.3?", with a line that 0.3.3 is older than what the board runs. The gate above fails
+   when the hold manifest loses the field or a main manifest gains it.

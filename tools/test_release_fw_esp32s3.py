@@ -125,8 +125,12 @@ def main():
               re.search(r"--envs esp32,esp32c3,esp8266,esp32s3 --include-env esp32s3 --release-base", wf) is not None
               and re.findall(r"--envs\s+\S+\s+--include-env\s+(\S+)", wf) == ["esp32s3"])
         check("no repo variable or rollout flag feeds the manifest", "vars." not in wf and "--rollout" not in wf)
-        check("the flasher hold check holds only ESP8266 (the S3 parts are served from fw/)",
-              'need(held == ["ESP8266"], "manifest-hold.json serves %r, not only ESP8266" % held)' in wf)
+        check("the flasher gate: manifest-hold.json stays the ESP8266-only way back, and ESP8266 is served at the release image, not the held parts",
+              'need(held == ["ESP8266"], "manifest-hold.json serves %r, not only ESP8266" % held)' in wf
+              and 'need(b.get("parts") != HELD["parts"] and [p.get("path") for p in b.get("parts") or []] == ["fw/firmware-esp8266.bin"]' in wf
+              and "why = image8266(released)" in wf
+              and "the version string comes from src/esp8266/wifi_provisioning.cpp:121" in wf
+              and "the held chips stay on their held parts" not in wf)
         check("this test runs in the release tooling tests", "tools/test_release_fw_esp32s3.py" in wf)
 
         print("(c) the second step's assertion:")

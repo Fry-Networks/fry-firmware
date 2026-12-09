@@ -33,7 +33,7 @@ test("SETUP.md names the page's real parts: the Supported boards cards and the b
   assert.ok(setup.includes("Find your board among the cards under **Supported boards**"), "cards step");
   assert.ok(setup.includes("There is no board menu: the page detects the chip over USB"), "no menu");
   assert.deepEqual(buttonLabels, ["Connect & Flash", "Connect & Flash 0.3.3 (ESP8266)", "Connect & Flash (all boards)"]);
-  assert.ok(setup.includes("Click **Connect & Flash** (ESP32, ESP32-S3, ESP32-C3 and ESP8266, which is installed at 0.3.3)"), "plain button step");
+  assert.ok(setup.includes("Click **Connect & Flash** (ESP32, ESP32-S3, ESP32-C3 and ESP8266)"), "plain button step");
   assert.ok(setup.includes("click **Connect & Flash (all boards)** instead"), "all-boards button step");
   // what the plain button serves is what manifest.json lists
   const chips = json("manifest.json").builds.map((b) => b.chipFamily).sort();
@@ -111,13 +111,10 @@ test("fw/README.md: the files it lists as unreferenced are exactly the files no 
   }
   const unreferenced = fwFiles.filter((f) => f !== "manifest.json" && !referenced.has(f)).sort();
   assert.deepEqual(unreferenced, [
-    "firmware-esp8266.bin",
     "hold/boot_app0-esp32s3.bin",
     "hold/bootloader-esp32s3.bin",
     "hold/firmware-esp32s3.bin",
     "hold/partitions-esp32s3.bin",
   ], "the set of unreferenced files changed: update fw/README.md and this list together");
-  assert.ok(fwReadme.includes("Not referenced by any manifest today: `firmware-esp8266.bin` here (the same bytes as `hold/firmware-esp8266.bin`) and the `hold/*-esp32s3.bin` files"), "README list");
-  // and the claim "same bytes" holds
-  assert.ok(readFileSync(path.join(fwDir, "firmware-esp8266.bin")).equals(readFileSync(path.join(fwDir, "hold/firmware-esp8266.bin"))), "firmware-esp8266.bin differs from the held copy");
+  assert.ok(fwReadme.includes("Not referenced by any manifest today: the `hold/*-esp32s3.bin` files"), "README list");
 });
