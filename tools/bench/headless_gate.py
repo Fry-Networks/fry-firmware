@@ -70,8 +70,8 @@ MASKED_KEY = re.compile(r"^(?:FEM|IOT)-(?:…|\.\.\.)[A-Za-z0-9]{4}$")
 # src/core/ota_client.cpp:1317 / :779 / :1030 / :295 and lib/fry_core/ota_boot_flow.cpp:92-106
 OTA_CHECK = re.compile(r"ota: manifest check cur=(?P<cur>\S+) latest=(?P<latest>\S+) action=(?P<action>\S+)")
 OTA_APPLIED = re.compile(r"ota: applied (?P<v>\S+) sha=ok")
-OTA_CONFIRMED = re.compile(r"ota: (?P<v>\d+\.\d+\.\d+\S*) confirmed\b")
-OTA_VALID = re.compile(r"ota: image (?P<v>\S+) marked valid after")
+OTA_CONFIRMED = re.compile(r"^ota: (?P<v>\d+\.\d+\.\d+\S*) confirmed$")
+OTA_VALID = re.compile(r"^ota: image (?P<v>\S+) marked valid after ")
 # A REPEATED install attempt of the image under test (NVS keeps the record of an earlier pending boot of it: BENCH-OTA.md "START OVER") is not a first-OTA proof
 # (review B9 F4). ESP32 family: lib/fry_core/ota_boot_flow.cpp (three texts, all start like this); ESP8266 / boards: the boot counter in the `first boot` line.
 INSTALL_ATTEMPT = re.compile(r"ota: install attempt (?P<n>\d+) of (?P<v>\S+)")
@@ -119,7 +119,8 @@ OTA_SOURCES = ("src/core/ota_client.cpp", "lib/fry_core/ota_boot_flow.cpp")
 # and stack corruption, assert / abort, the Xtensa exception causes of a Guru Meditation, and the ESP8266 exception dump. A fault that does reboot is also seen as a second boot.
 FAULT = re.compile(r"Guru Meditation|Meditation Error|\bpanic\b|\babort\(\)|Backtrace:|Fatal exception|\bException \(\d+\)|Soft WDT reset|\bwdt reset\b"
                    r"|task_wdt|Task watchdog got triggered|Interrupt wdt timeout|Brownout detector|CORRUPT HEAP|stack overflow|Stack canary|Stack smashing|assert failed"
-                   r"|heap_caps_\w+: Failed to allocate|LoadProhibited|StoreProhibited|InstrFetchProhibited|IllegalInstruction|LoadStoreError|IntegerDivideByZero"
+                   r"|heap_caps_\w+: Failed to allocate|LoadProhibited|StoreProhibited|InstrFetchProhibited|IllegalInstruction|LoadStoreError|LoadStoreAlignmentCause|DoubleException|IntegerDivideByZero"
+                   r"|ESP_ERROR_CHECK failed:|Cache disabled but cached memory region accessed"
                    r"|Unhandled debug exception|>>>stack>>>|\bepc1=0x", re.I)
 RST32 = re.compile(r"rst:0x([0-9a-fA-F]+)\s*\(([A-Z0-9_]+)\)")
 # Independent evidence of a (re)boot (review B11 F2 / F4): the boot-ROM reset lines (ESP32 `rst:0xc (SW_CPU_RESET),boot:0x13 ...`; ESP8266 ` ets Jan  8 2013,rst cause:2, boot mode:(3,7)`:
@@ -518,18 +519,37 @@ def analyze_text(texts, profile, mode, ver_from, ver_to, min_health=6, ms_tolera
         rep.add("ota: %s confirmed (or marked valid) after the reboot" % ver_to, confirmed,
                 "no confirmation line in the last boot (its last [health] up=%s). The capture probably ended inside the settle window: %s"
                 % ("%ds" % ups[-1] if ups else "none", SETTLE_HINT))
-        # the post-confirm window (review B11 F1): the confirmation ends the settle window, it is not the end of the proof. The SAME boot has to go on after the first confirmation line:
-        # POST_CONFIRM_MIN_HEALTH [health] lines, uptime rising, spanning POST_CONFIRM_MIN_SPAN_S seconds, and nothing in it that is a boot or a fault
+        # the post-confirm window (review B11 F1, B13 F1): the confirmation ends the settle window, it is not the end of the proof. The SAME boot has to go on after the first confirmation line:
+        # POST_CONFIRM_MIN_HEALTH [health] lines, uptime strictly rising (including across the confirm boundary), vpn=up on profiles that require it, relayed non-decreasing (including across the
+        # confirm boundary), spanning POST_CONFIRM_MIN_SPAN_S seconds, and nothing in it that is a boot or a fault
         ci = next((i for i, x in enumerate(last["lines"]) if _confirms(x, ver_to)), None)
+        pre_h = [m for x in (last["lines"][:ci] if ci is not None else []) if (m := HEALTH.search(x))]
         post = last["lines"][ci + 1:] if ci is not None else []
-        post_up = [int(m.group("up")) for x in post if (m := HEALTH.search(x))]
+        post_h = [m for x in post if (m := HEALTH.search(x))]
+        post_up = [int(m.group("up")) for m in post_h]
+        post_rel = [int(m.group("rel")) for m in post_h]
         post_span = post_up[-1] - post_up[0] if post_up else 0
-        post_rise = all(b > a for a, b in zip(post_up, post_up[1:]))
-        rep.add("the boot goes on after the confirmation: >= %d [health] lines with uptime rising, spanning >= %d s, follow `ota: %s confirmed` in the same boot (the confirmation is the end "
-                "of the settle window, not of the proof)" % (POST_CONFIRM_MIN_HEALTH, POST_CONFIRM_MIN_SPAN_S, ver_to),
-                ci is not None and len(post_up) >= POST_CONFIRM_MIN_HEALTH and post_span >= POST_CONFIRM_MIN_SPAN_S and post_rise,
-                "%d [health] line(s) after the confirmation, spanning %d s%s%s. %s" % (len(post_up), post_span, "" if post_rise else ", uptime NOT rising", "" if ci is not None else ", no confirmation line",
-                                                                                         WINDOW_HINT))
+        post_up_chain = ([int(pre_h[-1].group("up"))] if pre_h else []) + post_up
+        post_rise = all(b > a for a, b in zip(post_up_chain, post_up_chain[1:]))
+        post_vpn_down = [m for m in post_h if m.group("vpn") != "up"] if prof["vpn_up"] else []
+        post_vpn_ok = not post_vpn_down
+        post_rel_chain = ([int(pre_h[-1].group("rel"))] if pre_h else []) + post_rel
+        post_rel_ok = all(b >= a for a, b in zip(post_rel_chain, post_rel_chain[1:]))
+        post_ok = (ci is not None and len(post_up) >= POST_CONFIRM_MIN_HEALTH and post_span >= POST_CONFIRM_MIN_SPAN_S
+                   and post_rise and post_vpn_ok and post_rel_ok)
+        post_why = []
+        if ci is None:
+            post_why.append("no confirmation line")
+        if not post_rise:
+            post_why.append("uptime NOT rising")
+        if not post_vpn_ok:
+            post_why.append("%d post-confirm [health] line(s) had vpn!=up" % len(post_vpn_down))
+        if not post_rel_ok:
+            post_why.append("relayed counter went backwards after confirmation")
+        rep.add("the boot goes on after the confirmation: >= %d [health] lines with uptime rising%s, relayed non-decreasing, spanning >= %d s, follow `ota: %s confirmed` in the same boot (the confirmation is the end "
+                "of the settle window, not of the proof)" % (POST_CONFIRM_MIN_HEALTH, ", vpn=up" if prof["vpn_up"] else "", POST_CONFIRM_MIN_SPAN_S, ver_to),
+                post_ok,
+                "%d [health] line(s) after the confirmation, spanning %d s%s. %s" % (len(post_up), post_span, ("; " + ", ".join(post_why)) if post_why else "", WINDOW_HINT))
         post_sig = [x for x in post if boot_signals(x) or FAULT.search(x)]
         rep.add("nothing after the confirmation is a boot or a fault (no FRY banner, ROM rst / ets line, `[boot] reset_reason=`, `[boot] ready`, `[serial] ready`, no panic / watchdog / brownout text)",
                 ci is not None and not post_sig, offending(post_sig) if ci is not None else "no confirmation line in the last boot")
@@ -1482,16 +1502,59 @@ def selftest(fw_root=None):
     base_c = golden("esp32", health=0, pre=8)  # health up=30..240, the confirmation, then the lines below
     for name, ups, expect in (
             ("5 health lines, 30 s apart (span 120 s)", (270, 300, 330, 360, 390), None),
+            ("4 health lines spanning 120 s (span ok, count 4 < 5; kills POST_CONFIRM_MIN_HEALTH=4 and len>=2 mutants)", (270, 310, 350, 390), (W_ROW,)),
             ("4 health lines, 30 s apart (span 90 s)", (270, 300, 330, 360), (W_ROW,)),
+            ("5 health lines spanning 119 s (count ok, span 119 < 120; kills POST_CONFIRM_MIN_SPAN_S 81..119 mutants)", (270, 300, 330, 360, 389), (W_ROW,)),
             ("5 health lines, 20 s apart (span 80 s)", (270, 290, 310, 330, 350), (W_ROW,)),
             ("5 health lines, the last two with the SAME uptime (span 90 s, the uptime does not rise)", (270, 300, 330, 360, 360), (W_ROW,)),
             ("6 health lines spanning 120 s, the last two with the SAME uptime (only the rise is wrong; both the window row and the whole-boot uptime row say so)", (270, 300, 330, 360, 390, 390), (W_ROW, U_ROW)),
             ("5 health lines spanning 140 s whose uptime steps back once (count and span are fine, the rise is not)", (270, 330, 400, 380, 410), (W_ROW, U_ROW)),
             ("6 health lines, the uptime falls back to 100 in the middle (a reboot nobody saw)", (270, 300, 330, 100, 130, 160), (U_ROW,)),
-            ("6 health lines that continue BELOW the last health line before the confirmation (up=240)", (100, 130, 160, 190, 220, 250), (U_ROW,))):
+            ("6 health lines that continue BELOW the last health line before the confirmation (up=240)", (100, 130, 160, 190, 220, 250), (W_ROW, U_ROW))):
         r = verdict(base_c + health_text("esp32", ups), "esp32")
         report("post-confirm window: %s -> %s" % (name, "PASS" if expect is None else "FAIL on " + " and ".join(repr(x[:24]) for x in expect)),
                (not r.failed) if expect is None else all(has_failed(r, x) for x in expect), str([x[0][:40] for x in r.failed]))
+    # review B13 F1: post-confirm vpn=down and relayed regressions must FAIL even when >= 6 (e.g. 21) healthy lines preceded confirmation
+    def health_rows(prof, rows):
+        return "".join(fw_line("health", u, 150000, blk_of[prof], -55, vpn, rel) + "\n" for u, vpn, rel in rows)
+    post_ups21 = (670, 700, 730, 760, 790)
+    for prof in ("esp32", "esp32c3"):
+        for topo in (None, "wg1"):
+            b21 = golden(prof, health=0, pre=21, topology=topo)  # 21 pre-confirm healthy lines (up=30..630, rel=100..300)
+            for label, rows, detail_kw in (
+                    ("pre=21 then 5 post-confirm lines all vpn=down", [(u, "down", 310 + 10 * i) for i, u in enumerate(post_ups21)], "vpn!=up"),
+                    ("pre=21 then 5 post-confirm lines with 1 mid-window vpn=down", [(u, "down" if i == 2 else "up", 310 + 10 * i) for i, u in enumerate(post_ups21)], "vpn!=up"),
+                    ("pre=21 then 5 post-confirm lines with relayed=0 (drop across confirm boundary)", [(u, "up", 0) for u in post_ups21], "relayed"),
+                    ("pre=21 then 5 post-confirm lines with mid-window relayed drop", [(u, "up", r_) for u, r_ in zip(post_ups21, (310, 320, 330, 315, 340))], "relayed")):
+                r = verdict(b21 + health_rows(prof, rows), prof, bench_topology=topo)
+                wfail = [x for x in r.failed if x[0].startswith(W_ROW)]
+                report("B13 F1 (%s, topo=%s): %s -> FAIL on W_ROW (%s)" % (prof, topo, label, detail_kw),
+                       bool(wfail) and detail_kw in wfail[0][2], str([(x[0][:30], x[2][:80]) for x in r.failed]))
+            b0 = golden(prof, health=0, pre=0, topology=topo)
+            tail_down = health_rows(prof, [(30 + 30 * i, "up", 100 + 10 * i) for i in range(6)] + [(210, "down", 160)])
+            r = verdict(b0 + tail_down, prof, bench_topology=topo)
+            report("B13 F1 (%s, topo=%s): pre=0 then 6 vpn=up lines + 1 trailing vpn=down -> FAIL on W_ROW" % (prof, topo),
+                   has_failed(r, W_ROW), str([x[0][:40] for x in r.failed]))
+    for topo in (None, "wg1"):
+        b21_8 = golden("esp8266", health=0, pre=21, topology=topo)
+        for label, rows in (
+                ("pre=21 then 5 post-confirm lines with relayed=0 (drop across confirm boundary)", [(u, "up", 0) for u in post_ups21]),
+                ("pre=21 then 5 post-confirm lines with mid-window relayed drop", [(u, "up", r_) for u, r_ in zip(post_ups21, (310, 320, 330, 315, 340))])):
+            r = verdict(b21_8 + health_rows("esp8266", rows), "esp8266", bench_topology=topo)
+            report("B13 F1 (esp8266, topo=%s): %s -> FAIL on W_ROW" % (topo, label), has_failed(r, W_ROW), str([x[0][:40] for x in r.failed]))
+        r = verdict(b21_8 + health_rows("esp8266", [(u, "down", 310 + 10 * i) for i, u in enumerate(post_ups21)]), "esp8266", bench_topology=topo)
+        report("B13 F1 control (esp8266, topo=%s): vpn=down with rising up & relayed passes (esp8266 vpn_up=False)" % topo,
+               not r.failed, str([x[0][:40] for x in r.failed]))
+    # review B13 F4: OTA_CONFIRMED is strictly anchored (`^ota: <v> confirmed$`) so suffix/glued lines never count as a confirmation
+    for bad_conf in (
+            "ota: 0.4.35 confirmed-FALSE",
+            "ota: 0.4.35 confirmed? no",
+            "ota: 0.4.35 confirmed [health] up=30s heap=150000 blk=90000 rssi=-55 vpn=up relayed=100 temp=na",
+            "fake ota: 0.4.35 confirmed"):
+        r = verdict(mutate(golden("esp32", health=8, pre=8), conf_ln, bad_conf + "\n"))
+        report("B13 F4 anchored OTA_CONFIRMED: %r is NOT a confirmation -> FAIL confirmed & W_ROW" % bad_conf[:48],
+               OTA_CONFIRMED.search(bad_conf) is None and has_failed(r, "ota: 0.4.35 confirmed") and has_failed(r, W_ROW),
+               str([x[0][:40] for x in r.failed]))
     # the window is anchored on the FIRST confirmation line: a boot signal between it and a second confirmation line is inside the window
     r = verdict(golden("esp32", health=0, pre=8) + "[boot] ready\n" + conf_ln + health_text("esp32", (270, 300, 330, 360, 390, 420)), "esp32")
     report("a second confirmation line after a boot signal does not move the window: the nothing-after-the-confirmation row still FAILS (anchored on the first confirmation)", has_failed(r, N_ROW),
@@ -1597,7 +1660,11 @@ def selftest(fw_root=None):
         ("Y14 ESP8266 stack dump", ">>>stack>>>", F_ROW),
         ("Y15 ESP8266 soft WDT", "Soft WDT reset", F_ROW),
         ("Y16 Guru Meditation Error with no other crash word", "Guru Meditation Error: Core  0 register dump follows", F_ROW),
-        ("Y17 ESP8266 wdt reset with no other crash word", "wdt reset", F_ROW))
+        ("Y17 ESP8266 wdt reset with no other crash word", "wdt reset", F_ROW),
+        ("Y18 ESP_ERROR_CHECK failed", "ESP_ERROR_CHECK failed: esp_err_t 0x101 (ESP_ERR_NO_MEM)", F_ROW),
+        ("Y19 Cache disabled cached memory", "Cache disabled but cached memory region accessed", F_ROW),
+        ("Y20 DoubleException", "DoubleException", F_ROW),
+        ("Y21 LoadStoreAlignmentCause", "LoadStoreAlignmentCause", F_ROW))
     for prof in ("esp32", "esp32c3", "esp8266"):
         bad_f = []
         for name, line, row in fault_lines:
@@ -1775,6 +1842,11 @@ def selftest(fw_root=None):
     wa = window_warning(st_)
     report("window_warning: a capture that ended 3 lines after the confirmation says the gate needs >= %d spanning >= %d s and that analyze will FAIL" % (POST_CONFIRM_MIN_HEALTH, POST_CONFIRM_MIN_SPAN_S),
            wa is not None and "3 [health] line(s) after the confirmation" in wa and (">= %d" % POST_CONFIRM_MIN_HEALTH) in wa and "analyze will FAIL" in wa and "--stop-after-health 8" in wa, wa)
+    code_, st_, early = stop_case(real_order + hl(4, up0=690), url, stop_n=8)
+    wa4 = window_warning(st_)
+    report("window_warning boundary (B13 F3): 4 lines after confirmation warns (kills < 4 mutant); 5 lines does not",
+           wa4 is not None and "4 [health] line(s) after the confirmation" in wa4
+           and window_warning(dict(st_, post_health=POST_CONFIRM_MIN_HEALTH)) is None, (wa4, st_))
     code_, st_, early = stop_case(base + applied + [bnr("0.4.35")] + hl(3), url, stop_n=8)
     report("window_warning: an unconfirmed capture gets the pending warning, not the window one, and its 3 health lines are NOT health after a confirmation (post_health 0)",
            window_warning(st_) is None and pending_warning(st_) is not None and st_["health"] == 3 and st_["post_health"] == 0, (window_warning(st_), st_))
