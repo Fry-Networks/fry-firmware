@@ -58,19 +58,21 @@ test("the web manifest's ESP8266 parts pointing at fw/firmware-esp8266.bin (held
   assert.match(r.stderr, /ESP8266: fw\/firmware-esp8266\.bin carries the bytes of the held file fw\/hold\/firmware-esp8266\.bin/);
 }));
 
-test("control: with a different image under the release name (the end state of lifting the hold) both main manifests pass", withSandbox(({ dir, run, j, w }) => {
+test("while ESP8266 is held, pointing both main manifests at a non-held fw/firmware-esp8266.bin (even 1-byte 0xE9 or held+0xff) fails the checker too (C18-07 parity with release-fw.yml)", withSandbox(({ dir, run, j, w }) => {
   const released = path.join(dir, "docs/flash/fw/firmware-esp8266.bin");
-  appendFileSync(released, Buffer.from([0xff])); // stands in for the published image: any bytes that are not the held ones
+  writeFileSync(released, Buffer.from([0xe9])); // G-NEW-7: 1-byte 0xE9 under the release name
   for (const f of ["docs/flash/manifest.json", "docs/flash/manifest-fry.json"]) {
     const m = j(f);
     const b = m.builds.find((x) => x.chipFamily === "ESP8266");
     b.parts[0].path = "fw/firmware-esp8266.bin";
     b.parts[0].sha256 = sha(released);
-    delete b.version; // a released build has no version of its own: the manifest's applies
+    delete b.version;
     w(f, m);
   }
   const r = run();
-  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /ESP8266: while ESP8266 is held, the build must be the pinned held image/);
+  assert.match(r.stderr, /manifest-fry\.json ESP8266: while ESP8266 is held, the build must be the pinned held image/);
 }));
 
 // the end state of lifting the hold keeps no per-build version: a released build that still says 0.3.3 would make the dialog ask about the wrong number

@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { withSandbox } from "./_gate-sandbox.mjs";
 import { EXTRA_MUTANTS, MUTANTS } from "./_gate-mutants.mjs";
-import { C16_HARMLESS, C16_KEPT, C16_MUTANTS } from "./_gate-mutants-c16.mjs";
+import { C16_HARMLESS, C16_KEPT, C16_MUTANTS, C18_MUTANTS } from "./_gate-mutants-c16.mjs";
 
 test("control: an untouched copy passes both gates (so every failure below is caused by its mutation)", withSandbox(({ checker, gate }) => {
   const c = checker();
@@ -50,7 +50,7 @@ for (const [id, what, mutate, checkerSays, gateSays] of EXTRA_MUTANTS) {
 // Review C16 (round 8): the 57 mutants of the adversarial review that passed BOTH gates and the node suite, as sandbox edits (the ones that
 // need the unhold branch's ESP8266 release image are in patches/flasher/esp8266-unhold.patch). Each must now fail both gates, for the
 // stated reason, with the data edited consistently (sha256 everywhere re-written): the gates look inside the files and at every key.
-for (const [id, what, mutate, checkerSays, gateSays] of [...C16_MUTANTS, ...C16_KEPT]) {
+for (const [id, what, mutate, checkerSays, gateSays] of [...C16_MUTANTS, ...C16_KEPT, ...C18_MUTANTS]) {
   test(`${id}: ${what} -> BOTH gates fail`, withSandbox((s) => {
     mutate(s);
     const c = s.checker();

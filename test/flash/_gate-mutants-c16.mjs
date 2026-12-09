@@ -315,3 +315,98 @@ export const C16_HARMLESS = [
   ["C16-N02", "a funding_url and a home_assistant_domain of the allowed shapes", ({ j, w }) => { const m = j(MAIN); m.funding_url = "https://example.org/fund?x=1"; m.home_assistant_domain = "fry_miner"; w(MAIN, m); }],
   ["C16-N03", "a full move to 0.4.35 (apps and Pico files re-versioned, everything re-hashed, the job's literal changed)", (s) => { moveTo(s, "0.4.35"); s.version = "0.4.35"; }],
 ];
+
+/** Write `bytes` into a zero run inside UF2 payload blocks (skipping block 0 so RP2040 boot2 CRC stays intact). */
+function uf2WithBytes(buf, bytes) {
+  const blocks = uf2Blocks(buf);
+  const needle = Buffer.from(bytes);
+  const zero = Buffer.alloc(needle.length + 2);
+  let placed = false;
+  for (let i = 4; i < blocks.length; i++) {
+    const pay = blocks[i].subarray(32, 32 + 256);
+    const at = pay.indexOf(zero);
+    if (at >= 0) {
+      needle.copy(pay, at + 1);
+      placed = true;
+      break;
+    }
+  }
+  assert.ok(placed, "no zero run in UF2 payload blocks");
+  return uf2Join(blocks);
+}
+
+/** Repack a 256-byte-payload UF2 into 128-byte-payload blocks (same contiguous payload, different block size). */
+function uf2Repack128(buf) {
+  const out = [];
+  for (const b of uf2Blocks(buf)) {
+    const flags = b.readUInt32LE(8);
+    const addr = b.readUInt32LE(12);
+    const fam = b.readUInt32LE(28);
+    for (const half of [0, 128]) {
+      const nb = Buffer.alloc(512);
+      [0x0a324655, 0x9e5d5157, flags, addr + half, 128, 0, 0, fam].forEach((v, i) => nb.writeUInt32LE(v, i * 4));
+      b.subarray(32 + half, 32 + half + 128).copy(nb, 32);
+      nb.writeUInt32LE(0x0ab16f30, 508);
+      out.push(nb);
+    }
+  }
+  return uf2Join(out);
+}
+
+/** Merge the four ESP32 parts at their offsets so only the app marker rule fails. */
+function remergeEsp32Factory(s) {
+  let image = Buffer.alloc(0);
+  for (const [off, kind] of [[0x1000, "bootloader"], [0x8000, "partitions"], [0xe000, "boot_app0"], [0x10000, "firmware"]]) {
+    const part = s.read(`fw/${kind}-esp32.bin`);
+    if (image.length < off) image = Buffer.concat([image, Buffer.alloc(off - image.length, 0xff)]);
+    image = Buffer.concat([image.subarray(0, off), part, image.subarray(off + part.length)]);
+  }
+  put(s, "fw/firmware-esp32-factory.bin", image);
+}
+
+/** Review C18 (round 9) + C17 NIT mutants: each must fail BOTH gates for its stated reason. */
+export const C18_MUTANTS = [
+  ["C18-G1a", "fw/firmware-esp32.bin carries the ota-test channel URL (sealed, factory re-merged, re-hashed everywhere)", (s) => {
+    put(s, "fw/firmware-esp32.bin", withBytes(s.read("fw/firmware-esp32.bin"), "releases/download/ota-test/"));
+    remergeEsp32Factory(s);
+  }, /\[marker\] ESP32: fw\/firmware-esp32\.bin contains b'releases\/download\/ota-test\/', the ota-test channel URL/, /\[marker\] manifest\.json ESP32 fw\/firmware-esp32\.bin: contains 'releases\/download\/ota-test\/', the ota-test channel URL/],
+  ["C18-G1u", "boards/fry-rp2040.uf2 carries the ota-test channel URL inside its payload (boot2 CRC intact, re-hashed)", (s) => {
+    put(s, "boards/fry-rp2040.uf2", uf2WithBytes(s.read("boards/fry-rp2040.uf2"), "releases/download/ota-test/"));
+  }, /\[uf2\] manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 its image contains b'releases\/download\/ota-test\/', the ota-test channel URL/, /\[marker\] manifest-fry\.json RP2040 boards\/fry-rp2040\.uf2: contains 'releases\/download\/ota-test\/', the ota-test channel URL/],
+  ["C18-G2", "boards/fry-rp2040.uf2 has UF2_FLAG_NOT_MAIN_FLASH (0x0001) set on block 0 (re-hashed)", (s) => {
+    const d = Buffer.from(s.read("boards/fry-rp2040.uf2"));
+    d.writeUInt32LE(d.readUInt32LE(8) | 0x0001, 8);
+    put(s, "boards/fry-rp2040.uf2", d);
+  }, /manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 block 0 has UF2_FLAG_NOT_MAIN_FLASH \(0x0001\) set/, /manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 is not a UF2 with family id 0xe48bff56/],
+  ["C18-G3", "boards/fry-rp2040.uf2 repacked with 128-byte payload blocks (contiguous payload intact, re-hashed)", (s) => {
+    put(s, "boards/fry-rp2040.uf2", uf2Repack128(s.read("boards/fry-rp2040.uf2")));
+  }, /manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 block 0 has payload size 128, expected 256/, /manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 is not a UF2 with family id 0xe48bff56/],
+  ["C18-G4", "leading-zero version 0.04.3 moved consistently across manifests, apps, Pico files, and FLASHER_VERSION", (s) => {
+    moveTo(s, "0.04.3"); s.version = "0.04.3";
+  }, /\[version\] the version the flasher may serve is '0\.04\.3', it must be a plain X\.Y\.Z/, /\[version\] FLASHER_VERSION '0\.04\.3' is not a plain X\.Y\.Z/],
+  ["C18-G7", "G-NEW-7: 1-byte 0xE9 at fw/firmware-esp8266.bin referenced by both main manifests while ESP8266 is held", (s) => {
+    s.write("fw/firmware-esp8266.bin", Buffer.from([0xe9]));
+    for (const f of [MAIN, FRY]) {
+      const m = s.j(f);
+      const b = build(m, "ESP8266");
+      b.parts[0].path = "fw/firmware-esp8266.bin";
+      b.parts[0].sha256 = s.sha("fw/firmware-esp8266.bin");
+      delete b.version;
+      s.w(f, m);
+    }
+  }, /ESP8266: while ESP8266 is held, the build must be the pinned held image/, /manifest\.json ESP8266 is not the pinned held build/],
+  ["C17-D5", "boards/fry-rp2350.uf2 has its IMAGE_DEF magic (d3 de ff ff) stripped from the first 4 KiB (re-hashed)", (s) => {
+    const blocks = uf2Blocks(s.read("boards/fry-rp2350.uf2"));
+    const magic = Buffer.from([0xd3, 0xde, 0xff, 0xff]);
+    let stripped = 0;
+    for (let i = 0; i < Math.min(16, blocks.length); i++) {
+      const pay = blocks[i].subarray(32, 32 + 256);
+      for (let at = pay.indexOf(magic); at >= 0; at = pay.indexOf(magic, at + 1)) {
+        pay.fill(0, at, at + 4);
+        stripped++;
+      }
+    }
+    assert.ok(stripped >= 1, "no IMAGE_DEF magic found in first 4 KiB of RP2350 UF2");
+    put(s, "boards/fry-rp2350.uf2", uf2Join(blocks));
+  }, /\[uf2\] manifest-fry\.json RP2350: boards\/fry-rp2350\.uf2 has no IMAGE_DEF block in its first 4 KiB/, /\[uf2\] manifest-fry\.json RP2350: boards\/fry-rp2350\.uf2 has no IMAGE_DEF block in its first 4 KiB/],
+];

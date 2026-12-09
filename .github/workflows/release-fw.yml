@@ -265,6 +265,7 @@ jobs:
               for n in names:
                   need(n in d, "[marker] %s: does not contain %r" % (label, n))
               need(b"set_wg" not in d, "[marker] %s: contains 'set_wg', the serial provisioning command of a lab build" % label)
+              need(b"releases/download/ota-test/" not in d, "[marker] %s: contains 'releases/download/ota-test/', the ota-test channel URL (never in a prod image)" % label)
 
 
           def esp32(label, fam, build):
@@ -332,7 +333,7 @@ jobs:
               for i in range(n if ok else 0):
                   m0, m1, flags, addr, size, seq, total, fid = struct.unpack_from("<8I", d, i * 512)
                   ok = ok and (m0, m1) == (0x0A324655, 0x9E5D5157) and struct.unpack_from("<I", d, i * 512 + 508)[0] == 0x0AB16F30
-                  ok = ok and bool(flags & 0x2000) and fid == family and (seq, total) == (i, n) and addr >= 0x10000000 and addr + size <= end
+                  ok = ok and not (flags & 0x0001) and bool(flags & 0x2000) and fid == family and size == 256 and (seq, total) == (i, n) and addr >= 0x10000000 and addr + size <= end
               need(ok, "%s: %s is not a UF2 with family id 0x%08x, whole blocks and addresses in the chip's flash window" % (label, path, family))
               if not ok:
                   return
@@ -340,7 +341,7 @@ jobs:
               pay, at, whole = b"", 0x10000000, True
               for i in range(n):
                   a, sz = struct.unpack_from("<II", d, i * 512 + 12)
-                  whole = whole and a == at and 0 < sz <= 476
+                  whole = whole and a == at and sz == 256
                   pay += d[i * 512 + 32:i * 512 + 32 + sz]
                   at += sz
               need(whole, "[uf2] %s: %s is not one contiguous image from 0x10000000" % (label, path))
@@ -365,7 +366,7 @@ jobs:
               need(d is not None and hashlib.sha256(d).hexdigest() == PIN[RBL[0]], "[pin] %s: %s is not the pinned published file" % (label, RBL[0]))
 
 
-          need(re.fullmatch(r"\d+\.\d+\.\d+", FLASHER) is not None, "[version] FLASHER_VERSION %r is not a plain X.Y.Z" % FLASHER)
+          need(re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", FLASHER) is not None, "[version] FLASHER_VERSION %r is not a plain X.Y.Z" % FLASHER)
           manifests = {n: load(n) for n in WANT}
           main, fry, hold = manifests["manifest.json"], manifests["manifest-fry.json"], manifests["manifest-hold.json"]
           name = re.search(r'kImprovFirmwareName\[\]\s*=\s*"([^"]*)"', open("src/core/improv_serial_glue.cpp").read()).group(1)
