@@ -53,26 +53,29 @@
 <main>
 <header>
   <h1>Setting up a <span class="fry">Fry</span> miner</h1>
-  <p class="lede">Flash the board, give it Wi-Fi, register its key. Fifteen minutes, no phone
-  required, no licence or activation key.</p>
+  <p class="lede">Flash the board, provision your <code>FEM-</code> key and Wi-Fi, and register it on
+  the dashboard. No licence or activation key.</p>
 </header>
 <nav class="toc"><ol><li><a href="#boards">Supported boards</a></li><li><a href="#flash">Flash the firmware</a></li><li><a href="#provision">Give it Wi-Fi</a></li><li><a href="#key">Find your miner key</a></li><li><a href="#register">Register it on the dashboard</a></li><li><a href="#earning">What earning actually requires</a></li><li><a href="#monitoring">Watching it run</a></li><li><a href="#troubleshooting">When something is wrong</a></li></ol></nav>
 <section>
 <h2 id="boards">Supported boards</h2>
 <p>Any of these will run the firmware:</p>
 <ul><li>ESP32 (incl. ESP-WROOM-32)</li><li>ESP32-S3</li><li>ESP32-C3</li><li>ESP8266</li></ul>
-<p>They differ in how you set them up: the ESP32 family is provisioned over Bluetooth or over
-USB from a browser, while the ESP8266 raises its own Wi-Fi network instead of Bluetooth.</p>
+<p>They differ in how you set them up: fresh or erased <code>0.4.x</code> ESP32, ESP32-S3, and ESP32-C3 boards
+are provisioned over Bluetooth with the Android Fry App <code>v0.4.11+</code> (desktop Chrome USB
+<strong>Connect to Wi-Fi</strong> works on boards that already have a <code>FEM-</code> key saved),
+while the ESP8266 raises its own Wi-Fi network instead of Bluetooth.</p>
 </section>
 <section>
 <h2 id="flash">Flash the firmware</h2>
 <p>Plug the board into a computer with a USB data cable &mdash; a charge-only cable will not
 enumerate a serial port &mdash; and open the flasher in Chrome or Edge on the desktop:</p>
-<p><a href="https://fry-networks.github.io/fry-firmware/flash/">https://fry-networks.github.io/fry-firmware/flash/</a></p>
+<p><a href="https://fry-networks.github.io/fry-firmware/flash/" target="_blank" rel="noopener noreferrer">https://fry-networks.github.io/fry-firmware/flash/</a></p>
 <p>Press <strong>Connect &amp; Flash</strong> and pick the serial port. The flasher detects which
 chip you have and writes the matching build; there is no board to choose and nothing to download.</p>
 <div class="callout" id="legacy-key">
-  <p><strong>Updating a board that already works?</strong> Leave <strong>Erase</strong> unchecked.
+  <p><strong>Upgrading an already-keyed board?</strong> Leave <strong>Erase device</strong> unchecked
+  during flashing to preserve the stored <code>FEM-</code> miner key and Wi-Fi credentials.
   The update writes the bootloader, the partition table and the application, and never touches the
   area holding your miner key and Wi-Fi credentials, so the board keeps its identity.</p>
   <p>Boards flashed before 2026-09-18 show IOT- and the same 32 hex characters. Firmware 0.3.2 rewrites the prefix to FEM- on first boot, keeping the hex, so the device keeps its identity.</p>
@@ -80,42 +83,63 @@ chip you have and writes the matching build; there is no board to choose and not
 </section>
 <section>
 <h2 id="provision">Give it Wi-Fi</h2>
-<h3>From the browser, with no phone</h3>
-<p>Straight after flashing, choose <strong>Connect to Wi-Fi</strong> in the same dialog, enter
-your 2.4&nbsp;GHz network and its password, and the board joins it. Then press
-<strong>Visit Device</strong>, which opens the dashboard registration page with your miner key
-already in the address.</p>
-<p class="lede">Improv Serial via the web flasher — Connect to Wi-Fi, then Visit Device. Once 0.3.2 ships, a Chrome/Edge desktop browser alone is enough; this answers the 2026-09-18 report from a user with no Android phone.</p>
-<h3>From the Android app</h3>
+<h3>Fresh or erased 0.4.x ESP32, ESP32-S3 &amp; ESP32-C3 boards (Android Fry App v0.4.11+)</h3>
+<p>Fresh or erased <code>0.4.x</code> ESP32, ESP32-S3, and ESP32-C3 boards require a <code>FEM-</code> miner key
+before joining Wi-Fi. Set them up with the
+<a href="https://github.com/Fry-Networks/fry-app-android/releases/latest" target="_blank" rel="noopener noreferrer">Android Fry App v0.4.11+</a>
+(uninstall any app older than <code>0.4.0</code> first).</p>
 <p>The app finds an ESP32 board over Bluetooth, advertising as <code>FRY-&lt;CHIP&gt;-&lt;last 6 MAC hex&gt;</code> (service
-<code>46525900-0001-4000-8000-4652594e4554</code>). An ESP8266 has no Bluetooth: it raises an open Wi-Fi network
-<code>FRY-SETUP-XXXXXX (ESP8266 only, open, 192.168.4.1)</code> instead &mdash; join it and the setup page opens by itself. The app asks for
-your Wi-Fi and your Algorand wallet address in one step.</p>
+<code>46525900-0001-4000-8000-4652594e4554</code>), and lets you enter your Wi-Fi network, Algorand
+wallet address, and <code>FEM-</code> key together on the single <strong>Provision</strong> screen.
+An ESP8266 has no Bluetooth: it raises an open Wi-Fi network
+<code>FRY-SETUP-XXXXXX (ESP8266 only, open, 192.168.4.1)</code> instead &mdash; join it and the setup
+page opens by itself.</p>
+<h3>Upgrading an already-keyed board (desktop Chrome Connect to Wi-Fi)</h3>
+<p>When upgrading a board that already has a <code>FEM-</code> key stored, leave
+<strong>Erase device</strong> unchecked during flashing to preserve the stored <code>FEM-</code> key.
+Desktop Chrome <strong>Connect to Wi-Fi</strong> works on boards that already have a
+<code>FEM-</code> key saved; the web flasher does not have a <code>FEM-</code> key input for
+keyless boards yet.</p>
 </section>
 <section>
 <h2 id="key">Find your miner key</h2>
-<p>The miner key is the board's identity: <strong>FEM- followed by 32 uppercase hex characters</strong>. It is generated once, on the
-board itself, and never changes &mdash; not on a factory reset, and not on a firmware update.
-There are four places to read it:</p>
+<p>The miner key is the board&rsquo;s identity: <strong>FEM- followed by 32 uppercase hex characters</strong>.
+On firmware <code>0.4.x</code>, fresh or erased ESP32, ESP32-S3, and ESP32-C3 boards do <strong>not</strong>
+generate a miner key on the board itself &mdash; you supply a <code>FEM-</code> key you own during
+<strong>Provision</strong> in the Android Fry App <code>v0.4.11+</code> (sign in at
+<a href="https://dashboard.frynetworks.com" target="_blank" rel="noopener noreferrer">dashboard.frynetworks.com</a>
+&rarr; <strong>Devices</strong> &rarr; <strong>Generate Free FEM Key</strong>, or use an unused
+<code>FEM-</code> key you already hold). Once saved on the board, the key stays across factory resets
+and firmware upgrades when <strong>Erase device</strong> is left unchecked.</p>
+<p>For boards that already hold a key (including legacy <code>0.3.x</code> / ESP8266 boards that
+generated their own key), there are four places to read the stored key:</p>
 <dl>
-  <dt>The web flasher</dt><dd>Press <strong>Visit Device</strong> after provisioning &mdash; it carries the key.</dd>
+  <dt>The web flasher</dt><dd>Press <strong>Visit Device</strong> on an already-keyed board after Wi-Fi setup &mdash; it carries the key.</dd>
   <dt>A serial console</dt><dd><code>FRY boot v&lt;version&gt; chip=&lt;chip&gt; mac=&lt;mac&gt; minerkey=&lt;key&gt; at 115200 baud</code></dd>
   <dt>The Android app</dt><dd>shown on the provisioning screen and copyable from device detail</dd>
   <dt>The ESP8266 setup page</dt><dd>http://192.168.4.1/info while the board serves FRY-SETUP-xxxxxx</dd>
 </dl>
-<p class="lede">Over Bluetooth it is also readable directly from characteristic
+<p class="lede">On an already-keyed board over Bluetooth, it is also readable directly from characteristic
 <code>46525905-0001-4000-8000-4652594e4554 (read)</code>.</p>
 </section>
 <section>
 <h2 id="register">Register it on the dashboard</h2>
 <p>A board that is running and online still earns nothing until a wallet claims its key. Sign in
-at <a href="https://dashboard.frynetworks.com">https://dashboard.frynetworks.com</a>, connect your wallet, open <a href="https://dashboard.frynetworks.com/new_registration">https://dashboard.frynetworks.com/new_registration</a> and
+at <a href="https://dashboard.frynetworks.com" target="_blank" rel="noopener noreferrer">https://dashboard.frynetworks.com</a>, connect your wallet, open <a href="https://dashboard.frynetworks.com/new_registration" target="_blank" rel="noopener noreferrer">https://dashboard.frynetworks.com/new_registration</a> and
 enter the miner key. <strong>Visit Device</strong> in the flasher opens that page for you, with
 the key in the URL fragment: <code>https://dashboard.frynetworks.com/new_registration#key=&lt;MINER_KEY&gt;</code>.</p>
 <p class="lede">The prefilled link is not live yet &mdash; PENDING dashboard change (fragment, never a query string, so keys stay out of server logs and Referer). Until it lands,
 paste the key into the key field on that page.</p>
 <div class="callout warn">
-  <p><strong>Do not press &ldquo;Generate Free FEM Key&rdquo;.</strong> ESP32/ESP8266 owners must NOT use the dashboard&#x27;s &#x27;Generate Free FEM Key&#x27; button. It mints a placeholder key that exists only in main.devices; your board has its own key and can never match the generated one.</p>
+  <p><strong>Fresh <code>0.4.x</code> boards vs. already-keyed / legacy <code>0.3.x</code> boards:</strong>
+  Fresh or erased <code>0.4.x</code> ESP32, ESP32-S3, and ESP32-C3 boards <strong>do</strong> use a
+  <code>FEM-</code> key you own &mdash; sign in at
+  <a href="https://dashboard.frynetworks.com" target="_blank" rel="noopener noreferrer">dashboard.frynetworks.com</a>,
+  open <strong>Devices</strong>, and click <strong>Generate Free FEM Key</strong> (one free key per wallet),
+  or use an unused <code>FEM-</code> key you already hold, then save it to the board on the Android Fry App
+  <code>v0.4.11+</code> <strong>Provision</strong> screen (never reuse a key already running on another device).
+  Only legacy <code>0.3.x</code> / ESP8266 / already-keyed boards have an existing board key that should be
+  registered directly rather than replaced with a newly generated key.</p>
 </div>
 <p>A board that self-registers appears in main.devices with is_registered:false and no owner. Until a wallet registers the key on the dashboard it earns nothing and is invisible in My Devices. Until then the dashboard shows it as an unregistered
 <strong>Fry Edge Miner</strong>.</p>
@@ -159,7 +183,7 @@ required: there is no licence, no activation key and no stake.</p>
   Wi-Fi network. Hold the <strong>BOOT</strong> button for ten seconds to factory reset it; it
   keeps its miner key and its identity, and comes back ready to be provisioned again.</dd>
 </dl>
-<p>Still stuck? Ask on <a href="https://discord.frynetworks.com">Discord</a> &mdash; include the miner key, the board
+<p>Still stuck? Ask on <a href="https://discord.frynetworks.com" target="_blank" rel="noopener noreferrer">Discord</a> &mdash; include the miner key, the board
 type and what the serial console printed.</p>
 </section>
 <footer>
