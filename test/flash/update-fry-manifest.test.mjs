@@ -35,7 +35,65 @@ test("both arguments are required, and malformed ones are refused before anythin
   assert.notEqual(bare.status, 0);
   assert.match(bare.stderr, /--expect-version.*--expect-rbl-sha256.*required|required: --expect-version/s);
   assert.match(tool(s, [], { version: "0.4.35-rc1" }).stderr, /--expect-version '0\.4\.35-rc1' is not a plain X\.Y\.Z/);
+  assert.match(tool(s, [], { version: "0.04.3" }).stderr, /--expect-version '0\.04\.3' is not a plain X\.Y\.Z/);
   assert.match(tool(s, [], { rbl: "ABC" }).stderr, /--expect-rbl-sha256 must be 64 lower-case hex digits/);
+}));
+
+test("C18-02 / C18-04 / C17: update_fry_manifest refuses UF2 files with NOT_MAIN_FLASH, non-256B blocks, ota-test URL, or stripped RP2350 IMAGE_DEF", withSandbox((s) => {
+  const before = readFileSync(s.flash("manifest-fry.json"), "utf8");
+  const rblSha = s.sha(RBL);
+  const rp2040Orig = s.read("boards/fry-rp2040.uf2");
+  const rp2350Orig = s.read("boards/fry-rp2350.uf2");
+
+  // 1. UF2_FLAG_NOT_MAIN_FLASH (0x0001)
+  const notMain = Buffer.from(rp2040Orig);
+  notMain.writeUInt32LE(notMain.readUInt32LE(8) | 0x0001, 8);
+  s.write("boards/fry-rp2040.uf2", notMain);
+  let r = tool(s, [], { rbl: rblSha });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /UF2_FLAG_NOT_MAIN_FLASH/);
+  assert.equal(readFileSync(s.flash("manifest-fry.json"), "utf8"), before);
+
+  // 2. Non-256-byte UF2 payload (128 bytes)
+  const blk0 = Buffer.from(rp2040Orig.subarray(0, 512));
+  blk0.writeUInt32LE(128, 16);
+  const badSize = Buffer.concat([blk0, rp2040Orig.subarray(512)]);
+  s.write("boards/fry-rp2040.uf2", badSize);
+  r = tool(s, [], { rbl: rblSha });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /payload size 128, expected 256/);
+  assert.equal(readFileSync(s.flash("manifest-fry.json"), "utf8"), before);
+
+  // 3. ota-test channel URL in RP2040 UF2
+  const otaUf2 = Buffer.from(rp2040Orig);
+  const needle = Buffer.from("releases/download/ota-test/");
+  const zero = Buffer.alloc(needle.length + 2);
+  let placed = false;
+  for (let i = 4; i < otaUf2.length / 512; i++) {
+    const pay = otaUf2.subarray(i * 512 + 32, i * 512 + 32 + 256);
+    const at = pay.indexOf(zero);
+    if (at >= 0) { needle.copy(pay, at + 1); placed = true; break; }
+  }
+  assert.ok(placed);
+  s.write("boards/fry-rp2040.uf2", otaUf2);
+  r = tool(s, [], { rbl: rblSha });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /releases\/download\/ota-test\//);
+  assert.equal(readFileSync(s.flash("manifest-fry.json"), "utf8"), before);
+  s.write("boards/fry-rp2040.uf2", rp2040Orig);
+
+  // 4. Stripped RP2350 IMAGE_DEF
+  const noDef = Buffer.from(rp2350Orig);
+  const magic = Buffer.from([0xd3, 0xde, 0xff, 0xff]);
+  for (let i = 0; i < Math.min(16, noDef.length / 512); i++) {
+    const pay = noDef.subarray(i * 512 + 32, i * 512 + 32 + 256);
+    for (let at = pay.indexOf(magic); at >= 0; at = pay.indexOf(magic, at + 1)) pay.fill(0, at, at + 4);
+  }
+  s.write("boards/fry-rp2350.uf2", noDef);
+  r = tool(s, [], { rbl: rblSha });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /IMAGE_DEF/);
+  assert.equal(readFileSync(s.flash("manifest-fry.json"), "utf8"), before);
 }));
 
 test("a flasher move: every file is re-versioned, the tool brings manifest-fry.json along, and both gates then pass", withSandbox((s) => {

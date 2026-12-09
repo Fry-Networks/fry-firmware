@@ -158,7 +158,7 @@ test("tools/test_release_fw_esp32s3.py: every literal it pins in release-fw.yml 
 // now a literal committed in the job's env, edited in the move commit. It cannot be the tag: the flasher legitimately lags it.
 test("C16-12: the version the gates expect is a literal of the job's env, not read from the manifests it guards", () => {
   const job = flasherJob();
-  assert.match(job, /\n {8}env:\n(?: {10}#.*\n)+ {10}FLASHER_VERSION: "\d+\.\d+\.\d+"\n {8}run: \|\n/);
+  assert.match(job, /\n {8}env:\n(?: {10}#.*\n)+ {10}FLASHER_VERSION: "(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"\n {8}run: \|\n/);
   assert.ok(!/served=\$\(/.test(job), "the checker's expectation is no longer read from docs/flash/manifest.json");
   assert.ok(!/--expect-version "\$served"/.test(job));
   assert.ok(SCRIPT.includes('FLASHER = os.environ.get("FLASHER_VERSION", "")'), "the inline script reads the same literal");
@@ -167,11 +167,11 @@ test("C16-12: the version the gates expect is a literal of the job's env, not re
 test("C16-12: the literal is the version docs/flash/manifest.json serves today (the move commit changes both, or the node suite is red)", () => {
   const served = JSON.parse(readFileSync(path.join(root, "docs/flash/manifest.json"), "utf8")).version;
   assert.equal(flasherVersion(), served);
-  assert.match(served, /^\d+\.\d+\.\d+$/, "a prerelease or build suffix is not served as a release");
+  assert.match(served, /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/, "a prerelease, leading-zero, or build suffix is not served as a release");
 });
 
-test("C16-12: a gate run for another version than the literal fails on the unchanged tree (the version is no longer tautological)", withSandbox(({ gate, checker }) => {
-  for (const v of ["0.4.33", "0.4.35", "0.4.34-rc1"]) {
+test("C16-12 / C18-05: a gate run for another version (or leading-zero version) than the literal fails on the unchanged tree", withSandbox(({ gate, checker }) => {
+  for (const v of ["0.4.33", "0.4.35", "0.4.34-rc1", "0.04.3"]) {
     const g = gate({ FLASHER_VERSION: v });
     assert.notEqual(g.status, 0, v);
     const c = checker(v);
@@ -181,6 +181,8 @@ test("C16-12: a gate run for another version than the literal fails on the uncha
   assert.notEqual(unset.status, 0);
   assert.match(unset.stderr, /\[version\] FLASHER_VERSION '' is not a plain X\.Y\.Z/);
   assert.match(checker("0.4.34-rc1").stderr, /\[version\] the version the flasher may serve is '0\.4\.34-rc1', it must be a plain X\.Y\.Z/);
+  assert.match(checker("0.04.3").stderr, /\[version\] the version the flasher may serve is '0\.04\.3', it must be a plain X\.Y\.Z/);
+  assert.match(gate({ FLASHER_VERSION: "0.04.3" }).stderr, /\[version\] FLASHER_VERSION '0\.04\.3' is not a plain X\.Y\.Z/);
 }));
 
 test("C16-05/07: the PIN table of the inline script is the PINNED table of the checker, entry for entry, and both match the committed files", () => {

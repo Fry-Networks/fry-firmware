@@ -203,8 +203,12 @@ def uf2_problem(data, family_id, flash_end):
         magic0, magic1, flags, addr, size, seq, total, fam = struct.unpack_from("<8I", data, i * 512)
         if (magic0, magic1) != (0x0A324655, 0x9E5D5157) or struct.unpack_from("<I", data, i * 512 + 508)[0] != 0x0AB16F30:
             return "block %d has bad UF2 magic" % i
+        if flags & 0x0001:
+            return "block %d has UF2_FLAG_NOT_MAIN_FLASH (0x0001) set" % i
         if not flags & 0x2000 or fam != family_id:
             return "block %d carries UF2 family 0x%08x, not 0x%08x" % (i, fam, family_id)
+        if size != 256:
+            return "block %d has payload size %d, expected 256" % (i, size)
         if seq != i or total != count:
             return "block %d is numbered %d of %d, not %d of %d" % (i, seq, total, i, count)
         if addr < 0x10000000 or addr + size > flash_end:
@@ -255,7 +259,8 @@ ESP32_LAYOUT = (0x8000, 0xE000, 0x10000)  # partition table, boot_app0 (otadata)
 # the Pico firmware's flash window: the app may use everything but the 1 MiB filesystem at the end of the flash (platformio board_build.filesystem_size)
 UF2_APP_END = {"RP2040": 0x10100000, "RP2350": 0x10300000}
 LAB_MARKER = b"set_wg"  # the serial provisioning command of a lab / bench build: never in a released image
-VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+OTA_TEST_MARKER = b"releases/download/ota-test/"  # ota-test canary channel URL (same needle as tools/check_prod_channel.py): never in a prod image
+VERSION_RE = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 
 
 def _no_constant(name):
@@ -324,6 +329,8 @@ def marker_problems(data, token, needs, label):
             out.append("%s does not contain %r" % (label, marker))
     if LAB_MARKER in data:
         out.append("%s contains %r, the serial provisioning command of a lab build" % (label, LAB_MARKER))
+    if OTA_TEST_MARKER in data:
+        out.append("%s contains %r, the ota-test channel URL (never in a prod image)" % (label, OTA_TEST_MARKER))
     return out
 
 
@@ -342,7 +349,7 @@ def uf2_payload(data):
     pieces, at = [], 0x10000000
     for i in range(len(data) // 512):
         addr, size = struct.unpack_from("<II", data, i * 512 + 12)
-        if addr != at or not 0 < size <= 476:
+        if addr != at or size != 256:
             return None, "block %d is at 0x%08x (%d bytes) where a contiguous image from 0x10000000 continues at 0x%08x" % (i, addr, size, at)
         pieces.append(data[i * 512 + 32:i * 512 + 32 + size])
         at += size
@@ -528,8 +535,11 @@ def check_esp8266_build(label, build, manifest_version, failures):
         if build.get("version") != HELD_ESP8266["version"]:
             failures.append("%s: the held build must say \"version\": %r (the dialog compares the board against it), it says %r"
                             % (label, HELD_ESP8266["version"], build.get("version")))
-    elif build.get("version") not in (None, manifest_version):
-        failures.append("%s: a released build says version %r, the manifest says %r" % (label, build.get("version"), manifest_version))
+    else:
+        failures.append("%s: while ESP8266 is held, the build must be the pinned held image %r (apply esp8266-unhold.patch to lift the hold)"
+                        % (label, HELD_ESP8266["parts"]))
+        if build.get("version") not in (None, manifest_version):
+            failures.append("%s: a released build says version %r, the manifest says %r" % (label, build.get("version"), manifest_version))
     return len(resolved)
 
 
