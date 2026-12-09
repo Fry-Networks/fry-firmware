@@ -44,6 +44,19 @@ enum class Error : uint8_t {
   Unknown = 0xFF,
 };
 
+// Maps a provisioning FSM error observed while an Improv Wi-Fi join is pending to the Improv
+// Error packet that ends State::Provisioning cleanly (Error::None means keep waiting).
+// KeyRequired must end provisioning with NotAuthorized rather than hanging the web flasher forever.
+inline Error provErrToImprovError(ProvErr err) {
+  if (err == ProvErr::WifiAuth || err == ProvErr::NoIp || err == ProvErr::BadSsid) {
+    return Error::UnableToConnect;
+  }
+  if (err == ProvErr::KeyRequired) {
+    return Error::NotAuthorized;
+  }
+  return Error::None;
+}
+
 enum class Command : uint8_t {
   WifiSettings = 0x01,
   RequestState = 0x02,

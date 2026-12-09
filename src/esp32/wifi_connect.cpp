@@ -23,6 +23,8 @@ volatile uint8_t s_lastAuthMode = 0;
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
 // Set once a join only succeeded at reduced TX power: RAM only, this boot only, kept across reconnects.
 bool s_lowTx = false;
+// The reduced TX power tier that succeeded on this boot (WIFI_POWER_8_5dBm or WIFI_POWER_5dBm).
+wifi_power_t s_lowTxLevel = WIFI_POWER_8_5dBm;
 // Set when the low-TX retry has been made, joined or not: it is never repeated this boot (RAM only).
 bool s_lowTxTried = false;
 // True while our own disconnect() settles, so its ASSOC_LEAVE (8) event cannot become the reported reason.
@@ -87,30 +89,39 @@ bool connect(const char* ssid, const char* pass, uint32_t timeoutMs, fry::ProvEr
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
   if (s_lowTx) {  // this boot needed it once: keep it (setTxPower needs the radio started)
     WiFi.mode(WIFI_STA);
-    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    WiFi.setTxPower(s_lowTxLevel);
   }
 #endif
   bool joined = joinOnce(ssid, pass, timeoutMs);
 
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
   if (!joined && fry::shouldRetryLowTx(s_lastDiscReason, s_l2Associated, s_lowTxTried)) {
-    // Associated but the handshake failed: retry once at reduced TX power (bounded, no loop).
-    Serial.printf("wifi: join retry at reduced tx power reason=%u\n", (unsigned)s_lastDiscReason);
+    // Associated but the handshake failed: step down reduced TX power (8.5 dBm -> 5.0 dBm), bounded once per boot.
     s_lowTxTried = true;
     const wifi_power_t prevTx = WiFi.getTxPower();
-    s_ignoreLeave = true;
-    WiFi.disconnect(true);
-    delay(300);
-    s_ignoreLeave = false;
-    WiFi.mode(WIFI_STA);
-    WiFi.setTxPower(WIFI_POWER_8_5dBm);
-    joined = joinOnce(ssid, pass, fry::lowTxRetryTimeoutMs(timeoutMs));
-    if (joined) {
-      s_lowTx = true;
-      Serial.println("wifi: joined at reduced tx power (this boot only)");
-    } else {
-      WiFi.setTxPower(prevTx);
+    const wifi_power_t kSteps[fry::kLowTxStepCount] = {WIFI_POWER_8_5dBm, WIFI_POWER_5dBm};
+    static_assert(WIFI_POWER_8_5dBm == static_cast<wifi_power_t>(fry::kLowTxQuarterDbm[0]),
+                  "kLowTxQuarterDbm[0] must match WIFI_POWER_8_5dBm");
+    static_assert(WIFI_POWER_5dBm == static_cast<wifi_power_t>(fry::kLowTxQuarterDbm[1]),
+                  "kLowTxQuarterDbm[1] must match WIFI_POWER_5dBm");
+    for (uint8_t step = 0; !joined && step < fry::kLowTxStepCount; step++) {
+      if (step > 0 && !fry::shouldContinueLowTxStep(s_lastDiscReason, step)) break;
+      Serial.printf("wifi: join retry at reduced tx power step=%u tx=%d reason=%u\n",
+                    (unsigned)step, (int)kSteps[step], (unsigned)s_lastDiscReason);
+      s_ignoreLeave = true;
+      WiFi.disconnect(true);
+      delay(300);
+      s_ignoreLeave = false;
+      WiFi.mode(WIFI_STA);
+      WiFi.setTxPower(kSteps[step]);
+      joined = joinOnce(ssid, pass, fry::lowTxRetryTimeoutMs(timeoutMs));
+      if (joined) {
+        s_lowTx = true;
+        s_lowTxLevel = kSteps[step];
+        Serial.printf("wifi: joined at reduced tx power tx=%d (this boot only)\n", (int)s_lowTxLevel);
+      }
     }
+    if (!joined) WiFi.setTxPower(prevTx);
   }
 #endif
 

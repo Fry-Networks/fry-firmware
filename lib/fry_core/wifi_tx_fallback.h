@@ -16,17 +16,32 @@ inline bool isHandshakeClassReason(uint8_t reason) {
   return reason == 2 || reason == 15 || reason == 202 || reason == 203 || reason == 204;
 }
 
-// The retry gets its own short budget so a wrong password (which also associates and then fails the
-// handshake) does not double the time before provisioning takes over.
+// Each reduced-TX step gets a bounded 10 s budget (worst-case wrong-password overhead is bounded
+// to kLowTxStepCount * kLowTxRetryTimeoutMs = 20 s once per boot, never repeated on later retries).
 constexpr uint32_t kLowTxRetryTimeoutMs = 10000;
 
 inline uint32_t lowTxRetryTimeoutMs(uint32_t timeoutMs) {
   return timeoutMs < kLowTxRetryTimeoutMs ? timeoutMs : kLowTxRetryTimeoutMs;
 }
 
+// Two-tier reduced-TX step-down for ESP32-C3 boards with RF/antenna impedance mismatch:
+// Step 0 = 8.5 dBm (34 quarter-dBm), Step 1 = 5.0 dBm (20 quarter-dBm).
+// Empirically reported in Discord #10 rescan (2026-12-07): C3 Mini boards that still fail at
+// 8.5 dBm associate and run stably once stepped down to 5.0 dBm.
+constexpr uint8_t kLowTxStepCount = 2;
+constexpr int8_t kLowTxQuarterDbm[kLowTxStepCount] = {34, 20};  // 8.5 dBm, 5.0 dBm
+
 // alreadyRetried: a low-TX retry was already made this boot (it joined or it failed). One per boot.
 inline bool shouldRetryLowTx(uint8_t reason, bool associated, bool alreadyRetried) {
   return associated && !alreadyRetried && isHandshakeClassReason(reason);
+}
+
+// Once shouldRetryLowTx() has proven a post-association handshake failure on the default TX power,
+// continue to the next reduced-TX tier unless the prior reduced-TX step ended with a terminal
+// non-RF reason (201 NO_AP_FOUND or 8 ASSOC_LEAVE). A step-0 timeout (reason == 0) or failed
+// re-association at 8.5 dBm MUST still advance to 5.0 dBm.
+inline bool shouldContinueLowTxStep(uint8_t prevStepReason, uint8_t nextStepIndex) {
+  return nextStepIndex < kLowTxStepCount && prevStepReason != 201 && prevStepReason != 8;
 }
 
 }  // namespace fry
