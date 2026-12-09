@@ -41,8 +41,8 @@ def check(name, ok, detail=""):
 
 
 def read(*parts):
-    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
-        return f.read()
+    with open(os.path.join(ROOT, *parts), encoding="utf-8", newline="") as f:
+        return f.read().replace("\r\n", "\n")
 
 
 def read_opt(*parts):
@@ -176,7 +176,7 @@ def load_workflows(root):
     for n in sorted(os.listdir(wf_dir)):
         p = os.path.join(wf_dir, n)
         if os.path.isfile(p) and not os.path.islink(p):
-            with open(p, encoding="utf-8", errors="replace") as f:
+            with open(p, encoding="utf-8", errors="replace", newline="") as f:
                 out[n] = f.read()
         else:
             out[n] = None
@@ -1178,6 +1178,22 @@ def main():
                   not draft_ok(rel.replace("          draft: true\n", "          draft: true\n            \u00a0#x\n", 1))
                   and not draft_ok(rel.replace("          draft: true\n", "          draft: true\n            \t#x\n", 1))
                   and not draft_ok(rel.replace("          draft: true\n", "          draft: true\n            x\n", 1)))
+            # review B19 F1: on-disk bare CR must survive load_workflows() (newline="") and fail closed, while benign CRLF matches WF_EXPECTED
+            cr_dir = os.path.join(tmp, "b19-cr-dir")
+            cr_wf_dir = os.path.join(cr_dir, ".github", "workflows")
+            os.makedirs(cr_wf_dir, exist_ok=True)
+            with open(os.path.join(cr_wf_dir, RF), "wb") as f:
+                f.write(rel.replace("          draft: true\n", "          draft: true\r            #x\n", 1).encode("utf-8"))
+            with open(os.path.join(cr_wf_dir, "build.yml"), "wb") as f:
+                f.write((wfs.get("build.yml") or "").replace("\n", "\r\n").encode("utf-8"))
+            loaded_cr = load_workflows(cr_dir)
+            cr_rel = loaded_cr.get(RF) or ""
+            check("control (B19 F1 on-disk bare CR): load_workflows preserves raw \\r (newline='') so wf_facts & draft_ok fail closed, while CRLF build.yml matches WF_EXPECTED",
+                  "\r" in cr_rel and "parse_error" in wf_facts(cr_rel) and "parse_error" in wf_facts(cr_rel, use_yaml=False)
+                  and not draft_ok(cr_rel)
+                  and wf_facts(loaded_cr.get("build.yml") or "") == WF_EXPECTED["build.yml"]
+                  and wf_facts(loaded_cr.get("build.yml") or "", use_yaml=False) == WF_EXPECTED["build.yml"],
+                  (cr_rel.count("\r"), wf_facts(cr_rel).get("parse_error")))
 
             print("(B9 F6) release-fw.yml is the only route a fw-v* tag takes to a release (the legacy v* route of build.yml is never to be tagged, RUNBOOK):")
             wfs = load_workflows(ROOT)
@@ -1271,7 +1287,7 @@ def main():
 
             print("(this test) wired into the release tool tests:")
             check("release-fw.yml runs this test", "python3 tools/test_release_esp8266_gates.py" in rel)
-            bld = read(".github", "workflows", "build.yml")
+            bld = read_opt(".github", "workflows", "build.yml")
             loop = re.search(r"for t in (.*?); do", bld, re.S)
             names = loop.group(1).replace("\\", " ").split() if loop else []
             check("build.yml's PR tool-test loop runs this test and the bench tools test (B4 F3)",
