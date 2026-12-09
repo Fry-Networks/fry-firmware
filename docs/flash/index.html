@@ -334,11 +334,17 @@
   or GT911 touch controller on I2C SDA 4, SCL 5, RST 6, IRQ 7. <strong>OLED</strong>: an SSD1306 128x64 on I2C
   pins 21 and 22 (ESP32) or 8 and 9 (ESP32-S3).</p>
 
-  <p class="note">No Android? After flashing choose <strong>Connect to Wi-Fi</strong>, then
-  <strong>Visit Device</strong> to register your miner key.</p>
+  <p class="note"><strong>No Android?</strong> Fresh or erased <code>0.4.x</code> ESP32, ESP32-S3, and ESP32-C3 boards
+  require a <code>FEM-</code> miner key before joining Wi-Fi, and the desktop Chrome web flasher does not have
+  a <code>FEM-</code> key input yet. Set up a fresh or erased board with the
+  <a href="https://github.com/Fry-Networks/fry-app-android/releases/latest" target="_blank" rel="noopener noreferrer">Android Fry App v0.4.11+</a>
+  (uninstall any app older than <code>0.4.0</code> first), entering Wi-Fi, your Algorand wallet, and your
+  <code>FEM-</code> key together on the single <strong>Provision</strong> screen. Desktop Chrome
+  <strong>Connect to Wi-Fi</strong> works on boards that already have a <code>FEM-</code> key saved.</p>
 
-  <p class="note">Updating a board that already has a key? Leave <strong>Erase</strong> unchecked —
-  your key stays, and an older <code>IOT-</code> key converts to <code>FEM-</code> on first boot.</p>
+  <p class="note">Upgrading a board that already has a <code>FEM-</code> key? Leave <strong>Erase device</strong>
+  unchecked during flashing to preserve the stored <code>FEM-</code> key (an older <code>IOT-</code> key
+  converts to <code>FEM-</code> on first boot).</p>
 
   <section id="otherBoards">
     <h2>Other boards</h2>
@@ -386,19 +392,25 @@
 
   <section id="nextSteps">
     <h2>Next: get it earning</h2>
-    <p>Flashing is only the first step &mdash; the board still needs your Wi-Fi and a claim on the
-    dashboard. No licence or activation key is required.</p>
+    <p>Flashing is only the first step &mdash; a fresh or erased <code>0.4.x</code> board requires a
+    <code>FEM-</code> miner key before joining Wi-Fi, and must be claimed on the dashboard. No
+    licence or activation key is required.</p>
     <ol>
-      <li><strong>Give it Wi-Fi.</strong> Either straight from this page with
-      <strong>Connect to Wi-Fi</strong>, or with the
-      <a href="https://github.com/Fry-Networks/fry-app-android/releases/latest" target="_blank" rel="noopener noreferrer">Android app</a>,
-      which also takes your Algorand wallet address.</li>
-      <li><strong>Note the miner key.</strong> It looks like <code>FEM-</code> followed by 32
-      characters. <strong>Visit Device</strong> opens the dashboard with it already filled in.</li>
+      <li><strong>Provision a fresh or erased <code>0.4.x</code> board with the Android Fry App v0.4.11+.</strong>
+      Install the
+      <a href="https://github.com/Fry-Networks/fry-app-android/releases/latest" target="_blank" rel="noopener noreferrer">Android Fry App v0.4.11+</a>
+      (uninstall any app older than <code>0.4.0</code> first). Scan for your board and enter your
+      Wi-Fi network, Algorand wallet address, and <code>FEM-</code> key together on the single
+      <strong>Provision</strong> screen.</li>
+      <li><strong>Upgrading an already-keyed board.</strong> Leave <strong>Erase device</strong>
+      unchecked during flashing to preserve the stored <code>FEM-</code> key. Desktop Chrome
+      <strong>Connect to Wi-Fi</strong> works on boards that already have a <code>FEM-</code> key
+      saved.</li>
       <li><strong>Claim it on the dashboard.</strong> Sign in at
       <a href="https://dashboard.frynetworks.com" target="_blank" rel="noopener noreferrer">dashboard.frynetworks.com</a>,
-      connect your wallet, and register that miner key. <em>A device will not appear until you do
-      this</em> &mdash; the dashboard lists devices claimed by your account.</li>
+      connect your wallet, and register your <code>FEM-</code> miner key (<code>FEM-</code> followed
+      by 32 characters). <em>A device will not appear until you do this</em> &mdash; the dashboard
+      lists devices claimed by your account.</li>
     </ol>
     <p>Board already set up and not showing in the app? It will not advertise while it is on a
     Wi-Fi network. Hold <strong>BOOT for 10 seconds</strong> to factory reset it &mdash; it keeps
