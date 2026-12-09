@@ -124,8 +124,9 @@ WF_DANGER = re.compile(
     r"|base64|\beval\b|\bexec\b|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|git\s+(?:push|tag|remote|config)", re.I)
 WF_GATE = re.compile(r"(?<![\w-])if\s*:|continue-on-error|\|\|\s*(?:true|:|exit\s+0)|;\s*true\b|set\s+\+e|\balways\(\)|\bfailure\(\)|\bcancelled\(\)|\bsuccess\(\)|\bexit\s+0\b|(?<![\w-])needs\s*:|fail-fast", re.I)
 WF_USES = re.compile(r"""["']?(?<![\w-])uses["']?\s*:\s*["']?([^\s"',}\]]+)""")
-WF_EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+WF_EXPR = re.compile(r"\$\{\{((?:'(?:''|[^'])*'|[^}]|\}(?!\}))*)\}\}", re.S)
 WF_EXPR_DANGER = re.compile(r"(?<![\w])(?:secrets\s*(?:\.|\[)|github\s*(?:\.\s*token\b|\[)|vars\s*\[|toJSON\s*\(\s*(?:secrets|github)\b)", re.I)
+WF_BLOCK_HDR = re.compile(r"""(?:^[^#]*?:|^\s*-)\s*(?:&\S+\s+|!\S+\s+)*[|>][+-]?\d*[+-]?(?:\s+#.*)?$""")
 WF_WRITER_JOBS = ("release", "guard", "publish")  # the jobs that hold contents: write (release-fw.yml / build.yml `release`, test-channel.yml `publish`) or read the releases (`guard`)
 
 
@@ -164,12 +165,35 @@ def _walk_strings(obj):
             yield from _walk_strings(item)
 
 
+def _strip_yaml_comments(text):
+    """Strip full-line YAML comments outside block scalars; preserve `#`-prefixed lines inside `|`/`>` block scalars (review B15 F3)."""
+    out = []
+    block_ind = None
+    for raw in text.splitlines():
+        ln = raw.rstrip()
+        if not ln.strip():
+            continue
+        ind = len(ln) - len(ln.lstrip(" "))
+        if block_ind is not None:
+            if ind > block_ind:
+                out.append(ln)
+                continue
+            block_ind = None
+        if ln.lstrip().startswith("#"):
+            continue
+        out.append(ln)
+        if WF_BLOCK_HDR.match(ln):
+            block_ind = ind
+    return out
+
+
 def wf_facts(text, use_yaml=None):
-    """The publish-route facts of one workflow text (see above). Full-line comments are not part of it; a trailing comment is (it stays in its line)."""
+    """The publish-route facts of one workflow text (see above). Full-line comments outside YAML block scalars are not part of it; lines inside block scalars and trailing comments are."""
     import hashlib
     if use_yaml is None:
         use_yaml = _YAML is not None
-    lines = [ln.rstrip() for ln in text.splitlines() if not ln.lstrip().startswith("#") and ln.strip()]
+    lines = _strip_yaml_comments(text)
+    file_hash = hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
 
     def indent(s):
         return len(s) - len(s.lstrip(" "))
@@ -194,8 +218,13 @@ def wf_facts(text, use_yaml=None):
         if in_jobs and indent(ln) == 2 and re.match(r"""["']?[A-Za-z0-9_-]+["']?\s*:""", st):
             job, step = st.split(":", 1)[0].strip("'\""), None
             jobs.append(job)
+        elif in_jobs and indent(ln) == 2 and st.startswith(("?", ":")):
+            jobs.append("?" + st[:60])
+            job, step = "", None
         if in_jobs and job:
             job_lines.setdefault(job, []).append(ln)
+        elif in_jobs and indent(ln) > 0:
+            job_lines.setdefault("?orphan", []).append(ln)
         if in_jobs and indent(ln) == 6 and st.startswith("- "):
             step = [ln]
             steps.setdefault(job, []).append(step)
@@ -292,6 +321,7 @@ def wf_facts(text, use_yaml=None):
                     sls = sl.strip()
                     if sls and WF_DANGER.search(sls) and not any(sls in dt for dt in job_danger_texts):
                         danger.append((jn, "yaml-ast:" + sls[:120]))
+        top_danger_texts = [t for jj, t in danger if jj == ""]
         for tk, tv in doc.items():
             if tk == "jobs":
                 continue
@@ -301,13 +331,17 @@ def wf_facts(text, use_yaml=None):
                     if WF_EXPR_DANGER.search(eb) and ("", eb) not in raw_expr_set:
                         expr_danger.append(("", eb))
                         raw_expr_set.add(("", eb))
+                for sl in s.splitlines():
+                    sls = sl.strip()
+                    if sls and WF_DANGER.search(sls) and not any(sls in dt for dt in top_danger_texts):
+                        danger.append(("", "yaml-ast:" + sls[:120]))
         jobs_out = sorted(y_jobs)
         perms_out = sorted(y_perms)
         uses_out = y_uses
         step_counts = sorted(y_step_counts)
     writer = {j: [(blk[0].strip()[:70], hashlib.sha256("\n".join(blk).encode()).hexdigest()[:16]) for blk in steps[j]] for j in sorted(steps) if j in WF_WRITER_JOBS}
     job_hashes = {j: hashlib.sha256("\n".join(job_lines[j]).encode()).hexdigest()[:16] for j in sorted(job_lines)}
-    return dict(top=top, on=on_lines, jobs=jobs_out, perms=perms_out, uses=uses_out, danger=sorted(danger),
+    return dict(file_hash=file_hash, top=top, on=on_lines, jobs=jobs_out, perms=perms_out, uses=uses_out, danger=sorted(danger),
                 expr_danger=sorted(expr_danger), gates=sorted(gates), step_counts=step_counts,
                 writer_steps=writer, job_hashes=job_hashes)
 
@@ -341,7 +375,8 @@ def wf_problems(files, expected, use_yaml=None):
 
 # WF_EXPECTED: wf_facts() of every committed workflow, written down once (the hashes are of the step text of the writer jobs and comment-stripped job bodies). The test below compares the
 # CURRENT files with it: it is a literal, never computed from the files under test. Change it only on purpose, in the review that changes the publish route.
-WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
+WF_EXPECTED = {'build.yml': {'file_hash': 'dcfcbd04dba2e3d7',
+               'top': ['name', 'on', 'jobs'],
                'on': ['on:', 'push:', 'branches: [main, firmware-dev]', "tags: ['v*']", 'pull_request:', 'workflow_dispatch:'],
                'jobs': ['build', 'flasher-assets', 'release', 'test-native'],
                'perms': [('release', ('contents: write',))],
@@ -377,11 +412,12 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                             ('- name: Generate ota/manifest.json', 'cdd63cc38edbb496'),
                                             ('- name: Assert the published manifest has no esp8266 entry', 'b14a744a70c136b4'),
                                             ('- name: Create GitHub Release', 'aef501a9555ab1df')]},
-               'job_hashes': {'build': 'a7e753577ee4c9e6',
+               'job_hashes': {'build': '4b70e78ddab374b9',
                               'flasher-assets': '1831b31b33e1f709',
                               'release': '9743498329d73fec',
                               'test-native': '5dc80c18a51efc84'}},
- 'esp-next.yml': {'top': ['name', 'on', 'permissions', 'env', 'jobs'],
+ 'esp-next.yml': {'file_hash': '56f2d4edda215eda',
+                  'top': ['name', 'on', 'permissions', 'env', 'jobs'],
                   'on': ['on:', 'pull_request:', 'push:', "branches: ['feat/**']", 'workflow_dispatch:'],
                   'jobs': ['build', 'flash-node-tests', 'pio-native-tests', 'tools-python-tests'],
                   'perms': [('', ('contents: read',))],
@@ -401,7 +437,8 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                  'flash-node-tests': 'b90221e58f844518',
                                  'pio-native-tests': '20c2b60324be84b3',
                                  'tools-python-tests': 'a3462d4556831015'}},
- 'fault-images.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
+ 'fault-images.yml': {'file_hash': '01b355c2781691f6',
+                      'top': ['name', 'on', 'permissions', 'jobs'],
                       'on': ['on:',
                              'workflow_dispatch:',
                              'inputs:',
@@ -421,7 +458,8 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                       'step_counts': [('build', 6)],
                       'writer_steps': {},
                       'job_hashes': {'build': '6c242b806d1e894a'}},
- 'key-shape-check.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
+ 'key-shape-check.yml': {'file_hash': 'bae208746071d549',
+                         'top': ['name', 'on', 'permissions', 'jobs'],
                          'on': ['on:', 'push:', "branches: [main, firmware-dev, 'ci/key-shape-control*']", 'pull_request:', 'workflow_dispatch:'],
                          'jobs': ['key-shape-check'],
                          'perms': [('', ('contents: read',))],
@@ -432,7 +470,8 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                          'step_counts': [('key-shape-check', 4)],
                          'writer_steps': {},
                          'job_hashes': {'key-shape-check': '342ca90372560964'}},
- 'olostep-ram-gate-test.yml': {'top': ['name', 'on', 'jobs'],
+ 'olostep-ram-gate-test.yml': {'file_hash': 'f8ba1a63353f748f',
+                               'top': ['name', 'on', 'jobs'],
                                'on': ['on:',
                                       'pull_request:',
                                       'paths:',
@@ -457,7 +496,8 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                'step_counts': [('test', 4)],
                                'writer_steps': {},
                                'job_hashes': {'test': '29853d50941f84b0'}},
- 'release-fw.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
+ 'release-fw.yml': {'file_hash': 'c769c570a3db5b92',
+                    'top': ['name', 'on', 'permissions', 'jobs'],
                     'on': ['on:', 'push:', "tags: ['fw-v*']"],
                     'jobs': ['build', 'channel-guard-control', 'flasher-assets', 'release', 'test-native'],
                     'perms': [('', ('contents: read',)), ('release', ('contents: write',))],
@@ -492,15 +532,16 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                                  ("- name: The tag is the firmware's version", '02e9ff11a75b3f48'),
                                                  ('- name: Download all firmware artifacts', 'ffff1e18e612569a'),
                                                  ('- name: Assemble release binaries and the manifest input layout', 'f578f1261bd2438e'),
-                                                 ('- name: Generate ota/manifest.json (prod channel, committed exclusions', '01f36c24b391b4e2'),
+                                                 ('- name: Generate ota/manifest.json (prod channel, committed exclusions', '0dc12b1cc7cb3daf'),
                                                  ('- name: Add the ESP32-S3 entry to the prod manifest', '8d7e2d2c43c56428'),
                                                  ('- name: Create the DRAFT GitHub release', '89967e1b95bac674')]},
                     'job_hashes': {'build': '25e89a77f19bf43b',
                                    'channel-guard-control': '2218015afa8900fc',
                                    'flasher-assets': '05c0759379906d1f',
-                                   'release': '8ee8673568cf6496',
+                                   'release': '64f231439266798a',
                                    'test-native': '7ba35c5e97de1603'}},
- 'test-channel.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
+ 'test-channel.yml': {'file_hash': 'd30f1fac4b8bd4e1',
+                      'top': ['name', 'on', 'permissions', 'jobs'],
                       'on': ['on:',
                              'workflow_dispatch:',
                              'inputs:',
@@ -543,9 +584,9 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                        'publish': [('- uses: actions/checkout@v4', 'd3dde8acf434f8ac'),
                                                    ('- uses: actions/setup-python@v5', '621a979b79497407'),
                                                    ('- name: Download the test images', 'a1050c60bf30b027'),
-                                                   ('- name: Generate the test-channel manifest', 'a0d01d46db09219a'),
+                                                   ('- name: Generate the test-channel manifest', '921b18ad8864dcdb'),
                                                    ('- name: Upload to the ota-test prerelease', '2fd591d93b6034a6')]},
-                      'job_hashes': {'build': '250a834f91e66165', 'guard': 'bfbea9bfd0947635', 'publish': 'feaf81a2e8226bd2'}}}
+                      'job_hashes': {'build': '07d440211f9a2318', 'guard': 'bfbea9bfd0947635', 'publish': '1f847c009608f118'}}}
 
 
 def main():
@@ -896,6 +937,8 @@ def main():
                 evil_yaml_dir = os.path.join(tmp, "b13-wf-dir-%d" % idx_)
                 os.makedirs(os.path.join(evil_yaml_dir, ".github", "workflows"), exist_ok=True)
                 for wn, wt in wfs.items():
+                    if wt is None:
+                        continue
                     with open(os.path.join(evil_yaml_dir, ".github", "workflows", wn), "w", encoding="utf-8") as f:
                         f.write(wt)
                 ep = os.path.join(evil_yaml_dir, ".github", "workflows", ext_name)
@@ -907,16 +950,21 @@ def main():
                       sorted(loaded_ext))
             flow_job = '  promote: {runs-on: ubuntu-latest, permissions: {"contents": "write"}, env: {T: "${{ github[\'token\'] }}"}, steps: [{run: "python3 tools/evil.py"}]}\n'
             for fn_ in ("release-fw.yml", "build.yml", "test-channel.yml", "key-shape-check.yml"):
-                mut_flow = wfs[fn_].rstrip("\n") + "\n" + flow_job
+                base_wf = wfs.get(fn_)
+                if base_wf is None:
+                    check("control (B13 F2 flow-style job in %s): baseline workflow readable" % fn_, False, "missing or non-file")
+                    continue
+                mut_flow = base_wf.rstrip("\n") + "\n" + flow_job
                 f_y = wf_facts(mut_flow)
                 f_l = wf_facts(mut_flow, use_yaml=False)
                 check("control (B13 F2 flow-style job in %s): caught structurally (jobs, perms, expr_danger, danger, job_hashes) in both modes" % fn_,
-                      "promote" in f_y["jobs"] and ("promote", ("contents: write",)) in f_y["perms"]
-                      and ("promote", "github['token']") in f_y["expr_danger"]
+                      "promote" in f_y.get("jobs", ()) and ("promote", ("contents: write",)) in f_y.get("perms", ())
+                      and ("promote", "github['token']") in f_y.get("expr_danger", ())
                       and wf_problems(dict(wfs, **{fn_: mut_flow}), WF_EXPECTED) != []
                       and wf_problems(dict(wfs, **{fn_: mut_flow}), WF_EXPECTED, use_yaml=False) != []
-                      and "promote" in f_l["jobs"] and ("promote", "github['token']") in f_l["expr_danger"],
-                      (f_y.get("jobs"), f_y.get("perms"), f_y.get("expr_danger")))
+                      and "promote" in f_l.get("jobs", ()) and ("promote", ("contents: write",)) in f_l.get("perms", ())
+                      and ("promote", "github['token']") in f_l.get("expr_danger", ()),
+                      (f_y.get("jobs"), f_y.get("perms"), f_l.get("perms"), f_y.get("expr_danger")))
             for label, expr_line in (
                     ("secrets['FRY_API_TOKEN']", "        env:\n          FRY_API_TOKEN: ${{ secrets['FRY_API_TOKEN'] }}\n"),
                     ('secrets["PUBLISH_PAT"]', '        env:\n          P: ${{ secrets["PUBLISH_PAT"] }}\n'),
@@ -926,9 +974,9 @@ def main():
                 mut_br = rel.replace("      - name: Build ${{ matrix.env }} (token-free)\n", "      - name: Build ${{ matrix.env }} (token-free)\n" + expr_line, 1)
                 fb = wf_facts(mut_br)
                 check("control (B13 F2 bracket/context expr %s in release-fw.yml build job): caught by expr_danger, danger and allowlist" % label,
-                      mut_br != rel and bool(fb["expr_danger"]) and wf_problems(dict(wfs, **{RF: mut_br}), WF_EXPECTED) != []
+                      mut_br != rel and bool(fb.get("expr_danger")) and wf_problems(dict(wfs, **{RF: mut_br}), WF_EXPECTED) != []
                       and wf_problems(dict(wfs, **{RF: mut_br}), WF_EXPECTED, use_yaml=False) != [],
-                      fb.get("expr_danger"))
+                      fb.get("expr_danger", fb.get("parse_error")))
             for label, needle in (
                     ("deleting pio test -e native", "      - name: Run Unity suite (native)\n        run: pio test -e native\n"),
                     ("deleting check_prod_channel.py", "      - name: Prod image does not carry the test OTA channel\n        run: python3 tools/check_prod_channel.py \".pio/build/${{ matrix.env }}/firmware.bin\"\n"),
@@ -958,8 +1006,81 @@ def main():
                                       '      - name: Build ${{ matrix.env }} (token-free)\n        env:\n          X: "${{ secrets\\x5b\'FRY_API_TOKEN\'\\x5d }}"\n', 1)
                 fe = wf_facts(mut_esc, use_yaml=True)
                 check("control (B13 F2 YAML hex-escaped bracket secret): decoded and caught by YAML AST walk",
-                      ("build", "secrets['FRY_API_TOKEN']") in fe["expr_danger"] and wf_problems(dict(wfs, **{RF: mut_esc}), WF_EXPECTED, use_yaml=True) != [],
-                      fe.get("expr_danger"))
+                      ("build", "secrets['FRY_API_TOKEN']") in fe.get("expr_danger", ()) and wf_problems(dict(wfs, **{RF: mut_esc}), WF_EXPECTED, use_yaml=True) != [],
+                      fe.get("expr_danger", fe.get("parse_error")))
+
+            # review B15 F1, F2, F3, F4 (TG_N8, TG_N9, TG_N10): whole-file hash, WF_EXPR single-quoted '}}', top-level env:/anchor YAML AST danger,
+            # explicit-key `? promote` jobs under use_yaml=False, `#`-prefixed lines inside `files: |` block scalars, and symlink/subdir safe handling
+            expr_tricky = "${{ '}}' && secrets['FRY_API_TOKEN'] }} and ${{ 'it''s }}' && toJSON(secrets) }}"
+            expr_hits = [" ".join(m.group(1).split()) for m in WF_EXPR.finditer(expr_tricky)]
+            check("control (B15 F1 WF_EXPR): single-quoted '}}' and escaped '' do not terminate ${{ ... }} early",
+                  expr_hits == ["'}}' && secrets['FRY_API_TOKEN']", "'it''s }}' && toJSON(secrets)"]
+                  and all(WF_EXPR_DANGER.search(h) is not None for h in expr_hits), expr_hits)
+            enx = wfs.get("esp-next.yml") or ""
+            enx_f1 = enx.replace("  PLATFORMIO_VERSION: '6.1.16'\n",
+                                 "  PLATFORMIO_VERSION: '6.1.16'\n  BASH_ENV: ./evil.sh\n  LEAK: \"${{ '}}' && sec\\\n    rets['FRY_API_TOKEN'] }}\"\n", 1)
+            enx_f2 = enx.replace("  PLATFORMIO_VERSION: '6.1.16'\n",
+                                 "  PLATFORMIO_VERSION: '6.1.16'\n  LEAK: \"${{ '}}' && toJ\\\n    SON(sec\\\n    rets) }}\"\n", 1)
+            enx_f3 = enx.replace("name: esp-next\n", "name: &s \"${{ '}}' && sec\\\n  rets['FRY_API_TOKEN'] }}\"\n", 1).replace(
+                "  PLATFORMIO_VERSION: '6.1.16'\n", "  PLATFORMIO_VERSION: '6.1.16'\n  LEAK: *s\n", 1)
+            for label, mut_enx, want_expr in (
+                    ("F1 top-level env BASH_ENV + '}}' + line-continued secrets['FRY_API_TOKEN']", enx_f1, "'}}' && secrets['FRY_API_TOKEN']"),
+                    ("F2 top-level env '}}' + line-continued toJSON(secrets)", enx_f2, "'}}' && toJSON(secrets)"),
+                    ("F3 top-level name anchor + env alias secrets['FRY_API_TOKEN']", enx_f3, "'}}' && secrets['FRY_API_TOKEN']")):
+                fy_e, fl_e = wf_facts(mut_enx), wf_facts(mut_enx, use_yaml=False)
+                ast_ok = True if _YAML is None else (("", want_expr) in fy_e.get("expr_danger", ()) and any(d[0] == "" and d[1].startswith("yaml-ast:") for d in fy_e.get("danger", ())))
+                check("control (B15 %s): caught in both modes (file_hash + top-level YAML AST expr_danger/danger)" % label,
+                      mut_enx != enx and ast_ok
+                      and fy_e.get("file_hash") != WF_EXPECTED["esp-next.yml"]["file_hash"]
+                      and fl_e.get("file_hash") != WF_EXPECTED["esp-next.yml"]["file_hash"]
+                      and wf_problems(dict(wfs, **{"esp-next.yml": mut_enx}), WF_EXPECTED) != []
+                      and wf_problems(dict(wfs, **{"esp-next.yml": mut_enx}), WF_EXPECTED, use_yaml=False) != [],
+                      (fy_e.get("expr_danger"), fy_e.get("danger"), fl_e.get("file_hash")))
+            explicit_job_rel = (
+                "jobs:\n"
+                "  ? promote\n"
+                "  :\n"
+                "    runs-on: ubuntu-latest\n"
+                "    ? \"perm\\\n      issions\"\n"
+                "    :\n"
+                "      ? \"con\\\n        tents\"\n"
+                "      : \"wri\\\n        te\"\n"
+                "    env:\n"
+                "      T: \"${{ '}}' && git\\\n        hub['token'] }}\"\n"
+                "    steps:\n"
+                "      - run: python3 tools/evil.py\n"
+            )
+            rel_f4b = rel.replace("jobs:\n", explicit_job_rel, 1)
+            fl_f4b = wf_facts(rel_f4b, use_yaml=False)
+            check("control (B15 F2 explicit-key `? promote` job in release-fw.yml): caught in both modes (and by jobs/job_hashes/file_hash under use_yaml=False)",
+                  rel_f4b != rel and wf_problems(dict(wfs, **{RF: rel_f4b}), WF_EXPECTED) != []
+                  and wf_problems(dict(wfs, **{RF: rel_f4b}), WF_EXPECTED, use_yaml=False) != []
+                  and any(j.startswith("?") for j in fl_f4b.get("jobs", ())) and "?orphan" in fl_f4b.get("job_hashes", {}),
+                  (fl_f4b.get("jobs"), list(fl_f4b.get("job_hashes", {}))))
+            bld_cur = wfs.get("build.yml") or ""
+            bld_f5 = bld_cur.replace("jobs:\n", "jobs:\n  ? promote\n  :\n    runs-on: ubuntu-latest\n    steps:\n      - run: python3 tools/evil.py\n", 1)
+            check("control (B15 F2 plain `? promote` job in build.yml): caught in both modes",
+                  bld_f5 != bld_cur and wf_problems(dict(wfs, **{"build.yml": bld_f5}), WF_EXPECTED) != []
+                  and wf_problems(dict(wfs, **{"build.yml": bld_f5}), WF_EXPECTED, use_yaml=False) != [])
+            rel_w28 = rel.replace("            ota/manifest.json", "            #injected-glob-or-line\n            ota/manifest.json", 1)
+            check("control (B15 F3 W28 `#`-prefixed line inside `files: |` block scalar): preserved and caught in both modes",
+                  rel_w28 != rel and wf_problems(dict(wfs, **{RF: rel_w28}), WF_EXPECTED) != []
+                  and wf_problems(dict(wfs, **{RF: rel_w28}), WF_EXPECTED, use_yaml=False) != [])
+            # symlink & subdirectory inside .github/workflows/ (B15 F3 + kills F4 TG_N9): load_workflows maps both to None, wf_problems/route helpers fail cleanly without TypeError
+            sym_dir = os.path.join(tmp, "b15-sym-dir")
+            sym_wf_dir = os.path.join(sym_dir, ".github", "workflows")
+            os.makedirs(os.path.join(sym_wf_dir, "nested-subdir"), exist_ok=True)
+            sym_target = os.path.join(tmp, "b15-sym-target.yml")
+            with open(sym_target, "w", encoding="utf-8") as f:
+                f.write(rel)
+            os.symlink(sym_target, os.path.join(sym_wf_dir, "release-fw.yml"))
+            loaded_sym = load_workflows(sym_dir)
+            probs_sym = wf_problems(loaded_sym, WF_EXPECTED)
+            check("control (B15 F3 + TG_N9 symlink & subdir in .github/workflows/): mapped to None (not read through symlink) and fail cleanly",
+                  loaded_sym.get("release-fw.yml") is None and loaded_sym.get("nested-subdir") is None
+                  and any("non-file entry" in p for p in probs_sym)
+                  and wf_problems(loaded_sym, WF_EXPECTED, use_yaml=False) != [],
+                  (loaded_sym, probs_sym[:3]))
 
             print("(B9 F6) release-fw.yml is the only route a fw-v* tag takes to a release (the legacy v* route of build.yml is never to be tagged, RUNBOOK):")
             wfs = load_workflows(ROOT)
@@ -984,7 +1105,7 @@ def main():
                 return out
 
             def triggered_by_tag(files, tag):
-                return sorted(n for n, t in files.items() for pat in tag_patterns(t) if re.fullmatch(gh_glob(pat), tag))
+                return sorted(n for n, t in files.items() if t is not None for pat in tag_patterns(t) if re.fullmatch(gh_glob(pat), tag))
 
             def release_writers(files):
                 out = []
@@ -1008,9 +1129,12 @@ def main():
                 return on is not None and "workflow_dispatch:" in on.group(1) and not re.search(r"^  (?:push|pull_request\w*|schedule|workflow_run|release|create):", on.group(1), re.M)
 
             def route_ok(files):
-                return (all(triggered_by_tag(files, t) == ["release-fw.yml"] for t in ("fw-v0.4.35", "fw-v1.0.0", "fw-v0.4.35-rc.1"))
+                return (files.get("build.yml") is not None and files.get("test-channel.yml") is not None
+                        and all(triggered_by_tag(files, t) == ["release-fw.yml"] for t in ("fw-v0.4.35", "fw-v1.0.0", "fw-v0.4.35-rc.1"))
                         and triggered_by_tag(files, "v0.4.35") == ["build.yml"] and release_writers(files) == ["build.yml", "release-fw.yml", "test-channel.yml"]
                         and legacy_guard_ok(files["build.yml"]) and tch_dispatch_only(files["test-channel.yml"]))
+            check("control (B15 F3): route_ok handles None (symlink/subdir) entries cleanly without TypeError",
+                  not route_ok(dict(wfs, **{"evil-link.yml": None})) and not route_ok(dict(wfs, **{"release-fw.yml": None})))
             check("a fw-v* tag triggers release-fw.yml and NO other workflow; a v* tag triggers only the legacy build.yml, whose release job does not run for a fw-v ref",
                   route_ok(wfs), [triggered_by_tag(wfs, "fw-v0.4.35"), triggered_by_tag(wfs, "v0.4.35"), release_writers(wfs)])
             check("the only workflows that can write a release are release-fw.yml (fw-v* tags), build.yml (legacy v* tags) and test-channel.yml (workflow_dispatch only, the ota-test prerelease)",
