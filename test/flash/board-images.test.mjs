@@ -7,6 +7,7 @@ import { readFileSync, existsSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkProblems } from "./_otherboards-links.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const flashDir = path.resolve(here, "../../docs/flash");
@@ -29,7 +30,7 @@ const section = (id) => {
 // key -> expected kind: photo (WebP, needs attribution) or svg
 const BOARDS = [
   { key: "esp32", label: "ESP32", kind: "photo" },
-  { key: "esp32-s3", label: "ESP32-S3", kind: "any" },
+  { key: "esp32-s3", label: "ESP32-S3", kind: "svg" },
   { key: "esp32-c3", label: "ESP32-C3", kind: "photo" },
   { key: "esp8266", label: "ESP8266", kind: "photo" },
   { key: "pico", label: "Pico", kind: "photo" },
@@ -97,11 +98,11 @@ test("Pico section and BK7231N section each carry an image", () => {
   }
 });
 
-test("otherBoards stays free of menus, buttons and binary links", () => {
+test("otherBoards stays free of menus and buttons, and links no download except the pinned catalog files (rule: _otherboards-links.mjs)", () => {
   const sec = /<section id="otherBoards">[\s\S]*?<\/section>/.exec(html)?.[0];
   assert.ok(sec);
   assert.ok(!/<select|<option|<button|<esp-web-install-button/i.test(sec));
-  assert.ok(!/href="[^"]*\.(uf2|bin|elf)"/i.test(sec));
+  assert.deepEqual(linkProblems(sec, flashDir), []);
 });
 
 test("every non-SVG photo has a footer attribution entry", () => {
