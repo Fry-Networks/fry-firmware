@@ -298,6 +298,13 @@ def selftest():
     r = slot(MIN_SPIFFS, sector(7, state=3), sector(6, state=2))
     report("an INVALID entry that wins (the bootloader would skip it and boot the older one): the tool names the winner's slot and REFUSES (fail-closed)",
            (r["sector"], r["state"]) == (0, "INVALID") and r["refuse"] is not None, r)
+    # review B13 F3 (kills OS04: removing `seq != BLANK` from valid): seq == 0xFFFFFFFF is NEVER a valid entry even when its CRC matches otadata_crc(0xFFFFFFFF)
+    r = slot(MIN_SPIFFS, sector(BLANK), sector(None))
+    report("seq 0xFFFFFFFF (BLANK) with a valid CRC next to blank -> invalid (corrupt-otadata REFUSE, never valid)",
+           r["basis"] == "corrupt-otadata" and r["refuse"] is not None and r["seq"] is None, r)
+    r = slot(MIN_SPIFFS, sector(BLANK), sector(1))
+    report("seq 0xFFFFFFFF (BLANK) with a valid CRC in sector 0 next to seq 1 in sector 1 -> sector 0 ignored, sector 1 (seq 1 -> app0) wins",
+           (r["sector"], r["seq"], r["offset"], r["refuse"]) == (1, 1, 0x10000, None), r)
     r = slot(NO_OTADATA, sector(None), sector(None))
     report("a table without an otadata partition -> the factory app, basis=no-otadata", (r["offset"], r["basis"]) == (0x10000, "no-otadata"), r)
 

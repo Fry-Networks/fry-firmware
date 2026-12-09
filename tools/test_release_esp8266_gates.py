@@ -104,31 +104,77 @@ def padded(raw, total, n=None):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------
-# The publish-route ALLOWLIST (review B11 F6). A denylist of spellings ("gh release edit", `uses: softprops`, `draft: false`) is closed by one space, a quote or a variable.
-# This inverts it: for EVERY workflow file, the facts that decide whether it can write a release or a tag (its triggers, its permissions, every `uses:`, every line that
-# names an interpreter / the network / the releases API / a token / a draft or latest flag, every gate line `if:` / `needs:` / `|| true` / `set +e`, and, for the jobs that
-# hold contents: write or read the releases, the text of every step) are extracted tolerantly and compared with the EXACT set WF_EXPECTED below. A new workflow file, a new
-# step, a changed uploader sha or one more such line is a difference, whatever its spelling; adding one on purpose means changing WF_EXPECTED, in the same review.
+# The publish-route ALLOWLIST (review B11 F6, B13 F2). A denylist of spellings ("gh release edit", `uses: softprops`, `draft: false`) is closed by one space, a quote, flow-style YAML or bracket syntax.
+# This inverts it: for EVERY file in `.github/workflows/` (any extension, not only `*.yml`), the workflow is parsed structurally with `yaml.safe_load` (failing closed on malformed YAML or non-dict `jobs`
+# when PyYAML is available, with an identical dependency-free lexical fallback for minimal CI runners), and its top-level keys, triggers, job list, permissions (block or flow), `uses:` (job- and step-level),
+# danger lines (including bracket syntax `secrets[...]` / `github[...]` and quoted `contents: write`), dangerous `${{ ... }}` expressions (raw text + parsed YAML AST), gate lines, step counts, writer-job
+# step hashes, and per-job comment-stripped hashes are compared against the EXACT literal WF_EXPECTED below.
+try:
+    import yaml as _YAML  # noqa: PLC0415
+except ImportError:
+    _YAML = None
+
 WF_DANGER = re.compile(
     r"(?<![\w./-])(?:gh|curl|wget|node|nodejs|npm|npx|deno|bun|perl|ruby|php|nc|ncat|socat)(?![\w.-])"  # command words (python is not one: every tool test is a python run, its API use shows below)
     r"|https?:|urllib|http\.client|httplib|requests|socket|aiohttp|fetch|github-script|octokit|PyGithub|GITHUB_API_URL|GITHUB_SERVER_URL|api\.github|/releases|releases/|\breleases\b"
     r"|--draft|make_latest|prerelease|(?<![\w-])draft\s*:|(?<![\w-])latest(?![\w-])"
-    r"|GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE|github\.token|secrets\.|(?<![\w-])PAT(?![\w-])|write-all"
+    r"|GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE|github\.token|github\s*\[|secrets\.|secrets\s*\[|vars\s*\[|toJSON\s*\(\s*(?:secrets|github)\b|(?<![\w-])PAT(?![\w-])|write-all"
+    r"|[\"']?contents[\"']?\s*:\s*[\"']?write"
     r"|softprops|action-gh|release-action|create-release|upload-release|gh-release"
     r"|base64|\beval\b|\bexec\b|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|git\s+(?:push|tag|remote|config)", re.I)
 WF_GATE = re.compile(r"(?<![\w-])if\s*:|continue-on-error|\|\|\s*(?:true|:|exit\s+0)|;\s*true\b|set\s+\+e|\balways\(\)|\bfailure\(\)|\bcancelled\(\)|\bsuccess\(\)|\bexit\s+0\b|(?<![\w-])needs\s*:|fail-fast", re.I)
 WF_USES = re.compile(r"""["']?(?<![\w-])uses["']?\s*:\s*["']?([^\s"',}\]]+)""")
+WF_EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+WF_EXPR_DANGER = re.compile(r"(?<![\w])(?:secrets\s*(?:\.|\[)|github\s*(?:\.\s*token\b|\[)|vars\s*\[|toJSON\s*\(\s*(?:secrets|github)\b)", re.I)
 WF_WRITER_JOBS = ("release", "guard", "publish")  # the jobs that hold contents: write (release-fw.yml / build.yml `release`, test-channel.yml `publish`) or read the releases (`guard`)
 
 
-def wf_facts(text):
+def load_workflows(root):
+    """Load EVERY entry in `.github/workflows/` regardless of extension (`.yml`, `.yaml`, `.YML`, subdirs, symlinks). Non-regular entries map to None and fail closed."""
+    wf_dir = os.path.join(root, ".github", "workflows")
+    out = {}
+    for n in sorted(os.listdir(wf_dir)):
+        p = os.path.join(wf_dir, n)
+        if os.path.isfile(p) and not os.path.islink(p):
+            with open(p, encoding="utf-8", errors="replace") as f:
+                out[n] = f.read()
+        else:
+            out[n] = None
+    return out
+
+
+def _norm_perm(p):
+    if isinstance(p, str):
+        return (p,)
+    if isinstance(p, dict):
+        return tuple("%s: %s" % (k, v) for k, v in sorted((str(k), str(v)) for k, v in p.items()))
+    return (repr(p),)
+
+
+def _walk_strings(obj):
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str):
+                yield k
+            yield from _walk_strings(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _walk_strings(item)
+
+
+def wf_facts(text, use_yaml=None):
     """The publish-route facts of one workflow text (see above). Full-line comments are not part of it; a trailing comment is (it stays in its line)."""
     import hashlib
+    if use_yaml is None:
+        use_yaml = _YAML is not None
     lines = [ln.rstrip() for ln in text.splitlines() if not ln.lstrip().startswith("#") and ln.strip()]
 
     def indent(s):
         return len(s) - len(s.lstrip(" "))
-    top, on_lines, perms, uses, danger, gates, steps = [], [], [], [], [], [], {}
+    top, on_lines, perms, uses, danger, gates, expr_danger = [], [], [], [], [], [], []
+    steps, job_lines, jobs = {}, {}, []
     job, in_jobs, in_on, step = "", False, False, None
     for k, ln in enumerate(lines):
         st = ln.strip()
@@ -138,13 +184,18 @@ def wf_facts(text):
             in_jobs = bool(key) and key.group(1) == "jobs"
             in_on = bool(key) and key.group(1) in ("on", "true")
             job, step = "", None
+            if in_jobs and st != "jobs:":
+                jobs.append("?" + st[:60])
             if in_on:
                 on_lines.append(st)
                 continue
         elif in_on:
             on_lines.append(st)
         if in_jobs and indent(ln) == 2 and re.match(r"""["']?[A-Za-z0-9_-]+["']?\s*:""", st):
-            job, step = st.split(":")[0].strip("'\""), None
+            job, step = st.split(":", 1)[0].strip("'\""), None
+            jobs.append(job)
+        if in_jobs and job:
+            job_lines.setdefault(job, []).append(ln)
         if in_jobs and indent(ln) == 6 and st.startswith("- "):
             step = [ln]
             steps.setdefault(job, []).append(step)
@@ -158,18 +209,110 @@ def wf_facts(text):
                     if indent(nxt) <= len(m.group(1)):
                         break
                     rest.append(nxt.strip())
-            perms.append((job, tuple([inline] if inline else rest)))
+            perms.append((job, tuple([inline] if inline else sorted(rest))))
+        else:
+            mi = re.search(r"""["']?permissions["']?\s*:\s*(\{[^}]*\}|[^\s,}]+)""", ln)
+            if mi:
+                raw_p = mi.group(1).strip()
+                if raw_p.startswith("{") and raw_p.endswith("}"):
+                    items = []
+                    for part in raw_p[1:-1].split(","):
+                        if ":" in part:
+                            pk, pv = part.split(":", 1)
+                            items.append("%s: %s" % (pk.strip(" '\"\t"), pv.strip(" '\"\t")))
+                        elif part.strip():
+                            items.append(part.strip())
+                    perms.append((job, tuple(sorted(items))))
+                else:
+                    perms.append((job, (raw_p.strip(" '\""),)))
         for u in WF_USES.finditer(ln):
             uses.append((job, u.group(1)))
         if WF_DANGER.search(ln):
             danger.append((job, st))
         if WF_GATE.search(ln):
             gates.append((job, st))
+        for em in WF_EXPR.finditer(ln):
+            eb = " ".join(em.group(1).split())
+            if WF_EXPR_DANGER.search(eb):
+                expr_danger.append((job, eb))
+    raw_joined = "\n".join(lines)
+    raw_expr_set = set(expr_danger)
+    for em in WF_EXPR.finditer(raw_joined):
+        eb = " ".join(em.group(1).split())
+        if WF_EXPR_DANGER.search(eb) and not any(e == eb for _, e in raw_expr_set):
+            expr_danger.append(("*", eb))
+            raw_expr_set.add(("*", eb))
+    jobs_out = sorted(jobs)
+    step_counts = [(j, len(steps.get(j, []))) for j in jobs_out]
+    perms_out = sorted(perms)
+    uses_out = uses
+    if use_yaml:
+        if _YAML is None:
+            return dict(parse_error="PyYAML requested but not installed")
+        try:
+            doc = _YAML.safe_load(text)
+        except Exception as ex:
+            return dict(parse_error="yaml.safe_load failed: %s" % ex)
+        if not isinstance(doc, dict):
+            return dict(parse_error="workflow root is not a YAML mapping")
+        jmap = doc.get("jobs")
+        if not isinstance(jmap, dict) or not jmap:
+            return dict(parse_error="workflow `jobs` is missing or not a non-empty mapping")
+        top = ["on" if k is True else str(k) for k in doc.keys()]
+        y_perms, y_uses, y_step_counts, y_jobs = [], [], [], []
+        if "permissions" in doc and doc["permissions"] is not None:
+            y_perms.append(("", _norm_perm(doc["permissions"])))
+        for jname, jdoc in jmap.items():
+            jn = str(jname)
+            y_jobs.append(jn)
+            if not isinstance(jdoc, dict):
+                return dict(parse_error="job %r is not a YAML mapping" % jn)
+            if "permissions" in jdoc and jdoc["permissions"] is not None:
+                y_perms.append((jn, _norm_perm(jdoc["permissions"])))
+            if "uses" in jdoc and jdoc["uses"] is not None:
+                y_uses.append((jn, str(jdoc["uses"])))
+            jsteps = jdoc.get("steps")
+            if jsteps is not None:
+                if not isinstance(jsteps, list) or any(not isinstance(s, dict) for s in jsteps):
+                    return dict(parse_error="job %r `steps` is not a list of mappings" % jn)
+                for s in jsteps:
+                    if "uses" in s and s["uses"] is not None:
+                        y_uses.append((jn, str(s["uses"])))
+                y_step_counts.append((jn, len(jsteps)))
+            else:
+                y_step_counts.append((jn, 0))
+            job_danger_texts = [t for jj, t in danger if jj == jn]
+            for s in _walk_strings(jdoc):
+                for em in WF_EXPR.finditer(s):
+                    eb = " ".join(em.group(1).split())
+                    if WF_EXPR_DANGER.search(eb) and (jn, eb) not in raw_expr_set:
+                        expr_danger.append((jn, eb))
+                        raw_expr_set.add((jn, eb))
+                for sl in s.splitlines():
+                    sls = sl.strip()
+                    if sls and WF_DANGER.search(sls) and not any(sls in dt for dt in job_danger_texts):
+                        danger.append((jn, "yaml-ast:" + sls[:120]))
+        for tk, tv in doc.items():
+            if tk == "jobs":
+                continue
+            for s in _walk_strings(tv):
+                for em in WF_EXPR.finditer(s):
+                    eb = " ".join(em.group(1).split())
+                    if WF_EXPR_DANGER.search(eb) and ("", eb) not in raw_expr_set:
+                        expr_danger.append(("", eb))
+                        raw_expr_set.add(("", eb))
+        jobs_out = sorted(y_jobs)
+        perms_out = sorted(y_perms)
+        uses_out = y_uses
+        step_counts = sorted(y_step_counts)
     writer = {j: [(blk[0].strip()[:70], hashlib.sha256("\n".join(blk).encode()).hexdigest()[:16]) for blk in steps[j]] for j in sorted(steps) if j in WF_WRITER_JOBS}
-    return dict(top=top, on=on_lines, perms=sorted(perms), uses=uses, danger=sorted(danger), gates=sorted(gates), writer_steps=writer)
+    job_hashes = {j: hashlib.sha256("\n".join(job_lines[j]).encode()).hexdigest()[:16] for j in sorted(job_lines)}
+    return dict(top=top, on=on_lines, jobs=jobs_out, perms=perms_out, uses=uses_out, danger=sorted(danger),
+                expr_danger=sorted(expr_danger), gates=sorted(gates), step_counts=step_counts,
+                writer_steps=writer, job_hashes=job_hashes)
 
 
-def wf_problems(files, expected):
+def wf_problems(files, expected, use_yaml=None):
     """Every difference between the workflow files ({name: text}) and the allowlist `expected` ({name: wf_facts}); [] = exactly the known publish route."""
     probs = []
     for n in sorted(set(files) | set(expected)):
@@ -179,10 +322,16 @@ def wf_problems(files, expected):
         if n not in files:
             probs.append("%s: on the allowlist but missing" % n)
             continue
-        got, want = wf_facts(files[n]), expected[n]
-        for key in sorted(want):
-            if got[key] != want[key]:
-                g, w = got[key], want[key]
+        if files[n] is None:
+            probs.append("%s: non-file entry (directory or symlink) in .github/workflows/" % n)
+            continue
+        got, want = wf_facts(files[n], use_yaml=use_yaml), expected[n]
+        if "parse_error" in got:
+            probs.append("%s: YAML parse / structure error: %s" % (n, got["parse_error"]))
+            continue
+        for key in sorted(set(want) | set(got)):
+            if got.get(key) != want.get(key):
+                g, w = got.get(key), want.get(key)
                 if isinstance(g, list) and isinstance(w, list):
                     probs.append("%s: %s differs: new %s, gone %s" % (n, key, [x for x in g if x not in w][:3], [x for x in w if x not in g][:3]))
                 else:
@@ -190,10 +339,11 @@ def wf_problems(files, expected):
     return probs
 
 
-# WF_EXPECTED: wf_facts() of every committed workflow, written down once (the hashes are of the step text of the writer jobs, comments excluded). The test below compares the
+# WF_EXPECTED: wf_facts() of every committed workflow, written down once (the hashes are of the step text of the writer jobs and comment-stripped job bodies). The test below compares the
 # CURRENT files with it: it is a literal, never computed from the files under test. Change it only on purpose, in the review that changes the publish route.
 WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                'on': ['on:', 'push:', 'branches: [main, firmware-dev]', "tags: ['v*']", 'pull_request:', 'workflow_dispatch:'],
+               'jobs': ['build', 'flasher-assets', 'release', 'test-native'],
                'perms': [('release', ('contents: write',))],
                'uses': [('build', 'actions/checkout@v4'),
                         ('build', 'actions/setup-python@v5'),
@@ -208,7 +358,9 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                         ('release', 'softprops/action-gh-release@v2')],
                'danger': [('build', "FRY_API_TOKEN: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.FRY_API_TOKEN || '' }}"),
                           ('release', '--release-base "https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}" \\'),
+                          ('release', 'contents: write'),
                           ('release', 'uses: softprops/action-gh-release@v2')],
+               'expr_danger': [('build', "startsWith(github.ref, 'refs/tags/v') && secrets.FRY_API_TOKEN || ''")],
                'gates': [('build', 'fail-fast: false'),
                          ('build', "if: matrix.env != 'esp8266'"),
                          ('build', "if: matrix.env == 'esp8266'"),
@@ -216,6 +368,7 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                          ('flasher-assets', "if: startsWith(github.ref, 'refs/tags/v')"),
                          ('release', "if: startsWith(github.ref, 'refs/tags/v')"),
                          ('release', 'needs: [build, test-native, flasher-assets]')],
+               'step_counts': [('build', 8), ('flasher-assets', 3), ('release', 8), ('test-native', 6)],
                'writer_steps': {'release': [('- uses: actions/checkout@v4', 'd3dde8acf434f8ac'),
                                             ('- uses: actions/setup-python@v5', '621a979b79497407'),
                                             ('- name: Install PlatformIO', '1020cacf79df1667'),
@@ -223,9 +376,14 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                             ('- name: Assemble release binaries and the manifest input layout', 'da92bb37edc55e26'),
                                             ('- name: Generate ota/manifest.json', 'cdd63cc38edbb496'),
                                             ('- name: Assert the published manifest has no esp8266 entry', 'b14a744a70c136b4'),
-                                            ('- name: Create GitHub Release', 'aef501a9555ab1df')]}},
+                                            ('- name: Create GitHub Release', 'aef501a9555ab1df')]},
+               'job_hashes': {'build': 'a7e753577ee4c9e6',
+                              'flasher-assets': '1831b31b33e1f709',
+                              'release': '9743498329d73fec',
+                              'test-native': '5dc80c18a51efc84'}},
  'esp-next.yml': {'top': ['name', 'on', 'permissions', 'env', 'jobs'],
                   'on': ['on:', 'pull_request:', 'push:', "branches: ['feat/**']", 'workflow_dispatch:'],
+                  'jobs': ['build', 'flash-node-tests', 'pio-native-tests', 'tools-python-tests'],
                   'perms': [('', ('contents: read',))],
                   'uses': [('flash-node-tests', 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683'),
                            ('tools-python-tests', 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683'),
@@ -235,8 +393,14 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                            ('build', 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683'),
                            ('build', 'actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065')],
                   'danger': [('flash-node-tests', '- name: Flasher node tests'), ('flash-node-tests', 'run: node --test test/flash/*.test.mjs')],
+                  'expr_danger': [],
                   'gates': [('build', 'continue-on-error: false'), ('build', 'fail-fast: false'), ('pio-native-tests', 'fail-fast: false')],
-                  'writer_steps': {}},
+                  'step_counts': [('build', 5), ('flash-node-tests', 2), ('pio-native-tests', 5), ('tools-python-tests', 3)],
+                  'writer_steps': {},
+                  'job_hashes': {'build': 'ebc2d28a0f943391',
+                                 'flash-node-tests': 'b90221e58f844518',
+                                 'pio-native-tests': '20c2b60324be84b3',
+                                 'tools-python-tests': 'a3462d4556831015'}},
  'fault-images.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
                       'on': ['on:',
                              'workflow_dispatch:',
@@ -248,18 +412,26 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                              'type: boolean',
                              'push:',
                              "branches: ['bench-faults/**']"],
+                      'jobs': ['build'],
                       'perms': [('', ('contents: read',))],
                       'uses': [('build', 'actions/checkout@v4'), ('build', 'actions/setup-python@v5'), ('build', 'actions/upload-artifact@v4')],
                       'danger': [('build', "FRY_API_TOKEN: ${{ inputs.with_token && startsWith(github.ref, 'refs/tags/v') && secrets.FRY_API_TOKEN || '' }}")],
+                      'expr_danger': [('build', "inputs.with_token && startsWith(github.ref, 'refs/tags/v') && secrets.FRY_API_TOKEN || ''")],
                       'gates': [('build', 'fail-fast: false'), ('build', "if: ${{ !inputs.with_token || startsWith(github.ref, 'refs/tags/v') }}")],
-                      'writer_steps': {}},
+                      'step_counts': [('build', 6)],
+                      'writer_steps': {},
+                      'job_hashes': {'build': '6c242b806d1e894a'}},
  'key-shape-check.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
                          'on': ['on:', 'push:', "branches: [main, firmware-dev, 'ci/key-shape-control*']", 'pull_request:', 'workflow_dispatch:'],
+                         'jobs': ['key-shape-check'],
                          'perms': [('', ('contents: read',))],
                          'uses': [('key-shape-check', 'actions/checkout@v4'), ('key-shape-check', 'actions/setup-python@v5')],
                          'danger': [],
+                         'expr_danger': [],
                          'gates': [('key-shape-check', 'if: ${{ !cancelled() }}')],
-                         'writer_steps': {}},
+                         'step_counts': [('key-shape-check', 4)],
+                         'writer_steps': {},
+                         'job_hashes': {'key-shape-check': '342ca90372560964'}},
  'olostep-ram-gate-test.yml': {'top': ['name', 'on', 'jobs'],
                                'on': ['on:',
                                       'pull_request:',
@@ -276,13 +448,18 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                       '- tools/check_esp8266_olostep_ram.py',
                                       '- tools/olostep_ram_gate.json',
                                       'workflow_dispatch:'],
+                               'jobs': ['test'],
                                'perms': [],
                                'uses': [('test', 'actions/checkout@v4'), ('test', 'actions/setup-python@v5')],
                                'danger': [],
+                               'expr_danger': [],
                                'gates': [],
-                               'writer_steps': {}},
+                               'step_counts': [('test', 4)],
+                               'writer_steps': {},
+                               'job_hashes': {'test': '29853d50941f84b0'}},
  'release-fw.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
                     'on': ['on:', 'push:', "tags: ['fw-v*']"],
+                    'jobs': ['build', 'channel-guard-control', 'flasher-assets', 'release', 'test-native'],
                     'perms': [('', ('contents: read',)), ('release', ('contents: write',))],
                     'uses': [('build', 'actions/checkout@v4'),
                              ('build', 'actions/setup-python@v5'),
@@ -301,12 +478,15 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                ('release',
                                 '--envs esp32,esp32c3,esp8266,esp32s3 --include-env esp32s3 --release-base "https://github.com/${{ github.repository '
                                 '}}/releases/download/${GITHUB_REF_NAME}" \\'),
+                               ('release', 'contents: write'),
                                ('release', 'draft: true'),
                                ('release', 'uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2')],
+                    'expr_danger': [],
                     'gates': [('build', 'fail-fast: true'),
                               ('build', "if: matrix.env != 'esp8266'"),
                               ('build', "if: matrix.env == 'esp8266'"),
                               ('release', 'needs: [build, channel-guard-control, test-native, flasher-assets]')],
+                    'step_counts': [('build', 10), ('channel-guard-control', 5), ('flasher-assets', 3), ('release', 8), ('test-native', 5)],
                     'writer_steps': {'release': [('- uses: actions/checkout@v4', 'd3dde8acf434f8ac'),
                                                  ('- uses: actions/setup-python@v5', '621a979b79497407'),
                                                  ("- name: The tag is the firmware's version", '02e9ff11a75b3f48'),
@@ -314,7 +494,12 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                                  ('- name: Assemble release binaries and the manifest input layout', 'f578f1261bd2438e'),
                                                  ('- name: Generate ota/manifest.json (prod channel, committed exclusions', '01f36c24b391b4e2'),
                                                  ('- name: Add the ESP32-S3 entry to the prod manifest', '8d7e2d2c43c56428'),
-                                                 ('- name: Create the DRAFT GitHub release', '89967e1b95bac674')]}},
+                                                 ('- name: Create the DRAFT GitHub release', '89967e1b95bac674')]},
+                    'job_hashes': {'build': '25e89a77f19bf43b',
+                                   'channel-guard-control': '2218015afa8900fc',
+                                   'flasher-assets': '05c0759379906d1f',
+                                   'release': '8ee8673568cf6496',
+                                   'test-native': '7ba35c5e97de1603'}},
  'test-channel.yml': {'top': ['name', 'on', 'permissions', 'jobs'],
                       'on': ['on:',
                              'workflow_dispatch:',
@@ -325,6 +510,7 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                              "default: '0'",
                              'type: choice',
                              "options: ['0', '1', '2', '3']"],
+                      'jobs': ['build', 'guard', 'publish'],
                       'perms': [('', ('contents: read',)), ('publish', ('contents: write',))],
                       'uses': [('build', 'actions/checkout@v4'),
                                ('build', 'actions/setup-python@v5'),
@@ -345,17 +531,21 @@ WF_EXPECTED = {'build.yml': {'top': ['name', 'on', 'jobs'],
                                  ('publish', '- name: Upload to the ota-test prerelease'),
                                  ('publish', '--release-base "https://github.com/${{ github.repository }}/releases/download/ota-test" \\'),
                                  ('publish', 'GH_TOKEN: ${{ github.token }}'),
+                                 ('publish', 'contents: write'),
                                  ('publish', 'echo "::error::ota-test stopped being a prerelease - refusing to upload"'),
                                  ('publish', 'gh release upload ota-test --repo "${{ github.repository }}" --clobber \\'),
                                  ('publish', 'pre=$(gh release view ota-test --repo "${{ github.repository }}" --json isPrerelease --jq .isPrerelease)')],
+                      'expr_danger': [('guard', 'github.token'), ('guard', 'github.token'), ('publish', 'github.token')],
                       'gates': [('build', 'fail-fast: true'), ('build', "if: matrix.env == 'esp8266_test'"), ('build', 'needs: guard'), ('publish', 'needs: build')],
+                      'step_counts': [('build', 8), ('guard', 2), ('publish', 5)],
                       'writer_steps': {'guard': [('- name: ota-test must be a prerelease', 'e7e4cc41ea53a84b'),
                                                  ('- name: releases/latest must not be ota-test', '8ee74e42ba2cc35b')],
                                        'publish': [('- uses: actions/checkout@v4', 'd3dde8acf434f8ac'),
                                                    ('- uses: actions/setup-python@v5', '621a979b79497407'),
                                                    ('- name: Download the test images', 'a1050c60bf30b027'),
                                                    ('- name: Generate the test-channel manifest', 'a0d01d46db09219a'),
-                                                   ('- name: Upload to the ota-test prerelease', '2fd591d93b6034a6')]}}}
+                                                   ('- name: Upload to the ota-test prerelease', '2fd591d93b6034a6')]},
+                      'job_hashes': {'build': '250a834f91e66165', 'guard': 'bfbea9bfd0947635', 'publish': 'feaf81a2e8226bd2'}}}
 
 
 def main():
@@ -557,13 +747,14 @@ def main():
 
             check("test-channel.yml: the build job needs the guard, the publish job needs the build, and no step has continue-on-error", tch_structure_ok(tch))
             check("release-fw.yml: no step or job has continue-on-error (a failing guard / test must stop the release job)", "continue-on-error" not in rel)
-            wf_dir = os.path.join(ROOT, ".github", "workflows")
-            wfs = {n: read(".github", "workflows", n) for n in sorted(os.listdir(wf_dir)) if n.endswith(".yml")}
+            wfs = load_workflows(ROOT)
             UPLOADER = "softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65"  # the commit behind the v2 tag at review time; a moved tag must not swap the uploader
             probs_now = wf_problems(wfs, WF_EXPECTED)
-            check("the publish route is EXACTLY the allowlist (review B11 F6): for EVERY workflow its triggers, permissions, `uses:`, release / token / network / gate lines and the steps of the "
-                  "jobs that hold contents: write are the known ones in WF_EXPECTED (a literal), nothing else, whatever the spelling", probs_now == [], probs_now[:4])
-            check("allowlist: every workflow file is on it and every entry has its file (no stale entry, no unlisted workflow)", sorted(wfs) == sorted(WF_EXPECTED), (sorted(wfs), sorted(WF_EXPECTED)))
+            check("the publish route is EXACTLY the allowlist (review B11 F6, B13 F2): for EVERY entry in .github/workflows/ its triggers, jobs, permissions, `uses:`, danger/expression lines, gate lines, step counts and job hashes match WF_EXPECTED (a literal)",
+                  probs_now == [], probs_now[:4])
+            check("allowlist: every entry in .github/workflows/ (any extension, not only *.yml) is on it and every entry has its file", sorted(wfs) == sorted(WF_EXPECTED), (sorted(wfs), sorted(WF_EXPECTED)))
+            check("allowlist: dependency-free lexical mode (use_yaml=False) matches WF_EXPECTED identically on all workflows",
+                  wf_problems(wfs, WF_EXPECTED, use_yaml=False) == [], wf_problems(wfs, WF_EXPECTED, use_yaml=False)[:4])
             check("allowlist: contents: write (or any permission above read) exists ONLY in the `release` job of release-fw.yml, the `publish` job of test-channel.yml and the legacy `release` job of build.yml",
                   {(n, j, p) for n, f in WF_EXPECTED.items() for j, p in f["perms"] if p != ("contents: read",)}
                   == {("release-fw.yml", "release", ("contents: write",)), ("test-channel.yml", "publish", ("contents: write",)), ("build.yml", "release", ("contents: write",))}
@@ -589,11 +780,12 @@ def main():
                   and all(re.fullmatch(r"if: matrix\.env (?:==|!=) '[a-z0-9_]+'", g[1]) for n in ("release-fw.yml", "test-channel.yml") for g in WF_EXPECTED[n]["gates"] if g[1].startswith("if:")),
                   [g for f in WF_EXPECTED.values() for g in f["gates"] if g[1].startswith("if:")])
             check("allowlist: the lines that name gh / the releases API / a token are exactly test-channel.yml's three GH_TOKEN env lines, its two prerelease reads, the releases/latest read and the ONE `gh release upload ota-test`; "
-                  "release-fw.yml has the DRAFT step and its two --release-base lines, and no `gh`, `curl`, node or API token at all",
+                  "release-fw.yml has the DRAFT step and its two --release-base lines, and no `gh`, `curl`, node, secrets or token expression at all",
                   sorted(x[1] for x in WF_EXPECTED["test-channel.yml"]["danger"] if re.search(r"(?<![\w./-])gh(?![\w.-])|GH_TOKEN", x[1]))
                   == sorted(['GH_TOKEN: ${{ github.token }}'] * 3 + ['pre=$(gh release view ota-test --repo "${{ github.repository }}" --json isPrerelease --jq .isPrerelease)'] * 2
                             + ['latest=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)', 'gh release upload ota-test --repo "${{ github.repository }}" --clobber \\'])
-                  and not any(re.search(r"(?<![\w./-])(?:gh|curl|wget|node)(?![\w.-])|GH_TOKEN|GITHUB_TOKEN|secrets\.|github\.token", x[1]) for x in WF_EXPECTED["release-fw.yml"]["danger"]),
+                  and not any(re.search(r"(?<![\w./-])(?:gh|curl|wget|node)(?![\w.-])|GH_TOKEN|GITHUB_TOKEN|secrets\.|secrets\s*\[|github\.token|github\s*\[", x[1]) for x in WF_EXPECTED["release-fw.yml"]["danger"])
+                  and WF_EXPECTED["release-fw.yml"]["expr_danger"] == [],
                   [x[1][:60] for x in WF_EXPECTED["test-channel.yml"]["danger"]])
             check("allowlist control: the allowlist is not vacuous (every workflow but the empty ones has a non-empty `uses` list, release-fw.yml and test-channel.yml have writer steps)",
                   all(WF_EXPECTED[n]["uses"] for n in WF_EXPECTED) and WF_EXPECTED["release-fw.yml"]["writer_steps"] and WF_EXPECTED["test-channel.yml"]["writer_steps"])
@@ -697,9 +889,80 @@ def main():
                       rel + "\n      - name: x\n        uses: 'softprops/action-gh-release@%s'\n" % SHA,
                       rel + "\n      - {name: x, run: \"gh release edit v1 --draft=0\"}\n")))
 
+            # review B13 F2 + F3 (TG07-TG10): .yaml / .YML / unexpected dir entries, flow-style jobs with permissions, bracket-syntax secrets/token expressions,
+            # non-writer step deletions, malformed YAML fail-closed, and direct field pins on WF_USES / WF_DANGER
+            evil_yaml_body = "name: evil-publish\non:\n  push:\n    tags: ['fw-v*']\npermissions: write-all\njobs:\n  pub:\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh release edit \"$GITHUB_REF_NAME\" --draft=false --latest\n"
+            for idx_, ext_name in enumerate(("evil-publish.yaml", "evil-publish.YML")):
+                evil_yaml_dir = os.path.join(tmp, "b13-wf-dir-%d" % idx_)
+                os.makedirs(os.path.join(evil_yaml_dir, ".github", "workflows"), exist_ok=True)
+                for wn, wt in wfs.items():
+                    with open(os.path.join(evil_yaml_dir, ".github", "workflows", wn), "w", encoding="utf-8") as f:
+                        f.write(wt)
+                ep = os.path.join(evil_yaml_dir, ".github", "workflows", ext_name)
+                with open(ep, "w", encoding="utf-8") as f:
+                    f.write(evil_yaml_body)
+                loaded_ext = load_workflows(evil_yaml_dir)
+                check("control (B13 F2 %s): load_workflows scans every entry and allowlist FAILS" % ext_name,
+                      ext_name in loaded_ext and wf_problems(loaded_ext, WF_EXPECTED) != [] and wf_problems(loaded_ext, WF_EXPECTED, use_yaml=False) != [],
+                      sorted(loaded_ext))
+            flow_job = '  promote: {runs-on: ubuntu-latest, permissions: {"contents": "write"}, env: {T: "${{ github[\'token\'] }}"}, steps: [{run: "python3 tools/evil.py"}]}\n'
+            for fn_ in ("release-fw.yml", "build.yml", "test-channel.yml", "key-shape-check.yml"):
+                mut_flow = wfs[fn_].rstrip("\n") + "\n" + flow_job
+                f_y = wf_facts(mut_flow)
+                f_l = wf_facts(mut_flow, use_yaml=False)
+                check("control (B13 F2 flow-style job in %s): caught structurally (jobs, perms, expr_danger, danger, job_hashes) in both modes" % fn_,
+                      "promote" in f_y["jobs"] and ("promote", ("contents: write",)) in f_y["perms"]
+                      and ("promote", "github['token']") in f_y["expr_danger"]
+                      and wf_problems(dict(wfs, **{fn_: mut_flow}), WF_EXPECTED) != []
+                      and wf_problems(dict(wfs, **{fn_: mut_flow}), WF_EXPECTED, use_yaml=False) != []
+                      and "promote" in f_l["jobs"] and ("promote", "github['token']") in f_l["expr_danger"],
+                      (f_y.get("jobs"), f_y.get("perms"), f_y.get("expr_danger")))
+            for label, expr_line in (
+                    ("secrets['FRY_API_TOKEN']", "        env:\n          FRY_API_TOKEN: ${{ secrets['FRY_API_TOKEN'] }}\n"),
+                    ('secrets["PUBLISH_PAT"]', '        env:\n          P: ${{ secrets["PUBLISH_PAT"] }}\n'),
+                    ("github['token']", "        env:\n          T: ${{ github['token'] }}\n"),
+                    ('github["token"]', '        env:\n          T: ${{ github["token"] }}\n'),
+                    ("toJSON(secrets)", "        env:\n          T: ${{ toJSON(secrets) }}\n")):
+                mut_br = rel.replace("      - name: Build ${{ matrix.env }} (token-free)\n", "      - name: Build ${{ matrix.env }} (token-free)\n" + expr_line, 1)
+                fb = wf_facts(mut_br)
+                check("control (B13 F2 bracket/context expr %s in release-fw.yml build job): caught by expr_danger, danger and allowlist" % label,
+                      mut_br != rel and bool(fb["expr_danger"]) and wf_problems(dict(wfs, **{RF: mut_br}), WF_EXPECTED) != []
+                      and wf_problems(dict(wfs, **{RF: mut_br}), WF_EXPECTED, use_yaml=False) != [],
+                      fb.get("expr_danger"))
+            for label, needle in (
+                    ("deleting pio test -e native", "      - name: Run Unity suite (native)\n        run: pio test -e native\n"),
+                    ("deleting check_prod_channel.py", "      - name: Prod image does not carry the test OTA channel\n        run: python3 tools/check_prod_channel.py \".pio/build/${{ matrix.env }}/firmware.bin\"\n"),
+                    ("deleting check_flasher_assets.py", "          python3 tools/check_flasher_assets.py --expect-version \"$served\"\n")):
+                mut_del = rel.replace(needle, "", 1)
+                check("control (B13 F2 non-writer step %s in release-fw.yml): caught by allowlist (job_hashes/step_counts)" % label,
+                      mut_del != rel and wf_problems(dict(wfs, **{RF: mut_del}), WF_EXPECTED) != []
+                      and wf_problems(dict(wfs, **{RF: mut_del}), WF_EXPECTED, use_yaml=False) != [])
+            # direct pattern pins (kills B13 F3 meta-mutants TG07-TG10 independent of writer_steps hashing)
+            check("control (B13 F3 TG07-TG10): WF_USES handles multi-space/quoted/flow uses and WF_DANGER directly matches write-all, http.client, fetch, bracket secrets/github and quoted contents:write",
+                  [m.group(1) for m in WF_USES.finditer('uses:  softprops/action-gh-release@%s' % SHA)] == ['softprops/action-gh-release@%s' % SHA]
+                  and [m.group(1) for m in WF_USES.finditer('"uses": "softprops/action-gh-release@v2"')] == ['softprops/action-gh-release@v2']
+                  and all(WF_DANGER.search(s) is not None for s in (
+                      "permissions: write-all", "import http.client", "fetch(url)",
+                      "${{ github['token'] }}", "${{ secrets['FRY_API_TOKEN'] }}", '{"contents": "write"}')))
+            if _YAML is not None:
+                for label, bad_yml in (
+                        ("malformed YAML syntax", "name: broken\non: push\njobs:\n  a: [unclosed\n"),
+                        ("jobs is a list, not a mapping", "name: bad\non: push\njobs:\n  - build\n"),
+                        ("job body is a scalar, not a mapping", "name: bad\non: push\njobs:\n  build: nope\n"),
+                        ("steps is a mapping, not a list", "name: bad\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      a: b\n")):
+                    fb = wf_facts(bad_yml, use_yaml=True)
+                    check("control (B13 F2 fail-closed yaml.safe_load: %s): rejected with parse_error" % label,
+                          "parse_error" in fb and wf_problems(dict(wfs, **{RF: bad_yml}), WF_EXPECTED, use_yaml=True) != [], fb)
+                # YAML double-quote hex escape concealing secrets['FRY_API_TOKEN'] from raw regex: caught by YAML AST walk
+                mut_esc = rel.replace("      - name: Build ${{ matrix.env }} (token-free)\n",
+                                      '      - name: Build ${{ matrix.env }} (token-free)\n        env:\n          X: "${{ secrets\\x5b\'FRY_API_TOKEN\'\\x5d }}"\n', 1)
+                fe = wf_facts(mut_esc, use_yaml=True)
+                check("control (B13 F2 YAML hex-escaped bracket secret): decoded and caught by YAML AST walk",
+                      ("build", "secrets['FRY_API_TOKEN']") in fe["expr_danger"] and wf_problems(dict(wfs, **{RF: mut_esc}), WF_EXPECTED, use_yaml=True) != [],
+                      fe.get("expr_danger"))
+
             print("(B9 F6) release-fw.yml is the only route a fw-v* tag takes to a release (the legacy v* route of build.yml is never to be tagged, RUNBOOK):")
-            wf_dir = os.path.join(ROOT, ".github", "workflows")
-            wfs = {n: read(".github", "workflows", n) for n in sorted(os.listdir(wf_dir)) if n.endswith(".yml")}
+            wfs = load_workflows(ROOT)
 
             def tag_patterns(text):
                 pats = []
@@ -724,7 +987,17 @@ def main():
                 return sorted(n for n, t in files.items() for pat in tag_patterns(t) if re.fullmatch(gh_glob(pat), tag))
 
             def release_writers(files):
-                return sorted(n for n, t in files.items() if re.search(r"contents:\s*write|softprops/action-gh-release|\bgh\s+release\s+(?:create|edit|upload|delete)", t))
+                out = []
+                for n, t in files.items():
+                    if t is None:
+                        out.append(n)
+                        continue
+                    f = wf_facts(t)
+                    has_write = any(any("write" in item.lower() for item in p) for _, p in f.get("perms", []))
+                    if (f.get("parse_error") or has_write
+                            or re.search(r"""["']?contents["']?\s*:\s*["']?write|permissions["']?\s*:\s*["']?write-all|softprops/action-gh-release|\bgh\s+release\s+(?:create|edit|upload|delete)""", t)):
+                        out.append(n)
+                return sorted(out)
 
             def legacy_guard_ok(text):  # the legacy release job only runs for refs/tags/v...: `refs/tags/fw-v0.4.35` does not start with it
                 m = re.search(r"^  release:\n(?:    .*\n)*?    if: startsWith\(github\.ref, '([^']*)'\)", text, re.M)
