@@ -246,6 +246,7 @@ class LgfxCanvas : public fry::disp::Canvas {
   uint16_t height() const override { return d_.height(); }
   bool mono() const override { return false; }
   bool hasSmooth() const override { return true; }
+  uint8_t spriteDepth() const { return spriteDepth_; }
   void beginBatch() override {
     if (!inRegion_) d_.startWrite();
   }
@@ -369,19 +370,19 @@ class LgfxCanvas : public fry::disp::Canvas {
     if (hw < 0.6f) hw = 0.6f;
     const lgfx::rgb565_t fgCol = col(fg);
     constexpr float kDegToRad = 3.14159265f / 180.0f;
-    const int16_t ax = tx(x);
-    const int16_t ay = ty(y);
+    const int32_t offX = inRegion_ ? (int32_t)regX_ : 0;
+    const int32_t offY = inRegion_ ? (int32_t)regY_ : 0;
     float prevRad = a0 * kDegToRad;
-    float px = (float)ax + cosf(prevRad) * rm;
-    float py = (float)ay + sinf(prevRad) * rm;
+    int32_t px = (int32_t)lroundf((float)x + cosf(prevRad) * rm) - offX;
+    int32_t py = (int32_t)lroundf((float)y + sinf(prevRad) * rm) - offY;
     auto& t = target();
     const bool direct = !inRegion_;
     if (direct) d_.startWrite();
     for (int i = 1; i <= steps; i++) {
       const float curRad = (a0 + span * ((float)i / (float)steps)) * kDegToRad;
-      const float nx = (float)ax + cosf(curRad) * rm;
-      const float ny = (float)ay + sinf(curRad) * rm;
-      t.drawWideLine((int32_t)lroundf(px), (int32_t)lroundf(py), (int32_t)lroundf(nx), (int32_t)lroundf(ny), hw, fgCol);
+      const int32_t nx = (int32_t)lroundf((float)x + cosf(curRad) * rm) - offX;
+      const int32_t ny = (int32_t)lroundf((float)y + sinf(curRad) * rm) - offY;
+      t.drawWideLine(px, py, nx, ny, hw, fgCol);
       px = nx;
       py = ny;
     }
@@ -700,6 +701,7 @@ void lgfxApplyCal(const int16_t cal[8]) {
 
 #if defined(FRY_UI_TEST_CMD)
 bool lgfxTouchInitOk() { return s_touchInitOk; }
+uint8_t lgfxSpriteDepth() { return s_canvas ? s_canvas->spriteDepth() : 0u; }
 
 void lgfxTestTap(int16_t x, int16_t y, uint16_t z, bool screenSpace) {
   g_inj = Inject();

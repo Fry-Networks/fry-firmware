@@ -18,6 +18,7 @@
 
 #include "../core/improv_serial_glue.h"
 #include "../display/display_dev.h"
+#include FRY_INC_LIB(touch_cal.h)
 #include FRY_INC_LIB(touch_ui_v2.h)
 #include FRY_INC_LIB(ui_widgets.h)
 #include FRY_INC_LIB(test_line.h)
@@ -47,6 +48,7 @@ enum Pending { P_NONE, P_INJECT, P_PRESS, P_SOAK };
 Pending s_pending = P_NONE;
 const char* s_pendingCmd = "";
 uint32_t s_deadline = 0, s_started = 0, s_edges0 = 0, s_soakHeap0 = 0;
+uint32_t s_soakFullClears0 = 0, s_soakPartialRedraws0 = 0;
 long s_replySeq = -1, s_pendSeq = -1;  // sequence id of the request being answered / of the pending (deferred) request
 uint32_t s_replyRx = 0, s_pendRx = 0;   // millis() when that request was handled
 
@@ -103,6 +105,15 @@ const char* tV2TabName(uint8_t id) {
   return id < sizeof(kV2TabNames) / sizeof(kV2TabNames[0]) ? kV2TabNames[id] : "?";
 }
 
+bool canvasHasSmooth() {
+#if defined(FRY_HAS_SMOOTH_UI)
+  fry::disp::Canvas* cv = fry_dispdev::lgfxCanvas();
+  return cv && cv->hasSmooth();
+#else
+  return false;
+#endif
+}
+
 void replyState(const char* cmd) {
   TouchUI* ui = fry_uitest_hooks::touchUi();
   if (!ui) {
@@ -133,7 +144,8 @@ void replyState(const char* cmd) {
         "\"tab\":%u,\"tab_name\":\"%s\",\"saver\":%s,\"consent\":%s,\"hold_pct\":%u,\"dvpn\":%s,\"olostep\":%s,"
         "\"focus\":\"%s\",\"input_len\":%u,\"input_crc\":\"%08x\","
         "\"layer\":%u,\"show\":%u,\"modal\":\"%s\",\"scan_count\":%d,\"scanning\":%u,\"cw\":%d,\"ch\":%d,\"cal_step\":%u,"
-        "\"rot\":%u,\"bright\":%u,\"has_key\":%s,\"has_wifi\":%s,\"redraws\":%u,\"avg_tick_us\":%u,\"max_tick_us\":%u,"
+        "\"rot\":%u,\"bright\":%u,\"has_key\":%s,\"has_wifi\":%s,\"redraws\":%u,\"full_clears\":%u,\"partial_redraws\":%u,"
+        "\"sprite_depth\":%u,\"has_smooth\":%s,\"avg_tick_us\":%u,\"max_tick_us\":%u,"
         "\"state_crc\":\"%08x\",\"heap\":%u}",
         cmd, v2 ? 2u : 1u, (unsigned)sc, tScreenName(sc), (unsigned)v2Sc, v2 ? tV2ScreenName(v2Sc) : "none",
         (unsigned)v2Tab, v2 ? tV2TabName(v2Tab) : "none", (v2 && v2->saverActive()) ? "true" : "false",
@@ -143,6 +155,8 @@ void replyState(const char* cmd) {
         (unsigned)ui->keyboardShowing(), modal, ui->scanCount(), (unsigned)ui->scanInProgress(), ui->canvasW(), ui->canvasH(), (unsigned)ui->calibrateStep(),
         (unsigned)ui->rotationState(), (unsigned)ui->brightnessState(), ui->hasMinerKeyStored() ? "true" : "false",
         ui->hasWifiStored() ? "true" : "false", (unsigned)ui->redrawCount(),
+        (unsigned)ui->fullClearCount(), (unsigned)ui->partialRedrawCount(),
+        (unsigned)fry_dispdev::lgfxSpriteDepth(), canvasHasSmooth() ? "true" : "false",
         (unsigned)fry_uitest_hooks::avgTickUs(), (unsigned)fry_uitest_hooks::maxTickUs(),
         (unsigned)crc32((const uint8_t*)st, sizeof(st)), (unsigned)ESP.getFreeHeap());
 }
@@ -158,10 +172,11 @@ bool nextInt(char** save, long* out) {
 void cmdInfo() {
   const fry::disp::Info& r = fry_uitest_hooks::resolved();
   reply("{\"cmd\":\"INFO\",\"ok\":true,\"fw\":\"%s\",\"git\":\"%s\",\"chip\":\"%s\",\"mode\":\"%s\",\"panel\":\"%s\",\"touch\":\"%s\","
-        "\"touch_init_ok\":%s,\"w\":%u,\"h\":%u,\"free_heap\":%u,\"uptime_ms\":%u,\"tap_raw_space\":\"lgfx_getTouch_pre_calibration\"}",
+        "\"touch_init_ok\":%s,\"w\":%u,\"h\":%u,\"free_heap\":%u,\"uptime_ms\":%u,\"sprite_depth\":%u,\"has_smooth\":%s,"
+        "\"tap_raw_space\":\"lgfx_getTouch_pre_calibration\"}",
         FRY_FIRMWARE_VERSION, FRY_GIT_SHA, ESP.getChipModel(), tModeName(r.mode), fry::disp::panelName(r.panel), fry::disp::touchName(r.touch),
         fry_dispdev::lgfxTouchInitOk() ? "true" : "false", (unsigned)r.width, (unsigned)r.height, (unsigned)ESP.getFreeHeap(),
-        (unsigned)millis());
+        (unsigned)millis(), (unsigned)fry_dispdev::lgfxSpriteDepth(), canvasHasSmooth() ? "true" : "false");
 }
 
 void cmdTouchHw() {
@@ -260,11 +275,11 @@ void armInject(const char* cmd, int16_t x, int16_t y, uint16_t z, bool screen, b
 
 void cmdCalib() {
   const fry::disp::Info& r = fry_uitest_hooks::resolved();
-  const int W = r.width > r.height ? r.width : r.height, H = r.width > r.height ? r.height : r.width;  // landscape
-  const int16_t pts[9][2] = {{0, 0},         {(int16_t)(W - 1), 0},         {(int16_t)(W - 1), (int16_t)(H - 1)},
-                             {0, (int16_t)(H - 1)}, {(int16_t)(W / 2), (int16_t)(H / 2)}, {(int16_t)(W / 4), (int16_t)(H / 4)},
-                             {(int16_t)(3 * W / 4), (int16_t)(H / 4)}, {(int16_t)(3 * W / 4), (int16_t)(3 * H / 4)},
-                             {(int16_t)(W / 4), (int16_t)(3 * H / 4)}};
+  fry::disp::Canvas* cv = fry_dispdev::lgfxCanvas();
+  const int W = (cv && cv->width() > 0) ? (int)cv->width() : (r.width > r.height ? r.width : r.height);
+  const int H = (cv && cv->height() > 0) ? (int)cv->height() : (r.width > r.height ? r.height : r.width);
+  int16_t pts[9][2];
+  fry::ui::calibSamplePoints(W, H, pts);
   char list[330];
   size_t o = 0;
   list[0] = 0;
@@ -332,6 +347,8 @@ void handle(char* line) {
   else if (!strcmp(cmd, "SCREEN_STATE")) replyState("SCREEN_STATE");
   else if (!strcmp(cmd, "SOAK")) {
     if (nextInt(&save, &a) && a >= 100 && a <= 60000 && s_pending == P_NONE) {
+      TouchUI* ui = fry_uitest_hooks::touchUi();
+      if (ui) ui->tick(millis());
       s_pending = P_SOAK;
       s_pendingCmd = "SOAK";
       s_pendSeq = s_replySeq;
@@ -340,6 +357,8 @@ void handle(char* line) {
       s_deadline = s_started + (uint32_t)a;
       s_edges0 = fry_dispdev::lgfxTestEdges();
       s_soakHeap0 = ESP.getFreeHeap();
+      s_soakFullClears0 = ui ? ui->fullClearCount() : 0u;
+      s_soakPartialRedraws0 = ui ? ui->partialRedrawCount() : 0u;
       fry_uitest_hooks::resetTickStats();
     } else reply("{\"cmd\":\"SOAK\",\"ok\":false,\"err\":\"args_or_busy\"}");
   } else if (!strcmp(cmd, "GOTO")) {
@@ -389,7 +408,10 @@ void handle(char* line) {
     else replyState("GOTO");
   } else if (!strcmp(cmd, "RESET_UI")) {
     TouchUI* ui = fry_uitest_hooks::touchUi();
-    if (ui) ui->resetForTest(millis());
+    if (ui) {
+      ui->resetForTest(millis());
+      ui->tick(millis());
+    }
     replyState("RESET_UI");
   } else {
     reply("{\"ok\":false,\"err\":\"unknown_cmd\"}");
@@ -426,10 +448,15 @@ void service() {
       const uint32_t n = fry_dispdev::lgfxTestEdges() - s_edges0;
       const uint32_t heapNow = ESP.getFreeHeap();
       const int32_t heapDelta = (int32_t)heapNow - (int32_t)s_soakHeap0;
-      reply("{\"cmd\":\"SOAK\",\"ok\":true,\"ms\":%u,\"touches\":%u,\"phantoms\":%u,\"ticks\":%u,\"avg_tick_us\":%u,\"max_tick_us\":%u,\"heap_start\":%u,\"heap\":%u,\"heap_delta\":%d}",
+      TouchUI* ui = fry_uitest_hooks::touchUi();
+      const uint32_t fullClearsDelta = ui ? (uint32_t)(ui->fullClearCount() - s_soakFullClears0) : 0u;
+      const uint32_t partialRedrawsDelta = ui ? (uint32_t)(ui->partialRedrawCount() - s_soakPartialRedraws0) : 0u;
+      reply("{\"cmd\":\"SOAK\",\"ok\":true,\"ms\":%u,\"touches\":%u,\"phantoms\":%u,\"ticks\":%u,\"avg_tick_us\":%u,\"max_tick_us\":%u,"
+            "\"heap_start\":%u,\"heap\":%u,\"heap_delta\":%d,\"full_clears_delta\":%u,\"partial_redraws_delta\":%u}",
             (unsigned)(now - s_started), (unsigned)n, (unsigned)n,
             (unsigned)fry_uitest_hooks::tickCount(), (unsigned)fry_uitest_hooks::avgTickUs(),
-            (unsigned)fry_uitest_hooks::maxTickUs(), (unsigned)s_soakHeap0, (unsigned)heapNow, (int)heapDelta);
+            (unsigned)fry_uitest_hooks::maxTickUs(), (unsigned)s_soakHeap0, (unsigned)heapNow, (int)heapDelta,
+            (unsigned)fullClearsDelta, (unsigned)partialRedrawsDelta);
     }
   }
 }

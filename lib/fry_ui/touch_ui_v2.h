@@ -219,6 +219,11 @@ class TouchUIv2 {
   const HoldResetState& holdResetState() const { return holdReset_; }
   void clearNetworkPreserveKey(uint32_t nowMs);
 
+#if defined(FRY_UI_TEST_CMD) || defined(PIO_UNIT_TESTING) || defined(UNIT_TEST)
+  uint32_t fullClearCount() const { return fullClears_; }
+  uint32_t partialRedrawCount() const { return partialRedraws_; }
+#endif
+
 #if defined(FRY_UI_TEST_CMD)
   uint32_t redrawCount() const { return redraws_; }
   uint8_t inputLen() const { return textLen_; }
@@ -279,6 +284,10 @@ class TouchUIv2 {
   TouchPoint last_ = {0, 0, false};
 #if defined(FRY_UI_TEST_CMD)
   uint32_t redraws_ = 0;
+#endif
+#if defined(FRY_UI_TEST_CMD) || defined(PIO_UNIT_TESTING) || defined(UNIT_TEST)
+  uint32_t fullClears_ = 0;
+  uint32_t partialRedraws_ = 0;
 #endif
 
   uint32_t lastPollMs_ = 0;

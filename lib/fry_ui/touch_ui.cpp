@@ -106,6 +106,8 @@ uint8_t TouchUI::screenId() const { return v2_ ? v2_->legacyCompatibleScreenId()
 
 #if defined(FRY_UI_TEST_CMD)
 uint32_t TouchUI::redrawCount() const { return v2_ ? v2_->redrawCount() : redraws_; }
+uint32_t TouchUI::fullClearCount() const { return v2_ ? v2_->fullClearCount() : redraws_; }
+uint32_t TouchUI::partialRedrawCount() const { return v2_ ? v2_->partialRedrawCount() : 0u; }
 bool TouchUI::resetArmed() const { return v2_ ? v2_->holdResetState().holding : armed_; }
 uint8_t TouchUI::inputLen() const { return v2_ ? v2_->inputLen() : textLen_; }
 const char* TouchUI::inputBytesForCrcOnly() const { return v2_ ? v2_->inputBytesForCrcOnly() : text_; }

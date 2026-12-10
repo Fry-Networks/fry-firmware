@@ -62,6 +62,17 @@ PANIC_RX = re.compile(r"Guru Meditation|Backtrace:|panic'ed|Task watchdog|wdt re
                       r"rst:0x(?:3|4|5|7|8|9|a|b|c|d)\b|CORRUPT HEAP|stack overflow", re.I)
 BOOT_RX = re.compile(r"\[boot\] ready|ets Jun|rst:0x|boot: Chip", re.I)
 
+# Post-boot startup settlement markers (lower-cased substring matching against serial logs)
+_MID_BOOT_MARKERS = ("[boot] ready", "[ui] boot_heap", "[ui] probe", "wifi:", "wifi connected", "fry boot")
+_MID_BOOT_DONE_MARKERS = ("api: registered", "ota:", "[health]", "wg: handshake",
+                          "wifi: stored network not reachable", "no miner key", "ble advertising")
+_UNPROV_MARKERS = ("ble advertising", "no miner key", "staying provisionable", "minerkey=none", "minerkey=fem-pending")
+_NET_BLOCK_MARKERS = ("wifi connected", "wifi:", "api:", "wg:", "ota:", "[health]")
+_NET_START_MARKERS = ("wifi connected", "wifi: join", "wifi: associated", "api:", "wg:")
+_SETTLE_DONE_MARKERS = ("api: registered", "api: register", "wg:", "ota:", "[health]",
+                        "wifi: stored network not reachable", "wifi connect failed")
+_SETTLE_TERMINAL_MARKERS = ("ota:", "[health]", "wifi: stored network not reachable", "wifi connect failed")
+
 
 def redact(text):
     for rx, rep in _REDACT:
@@ -117,6 +128,7 @@ class Link:
         self.anomalies = []
         self.trace = trace
         self.t0 = time.time()
+        self._boot_log_idx = 0
 
     def _tr(self, kind, text):
         if self.trace:
@@ -138,6 +150,7 @@ class Link:
                 time.sleep(0.002)
 
     def wait_boot(self, timeout=20.0):
+        self._boot_log_idx = len(self.log)
         for line in self._readlines(timeout):
             self.log.append(line)
             if "[boot] ready" in line:
@@ -145,6 +158,68 @@ class Link:
                     self.log.append(extra)
                 return True
         return False
+
+    def needs_settle(self):
+        """True when recent serial log shows mid-boot startup lines without completion markers."""
+        recent = [ln.lower() for ln in self.log[self._boot_log_idx:]]
+        saw_mid = any(any(m in ln for m in _MID_BOOT_MARKERS) for ln in recent)
+        saw_done = any(any(m in ln for m in _MID_BOOT_DONE_MARKERS) for ln in recent)
+        return saw_mid and not saw_done
+
+    def wait_settle(self, max_wait=25.0, quiet=2.0):
+        """Absorb post-boot blocking Wi-Fi / API registration / WG / OTA startup log lines before
+        sending FRY_TEST INFO #1. Exits early after `quiet` s of silence on unprovisioned/quiet boards
+        or once startup completion markers are followed by `quiet` s without new blocking network events."""
+        if max_wait <= 0:
+            return True
+        quiet = max(0.0, float(quiet))
+        start_t = time.time()
+        deadline = start_t + float(max_wait)
+        recent = [ln.lower() for ln in self.log[self._boot_log_idx:]]
+        unprov = any(any(m in ln for m in _UNPROV_MARKERS) for ln in recent)
+        net_started = any(any(m in ln for m in _NET_START_MARKERS) for ln in recent)
+        net_done = any(any(m in ln for m in _SETTLE_DONE_MARKERS) for ln in recent)
+        terminal = any(any(m in ln for m in _SETTLE_TERMINAL_MARKERS) for ln in recent)
+        last_line_t = start_t
+        last_net_t = start_t
+
+        while time.time() < deadline:
+            rem = deadline - time.time()
+            if rem <= 0:
+                break
+            slice_t = min(0.05, rem)
+            if quiet > 0:
+                slice_t = min(slice_t, max(0.005, quiet / 2.0))
+            for line in self._readlines(slice_t):
+                if line.startswith("FRYT "):
+                    continue
+                self.log.append(line)
+                now = time.time()
+                last_line_t = now
+                low = line.lower()
+                if any(m in low for m in _UNPROV_MARKERS):
+                    unprov = True
+                if any(m in low for m in _NET_BLOCK_MARKERS):
+                    last_net_t = now
+                if any(m in low for m in _NET_START_MARKERS):
+                    net_started = True
+                if any(m in low for m in _SETTLE_DONE_MARKERS):
+                    net_done = True
+                if any(m in low for m in _SETTLE_TERMINAL_MARKERS):
+                    terminal = True
+            now = time.time()
+            if unprov:
+                if now - last_line_t >= quiet:
+                    return True
+            elif terminal or net_done:
+                if now - last_net_t >= quiet:
+                    return True
+            elif not net_started:
+                # Provisioned boards may spend ~1.5-5.5 s silently joining Wi-Fi after [boot] ready,
+                # while unprovisioned boards without explicit markers should still exit well before max_wait.
+                if now - last_line_t >= quiet * 3.5:
+                    return True
+        return bool(net_done or terminal or unprov)
 
     def drain(self, secs=0.6):
         for line in self._readlines(secs):
@@ -178,8 +253,9 @@ class Link:
 
 
 # ------------------------------------------------------------------------------------------------------------- geometry
-# Mirrors lib/fry_ui/touch_layout.h and the v2*Rect helpers of lib/fry_ui/touch_ui_v2.h (non-smooth canvas: FRY_HAS_SMOOTH_UI is
-# defined by no env). Integer arithmetic exactly as C++ int. Pinned by test/test_ui_touch_v2_flows (v2 rect table at 320x240 and 240x320).
+# Mirrors lib/fry_ui/touch_layout.h and the v2*Rect helpers of lib/fry_ui/touch_ui_v2.h (both smooth LgfxCanvas under
+# FRY_HAS_SMOOTH_UI and non-smooth canvas). Integer arithmetic exactly as C++ int. Non-smooth rects are pinned by
+# test/test_ui_touch_v2_flows (v2 rect table at 320x240 and 240x320).
 def grid_btn(i, cols, rows, W, H):
     top = H // 8 + 4
     area_h = H - top - 6
@@ -187,6 +263,28 @@ def grid_btn(i, cols, rows, W, H):
     ch = area_h // rows
     col, row = i % cols, i // cols
     return (6 + col * cw, top + row * ch, cw - 6, ch - 6)
+
+
+def v2_welcome_screen(W, H, smooth=False):
+    if not smooth:
+        return grid_btn(0, 1, 3, W, H)
+    top = 62
+    gap = 12
+    avail = H - top - 34
+    bh = (avail - gap) // 2
+    if bh > 72:
+        bh = 72
+    if bh < 36:
+        bh = 36
+    return (10, top, W - 20, bh)
+
+
+def v2_welcome_app(W, H, smooth=False):
+    if not smooth:
+        return grid_btn(1, 1, 3, W, H)
+    first = v2_welcome_screen(W, H, True)
+    gap = 12
+    return (first[0], first[1] + first[3] + gap, first[2], first[3])
 
 
 def bottom_left(W, H):
@@ -372,6 +470,8 @@ class Bench:
         self.o = opts
         self.W, self.H = 320, 240
         self.aff = None
+        self.has_smooth = False
+        self.sprite_depth = None
         self.heaps = []
         self.taps = 0
         self.buttons = 0
@@ -443,13 +543,23 @@ class Bench:
 
     # --- sections
     def basics(self):
-        info = self.l.send("INFO")
+        info = self.l.send("INFO", timeout=15.0)
         ok = info.get("ok") and info.get("mode") == "TOUCHSCREEN" and info.get("touch") == "XPT2046" and info.get("touch_init_ok") is True
         self.r.check("INFO mode=TOUCHSCREEN touch=XPT2046 touch_init_ok", bool(ok),
-                     "fw=%s chip=%s panel=%s heap=%s" % (info.get("fw"), info.get("chip"), info.get("panel"), info.get("free_heap")))
+                     "fw=%s chip=%s panel=%s heap=%s has_smooth=%s sprite_depth=%s" %
+                     (info.get("fw"), info.get("chip"), info.get("panel"), info.get("free_heap"),
+                      info.get("has_smooth"), info.get("sprite_depth")))
         s = self.state()
         self.r.check("SCREEN_STATE reports the V2 UI (ui_ver 2)", s.get("ok") and s.get("ui_ver") == 2, "ui_ver=%s" % s.get("ui_ver"))
         self.sync_canvas(s)
+        if info.get("ok") and "has_smooth" in info:
+            self.has_smooth = bool(info.get("has_smooth"))
+        elif s.get("ok") and "has_smooth" in s:
+            self.has_smooth = bool(s.get("has_smooth"))
+        if info.get("ok") and "sprite_depth" in info:
+            self.sprite_depth = info.get("sprite_depth")
+        elif s.get("ok") and "sprite_depth" in s:
+            self.sprite_depth = s.get("sprite_depth")
         self.r.check("canvas is landscape 320x240 or portrait 240x320 (geometry mirror applies)",
                      (self.W, self.H) in ((320, 240), (240, 320)), "cw=%s ch=%s" % (self.W, self.H))
         self.initial = {k: s.get(k) for k in ("dvpn", "olostep", "bright", "rot", "has_key", "has_wifi")}
@@ -482,8 +592,10 @@ class Bench:
             self.r.check(label, False, str(c.get("err")))
             return False
         pts = c.get("pts", [])
-        on_screen = all(0 <= p[2] < max(self.W, self.H) and 0 <= p[3] < max(self.W, self.H) for p in pts)
-        self.r.check("%s maps all 9 points on screen" % label, len(pts) == 9 and on_screen, "cal=%s" % c.get("cal"))
+        dims_ok = (c.get("w") == self.W and c.get("h") == self.H)
+        on_screen = all(0 <= p[2] < self.W and 0 <= p[3] < self.H for p in pts)
+        self.r.check("%s maps all 9 points on screen" % label, len(pts) == 9 and dims_ok and on_screen,
+                     "cal=%s w=%s h=%s canvas=%dx%d" % (c.get("cal"), c.get("w"), c.get("h"), self.W, self.H))
         self.aff = fit_affine([(p[0], p[1], p[2], p[3]) for p in pts]) if len(pts) == 9 else None
         self.r.check("%s affine invertible" % label, self.aff is not None)
         if self.aff:
@@ -529,16 +641,21 @@ class Bench:
         s = self.goto("welcome", "welcome")
         if not s:
             return
-        self.press("welcome.on_this_screen", lambda W, H: grid_btn(0, 1, 3, W, H), self.screen("key"), s, "-> key")
-        self.goto("welcome", "welcome")
-        self.press("welcome.with_fry_app", lambda W, H: grid_btn(1, 1, 3, W, H), self.screen("app_qr"), None, "-> app_qr")
+        self.press("welcome.on_this_screen", lambda W, H: v2_welcome_screen(W, H, self.has_smooth), self.screen("key"), s, "-> key")
+        s2 = self.goto("welcome", "welcome")
+        if not s2:
+            return
+        self.press("welcome.with_fry_app", lambda W, H: v2_welcome_app(W, H, self.has_smooth), self.screen("app_qr"), s2, "-> app_qr")
 
     def group_app_qr(self):
-        if not self.goto("app_qr", "app_qr"):
+        s = self.goto("app_qr", "app_qr")
+        if not s:
             return
-        self.press("app_qr.back", bottom_left, self.screen("welcome"), None, "-> welcome")
-        self.goto("app_qr", "app_qr")
-        self.press("app_qr.set_up_on_screen", v2_appqr_use_screen, self.screen("key"), None, "-> key")
+        self.press("app_qr.back", bottom_left, self.screen("welcome"), s, "-> welcome")
+        s2 = self.goto("app_qr", "app_qr")
+        if not s2:
+            return
+        self.press("app_qr.set_up_on_screen", v2_appqr_use_screen, self.screen("key"), s2, "-> key")
 
     def group_key(self):
         s = self.goto("key", "key")
@@ -550,8 +667,10 @@ class Bench:
             return
         self.press("key.use_a_different_key", v2_use_diff_key, lambda b, a: (a.get("focus") == "miner_key", "focus=%s want miner_key" % a.get("focus")),
                    s, "-> keyboard")
-        self.goto("key", "key")
-        self.press("key.keep_this_key", v2_keep_key, self.screen("wifi_list"), None, "-> wifi_list")
+        s2 = self.goto("key", "key")
+        if not s2:
+            return
+        self.press("key.keep_this_key", v2_keep_key, self.screen("wifi_list"), s2, "-> wifi_list")
 
     def group_keyboard(self):
         """Every key of every layer, then every function key. Typed text goes into the Wi-Fi PASSWORD field (draft only, never committed)."""
@@ -634,7 +753,8 @@ class Bench:
         st = self.state()
         self.r.check("wallet field holds 58 characters (the public zero address; not printed)", st.get("input_len") == 58, "input_len=%s" % st.get("input_len"))
         self.press("kb.ok with a valid Algorand address (wallet -> earn; draft only)", lambda W, H: kb_fn(KB_FN["ok"], W, H), self.screen("earn"), st)
-        self.goto("wallet", "wallet")
+        if not self.goto("wallet", "wallet"):
+            return
         self.press("kb.cancel (wallet -> wifi_list)", lambda W, H: kb_fn(KB_FN["cancel"], W, H), self.screen("wifi_list"))
 
     def toggle_pair(self, bid, rect_fn, field):
@@ -668,19 +788,21 @@ class Bench:
         if not self.o.allow_writes:
             self.skip_button("olostep.accept", "turns the Olostep opt-in ON (persisted); opt-in --allow-writes, restored right after")
             return
-        self.goto("olostep", "olostep")
+        if not self.goto("olostep", "olostep"):
+            return
         a = self.press("olostep.accept", v2_consent_accept, lambda b, x: (x.get("v2_name") != "olostep" and x.get("olostep") is True,
                                                                          "screen=%s olostep=%s" % (x.get("v2_name"), x.get("olostep"))))
         if a is not None and a.get("olostep"):
-            self.goto("home_miner", "miner")
-            self.press("olostep.accept restored: Olostep switched OFF again", v2_miner_olo, self.flips("olostep"))
+            if self.goto("home_miner", "miner"):
+                self.press("olostep.accept restored: Olostep switched OFF again", v2_miner_olo, self.flips("olostep"))
 
     def group_review(self):
         s = self.goto("review", "review")
         if not s:
             return
         self.press("review.back", bottom_left, self.screen("earn"), s, "-> earn")
-        self.goto("review", "review")
+        if not self.goto("review", "review"):
+            return
         if self.o.allow_commit:
             self.press("review.next (commitSetup)", bottom_right, lambda b, a: (True, "screen=%s" % a.get("v2_name")))
         else:
@@ -750,12 +872,17 @@ class Bench:
             self.press("settings.run_setup", lambda W, H: v2_settings(3, 1, W, H), self.screen("welcome"), None, "-> welcome")
         if not self.o.allow_restart:
             self.skip_button("settings.restart", "reboots the board mid-run; opt-in --allow-restart (run last, expects the boot banner)")
-        self.goto("home_settings", "settings")
-        self.press("settings.calibrate", lambda W, H: v2_settings(4, 0, W, H), self.screen("calibrate"), None, "-> calibrate")
+        if self.goto("home_settings", "settings"):
+            if getattr(self.o, "preserve_cal", False):
+                self.skip_button("settings.calibrate", "--preserve-cal set: preserving stored touch calibration (fry_ui/tcal)")
+            else:
+                cal_after = self.press("settings.calibrate", lambda W, H: v2_settings(4, 0, W, H), self.screen("calibrate"), None, "-> calibrate")
+                if cal_after is not None and cal_after.get("ok") and cal_after.get("v2_name") == "calibrate":
+                    self.calib("CALIB_TEST after settings.calibrate")
         self.r.skip("calibrate targets", "the 4 targets are calibration samples, not buttons: tapping them would save a new touch calibration")
-        self.goto("home_settings", "settings")
-        self.press("settings.factory_reset (opens the hold sheet only)", lambda W, H: v2_settings(4, 1, W, H), self.screen("reset_hold"), None,
-                   "-> reset_hold")
+        if self.goto("home_settings", "settings"):
+            self.press("settings.factory_reset (opens the hold sheet only)", lambda W, H: v2_settings(4, 1, W, H), self.screen("reset_hold"), None,
+                       "-> reset_hold")
 
     def rotate(self):
         s = self.goto("home_settings", "settings")
@@ -795,11 +922,33 @@ class Bench:
 
     def soak(self, ms):
         self.l.send("RESET_UI")
+        settle_s = getattr(self.o, "soak_settle_s", None)
+        if settle_s is None:
+            settle_s = 0.0 if isinstance(self.l.ser, SimDevice) else 0.15
+        if settle_s > 0:
+            self.l.drain(settle_s)
+        pre = self.state()
         s = self.l.send("SOAK %d" % ms, timeout=ms / 1000.0 + 8)
         self.r.check("SOAK %d s idle: 0 phantom touches" % (ms // 1000), s.get("ok") and s.get("phantoms") == 0, "touches=%s" % s.get("touches"))
         self.r.check("SOAK heap delta within -4096 B", s.get("ok") and int(s.get("heap_delta", -99999)) >= -4096,
                      "heap_start=%s heap=%s delta=%s" % (s.get("heap_start"), s.get("heap"), s.get("heap_delta")))
-        out("INFO SOAK ticks=%s avg_tick_us=%s max_tick_us=%s" % (s.get("ticks"), s.get("avg_tick_us"), s.get("max_tick_us")))
+        fc_delta = s.get("full_clears_delta") if s.get("ok") else None
+        pr_delta = s.get("partial_redraws_delta") if s.get("ok") else None
+        post = None
+        if s.get("ok") and (fc_delta is None or pr_delta is None):
+            post = self.state()
+            if fc_delta is None and pre.get("ok") and post.get("ok") and "full_clears" in pre and "full_clears" in post:
+                fc_delta = int(post["full_clears"]) - int(pre["full_clears"])
+            if pr_delta is None and pre.get("ok") and post.get("ok") and "partial_redraws" in pre and "partial_redraws" in post:
+                pr_delta = int(post["partial_redraws"]) - int(pre["partial_redraws"])
+        self.r.check("SOAK %d s steady-state: 0 full-screen clears" % (ms // 1000),
+                     s.get("ok") and fc_delta is not None and int(fc_delta) == 0,
+                     "full_clears_delta=%s partial_redraws_delta=%s" % (fc_delta, pr_delta))
+        ref = post or pre
+        sprite_depth = ref.get("sprite_depth", self.sprite_depth)
+        has_smooth = ref.get("has_smooth", self.has_smooth)
+        out("INFO SOAK ticks=%s avg_tick_us=%s max_tick_us=%s full_clears_delta=%s partial_redraws_delta=%s sprite_depth=%s has_smooth=%s" %
+            (s.get("ticks"), s.get("avg_tick_us"), s.get("max_tick_us"), fc_delta, pr_delta, sprite_depth, has_smooth))
 
     def restart_test(self):
         self.goto("home_settings", "settings")
@@ -810,7 +959,10 @@ class Bench:
         booted = self.l.wait_boot(25.0)
         self.r.check("settings.restart reboots the board (boot banner seen)", booted)
         if booted:
-            info = self.l.send("INFO")
+            settle_wait = getattr(self.o, "settle_wait", 25.0)
+            settle_quiet = getattr(self.o, "settle_quiet", 2.0)
+            self.l.wait_settle(max_wait=settle_wait, quiet=settle_quiet)
+            info = self.l.send("INFO", timeout=15.0)
             self.r.check("settings.restart: FRY_TEST answers again after the reboot", bool(info.get("ok")))
 
     def restore(self):
@@ -873,19 +1025,27 @@ class SimDevice:
 
     ROT_MAP = [(9.5, 7.25, 120.0, 80.0), (8.0, 9.0, 300.0, 40.0), (-9.5, -7.25, 3900.0, 3800.0), (-8.0, -9.0, 3500.0, 3700.0)]
 
-    def __init__(self, dead=(), provisioned=False, networks=2):
+    def __init__(self, dead=(), provisioned=False, networks=2, has_smooth=False, cal_active=True, soak_full_clears=0):
         self.out = b""
         self.dead = set(dead)
         self.prov = provisioned
         self.networks = networks
+        self.has_smooth = bool(has_smooth)
+        self.cal_active = bool(cal_active)
+        self.sprite_depth = 16 if self.has_smooth else 0
+        self.soak_full_clears = int(soak_full_clears)
         self.scr, self.tab = "home", 0
         self.layer, self.show, self.text = 0, 1, ""
         self.saver, self.dvpn, self.olostep, self.bright, self.rot = False, True, False, 60, 0
         self.key_edit, self.prev, self.hold = False, "home", 0
         self.n_ssid, self.scanning, self.scan_polls = 0, False, 0
         self.draft_ssid = ""
-        self.redraws, self.heap, self.saver_to = 1, 150000, 30
+        self.redraws, self.full_clears, self.partial_redraws = 1, 1, 0
+        self.heap, self.saver_to = 150000, 30
         self.calls = []
+
+    def cal_params(self):
+        return self.ROT_MAP[self.rot] if self.cal_active else (1.0, 1.0, 0.0, 0.0)
 
     # --- wire
     def read(self, n):
@@ -919,8 +1079,10 @@ class SimDevice:
                 "layer": self.layer, "show": self.show, "input_len": len(self.text), "modal": "olostep_consent" if self.scr == "olostep" else "none",
                 "saver": self.saver, "consent": self.scr == "olostep", "dvpn": self.dvpn, "olostep": self.olostep, "bright": self.bright,
                 "rot": self.rot, "cal_step": 0, "focus": focus, "hold_pct": self.hold, "scan_count": self.n_ssid,
-                "scanning": 1 if self.scanning else 0, "cw": W, "ch": H, "redraws": self.redraws, "heap": self.heap,
-                "has_key": self.prov, "has_wifi": self.prov}
+                "scanning": 1 if self.scanning else 0, "cw": W, "ch": H, "redraws": self.redraws,
+                "full_clears": self.full_clears, "partial_redraws": self.partial_redraws,
+                "sprite_depth": self.sprite_depth, "has_smooth": self.has_smooth,
+                "heap": self.heap, "has_key": self.prov, "has_wifi": self.prov}
 
     def handle(self, line):
         m = re.match(r"FRY_TEST (\S+)(?: (.*?))? ?#(\d+)$", line)
@@ -930,7 +1092,8 @@ class SimDevice:
         self.calls.append(cmd)
         if cmd == "INFO":
             self.reply({"cmd": cmd, "ok": True, "fw": "sim", "chip": "SIM", "mode": "TOUCHSCREEN", "panel": "ILI9341", "touch": "XPT2046",
-                        "touch_init_ok": True, "free_heap": self.heap}, seq)
+                        "touch_init_ok": True, "free_heap": self.heap,
+                        "sprite_depth": self.sprite_depth, "has_smooth": self.has_smooth}, seq)
         elif cmd == "SCREEN_STATE":
             if self.scanning:
                 self.scan_polls += 1
@@ -945,22 +1108,28 @@ class SimDevice:
             d.update({k: "%04x" % v for k, v in LOCKED.items()})
             self.reply(d, seq)
         elif cmd == "CALIB_TEST":
-            sx, sy, ox, oy = self.ROT_MAP[self.rot]
-            W, H = 320, 240
-            sample = [(0, 0), (W - 1, 0), (W - 1, H - 1), (0, H - 1), (W // 2, H // 2), (W // 4, H // 4), (3 * W // 4, H // 4),
-                      (3 * W // 4, 3 * H // 4), (W // 4, 3 * H // 4)]
-            self.reply({"cmd": cmd, "ok": True, "cal": True, "w": W, "h": H,
-                        "pts": [[int(sx * x + ox), int(sy * y + oy), x, y] for x, y in sample]}, seq)
+            sx, sy, ox, oy = self.cal_params()
+            W, H = self.dims
+            mx, my = W // 5, H // 5
+            x0, x1 = mx, W - 1 - mx
+            y0, y1 = my, H - 1 - my
+            ix0, ix1 = W // 3, (2 * W) // 3
+            iy0, iy1 = H // 3, (2 * H) // 3
+            sample = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (W // 2, H // 2),
+                      (ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1)]
+            self.reply({"cmd": cmd, "ok": True, "cal": self.cal_active, "w": W, "h": H,
+                        "pts": [[int(round(sx * x + ox)), int(round(sy * y + oy)), x, y] for x, y in sample]}, seq)
         elif cmd == "RESET_UI":
             self.scr, self.tab, self.saver, self.text, self.hold = "home", 0, False, "", 0
             self.redraws += 1
+            self.full_clears += 1
             self.reply(self.state_reply(cmd), seq)
         elif cmd == "GOTO":
             self.reply(self.do_goto(args[0] if args else "", seq), seq)
         elif cmd in ("TAP_RAW", "TAP"):
             if cmd == "TAP_RAW":
                 rx, ry, z = int(args[0]), int(args[1]), int(args[2])
-                sx, sy, ox, oy = self.ROT_MAP[self.rot]
+                sx, sy, ox, oy = self.cal_params()
                 x, y = int(round((rx - ox) / sx)), int(round((ry - oy) / sy))
             else:
                 x, y, z = int(args[0]), int(args[1]), 900
@@ -970,7 +1139,7 @@ class SimDevice:
         elif cmd == "PRESS":
             x, y, z = int(args[0]), int(args[1]), int(args[2])
             if len(args) < 4:  # raw space
-                sx, sy, ox, oy = self.ROT_MAP[self.rot]
+                sx, sy, ox, oy = self.cal_params()
                 x, y = int(round((x - ox) / sx)), int(round((y - oy) / sy))
             W, H = self.dims
             self.hold = 8 if (self.scr == "reset_hold" and self.hit(v2_hold_btn(W, H), x, y)) else 0
@@ -981,8 +1150,15 @@ class SimDevice:
             self.redraws += 1
             self.reply(self.state_reply(cmd), seq)
         elif cmd == "SOAK":
-            self.reply({"cmd": cmd, "ok": True, "ms": int(args[0]), "touches": 0, "phantoms": 0, "ticks": 100, "avg_tick_us": 900,
-                        "max_tick_us": 4000, "heap_start": self.heap, "heap": self.heap, "heap_delta": 0}, seq)
+            ms = int(args[0])
+            fc_delta = self.soak_full_clears
+            pr_delta = max(1, ms // 100)
+            self.full_clears += fc_delta
+            self.partial_redraws += pr_delta
+            self.redraws += fc_delta + pr_delta
+            self.reply({"cmd": cmd, "ok": True, "ms": ms, "touches": 0, "phantoms": 0, "ticks": 100, "avg_tick_us": 900,
+                        "max_tick_us": 4000, "heap_start": self.heap, "heap": self.heap, "heap_delta": 0,
+                        "full_clears_delta": fc_delta, "partial_redraws_delta": pr_delta}, seq)
         else:
             self.reply({"cmd": cmd, "ok": False, "err": "unknown_cmd"}, seq)
 
@@ -1009,13 +1185,16 @@ class SimDevice:
         return self.state_reply("GOTO")
 
     def enter(self, s, scan=True):
-        """TouchUIv2::go() side effects on the text field and the scan."""
+        """TouchUIv2::go() side effects on the text field, scan, and calibration."""
         self.hold = 0
         self.text = {"key": "FEM-"}.get(s, "")
         self.layer = {"key": 1, "wallet": 1}.get(s, 0)
         self.show = 0 if s == "wifi_pass" else 1
         if s == "wifi_list":
             self.n_ssid, self.scanning, self.scan_polls = 0, scan, 0
+        elif s == "calibrate":
+            # Mirrors TouchUIv2::go(V2Screen::Calibrate): zeroes fry_ui/tcal and resets live calOk_=false (identity).
+            self.cal_active = False
 
     def hit(self, rect, x, y):
         return rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]
@@ -1085,10 +1264,10 @@ class SimDevice:
             return
         sc = s.scr
         if sc == "welcome":
-            if s.hit(grid_btn(0, 1, 3, W, H), x, y) and s.alive("welcome.on_this_screen"):
+            if s.hit(v2_welcome_screen(W, H, s.has_smooth), x, y) and s.alive("welcome.on_this_screen"):
                 s.key_edit = False
                 s.go("key")
-            elif s.hit(grid_btn(1, 1, 3, W, H), x, y) and s.alive("welcome.with_fry_app"):
+            elif s.hit(v2_welcome_app(W, H, s.has_smooth), x, y) and s.alive("welcome.with_fry_app"):
                 s.go("app_qr")
         elif sc == "app_qr":
             if s.hit(bottom_left(W, H), x, y) and s.alive("app_qr.back"):
@@ -1201,13 +1380,16 @@ class SimDevice:
             s.go("reset_hold")
 
 
-def run_sim(dead=(), provisioned=False, groups=None, networks=2):
+def run_sim(dead=(), provisioned=False, groups=None, networks=2, has_smooth=False, cal_active=True,
+            preserve_cal=False, soak_full_clears=0):
     """Run the full runner against the simulator; returns (results, bench, sim)."""
     global out
-    sim = SimDevice(dead=dead, provisioned=provisioned, networks=networks)
+    sim = SimDevice(dead=dead, provisioned=provisioned, networks=networks, has_smooth=has_smooth,
+                    cal_active=cal_active, soak_full_clears=soak_full_clears)
     link = Link(sim)
     res = Results()
-    opts = argparse.Namespace(soak_ms=1000, allow_ota=False, allow_restart=False, allow_writes=False, allow_commit=False)
+    opts = argparse.Namespace(soak_ms=1000, allow_ota=False, allow_restart=False, allow_writes=False, allow_commit=False,
+                              preserve_cal=preserve_cal, settle_wait=0.0, settle_quiet=0.0, soak_settle_s=0.0)
     b = Bench(link, res, opts)
     saved = out
     out = Sink()  # stdout only
@@ -1230,8 +1412,8 @@ def selftest(repo):
         bad += 0 if ok else 1
 
     os.environ["FRY_BENCH_QUIET"] = "1"
-    res, b, sim = run_sim()
-    report("1 unprovisioned sim, every group: no failure, no dead button", not res.failed and not res.dead,
+    res, b, sim = run_sim(has_smooth=False)
+    report("1 unprovisioned non-smooth sim, every group: no failure, no dead button", not res.failed and not res.dead,
            "failed=%s dead=%s" % ([f[0] for f in res.failed][:4], res.dead))
     report("1b the run covers the whole matrix (>= 160 buttons incl. 112 keyboard keys, taps >= buttons)", b.buttons >= 160 and b.taps >= b.buttons,
            "buttons=%d taps=%d" % (b.buttons, b.taps))
@@ -1240,8 +1422,19 @@ def selftest(repo):
            str(sorted(set(sim.calls))))
     report("1d dVPN, Olostep, brightness and rotation are as at the start", sim.dvpn is True and sim.olostep is False and sim.bright == 60 and sim.rot == 0,
            "dvpn=%s olo=%s bright=%s rot=%s" % (sim.dvpn, sim.olostep, sim.bright, sim.rot))
+    report("1e settings.calibrate reset cal_active and resynced affine cleanly", sim.cal_active is False and not res.failed)
 
-    res, b, sim = run_sim(provisioned=True)
+    res_s, b_s, sim_s = run_sim(has_smooth=True)
+    report("1f unprovisioned smooth-UI sim (has_smooth=True), every group: no failure, no dead button",
+           not res_s.failed and not res_s.dead and b_s.has_smooth is True,
+           "failed=%s dead=%s has_smooth=%s" % ([f[0] for f in res_s.failed][:4], res_s.dead, b_s.has_smooth))
+
+    res_p, b_p, sim_p = run_sim(has_smooth=True, preserve_cal=True)
+    report("1g --preserve-cal skips settings.calibrate and keeps cal_active=True",
+           not res_p.failed and not res_p.dead and sim_p.cal_active is True,
+           "failed=%s cal_active=%s" % ([f[0] for f in res_p.failed][:4], sim_p.cal_active))
+
+    res, b, sim = run_sim(provisioned=True, has_smooth=True)
     report("2 provisioned sim: Welcome / AppQr are skipped with a reason, everything else passes", not res.failed and not res.dead and
            any("provisioned" in why for _, why in res.skips), "failed=%s skips=%d" % ([f[0] for f in res.failed][:4], len(res.skips)))
 
@@ -1262,6 +1455,9 @@ def selftest(repo):
         report("4c LOCKED palette == test/test_ui_fry_palette asserts", not diffs, str(diffs))
     else:
         print("  (palette cross-check against the repo skipped: pass --repo <worktree>)")
+    report("4d smooth-UI Welcome rects match C++ v2WelcomeScreenRect / v2WelcomeAppRect",
+           v2_welcome_screen(320, 240, True) == (10, 62, 300, 66) and center(v2_welcome_screen(320, 240, True)) == (160, 95) and
+           v2_welcome_app(320, 240, True) == (10, 140, 300, 66) and center(v2_welcome_app(320, 240, True)) == (160, 173))
     # 5. redaction covers both miner-key families, and the run files are owner-only
     k1, k2 = "FEM-" + "A1b2C3d4" * 4, "IOT-" + "Z9y8X7w6" * 4
     red = redact("key=%s other %s masked FEM-\u2026ABCD short IOT-ab" % (k1, k2))
@@ -1312,7 +1508,11 @@ def main():
     ap.add_argument("--allow-writes", action="store_true")
     ap.add_argument("--allow-commit", action="store_true")
     ap.add_argument("--allow-fenced-port", action="store_true")
+    ap.add_argument("--preserve-cal", action="store_true",
+                    help="skip settings.calibrate so stored touch calibration in NVS (fry_ui/tcal) is preserved")
     ap.add_argument("--boot-wait", type=float, default=15.0, help="seconds to wait for the boot banner after opening the port")
+    ap.add_argument("--settle-wait", type=float, default=25.0,
+                    help="seconds to wait for post-boot Wi-Fi/API/WG/OTA startup to settle before INFO #1")
     a = ap.parse_args()
     if a.selftest:
         return selftest(a.repo or os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))  # tools/bench/ -> the repository root
@@ -1347,8 +1547,12 @@ def main():
         return 2
     out("fry_test_bench image=%s port=%s start=%s" % (a.label, a.port, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
     link = Link(ser, trace)
-    if not link.wait_boot(a.boot_wait):
+    booted = link.wait_boot(a.boot_wait)
+    if not booted:
         out("INFO no boot banner within %.0f s (the board did not reset on open): continuing" % a.boot_wait)
+    if booted or link.needs_settle():
+        out("INFO waiting for post-boot startup to settle (up to %.0f s)" % a.settle_wait)
+        link.wait_settle(max_wait=a.settle_wait)
     link.drain(0.8)
     res = Results()
     bench = Bench(link, res, a)
