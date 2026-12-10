@@ -110,6 +110,8 @@ class TouchUI {  // touch screens; superset: uses ScreenAnimator widgets
   bool tick(uint32_t nowMs);  // non-blocking; returns true if redrawn
 #if defined(FRY_UI_TEST_CMD)  // bench image only (esp32-cyd-touch_hwtest): read-only views + a state reset for src/ui/ui_test_cmd.cpp
   uint32_t redrawCount() const;
+  uint32_t fullClearCount() const;
+  uint32_t partialRedrawCount() const;
   bool resetArmed() const;
   uint8_t inputLen() const;
   const char* inputBytesForCrcOnly() const;  // never print: callers hash it

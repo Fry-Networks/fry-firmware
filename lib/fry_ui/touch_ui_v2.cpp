@@ -364,6 +364,10 @@ void TouchUIv2::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource
 #if defined(FRY_UI_TEST_CMD)
   redraws_ = 0;
 #endif
+#if defined(FRY_UI_TEST_CMD) || defined(PIO_UNIT_TESTING) || defined(UNIT_TEST)
+  fullClears_ = 0;
+  partialRedraws_ = 0;
+#endif
 }
 
 void TouchUIv2::setBle0AStatus(const Ble0AStatus& st) {
@@ -681,6 +685,7 @@ bool TouchUIv2::gotoV2ForTest(V2Screen s, HomeTab tab, bool editKey, uint32_t no
   prevPressed_ = false;
   relCount_ = 0;
   saverActive_ = false;
+  lastPollMs_ = nowMs;
   tab_ = tab;
   keyEditMode_ = editKey;
   if (s == V2Screen::Calibrate || s == V2Screen::WifiList) {
@@ -708,6 +713,7 @@ void TouchUIv2::resetForTest(uint32_t nowMs) {
   relCount_ = 0;
   saverActive_ = false;
   keyEditMode_ = false;
+  lastInputMs_ = nowMs;
   tab_ = HomeTab::Status;
   st_->load(snap_);
   go((snap_.hasWifi && snap_.hasMinerKey) ? V2Screen::Home : V2Screen::Welcome, nowMs);
@@ -1990,9 +1996,15 @@ bool TouchUIv2::tick(uint32_t now) {
 #endif
 #if defined(FRY_HAS_SMOOTH_UI)
   if (c_->hasSmooth() && renderedOnce_ && mask != kDirtyAll) {
+#if defined(FRY_UI_TEST_CMD) || defined(PIO_UNIT_TESTING) || defined(UNIT_TEST)
+    partialRedraws_++;
+#endif
     renderPartial(mask);
     return true;
   }
+#endif
+#if defined(FRY_UI_TEST_CMD) || defined(PIO_UNIT_TESTING) || defined(UNIT_TEST)
+  fullClears_++;
 #endif
   render();
   return true;

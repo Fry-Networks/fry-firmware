@@ -1150,17 +1150,55 @@ void DisplayRendererV2::drawCoreRegion(disp::Canvas& c, const Ble0AStatus& st, u
   if (by + bh > y + h - footH) bh = (int16_t)(y + h - footH - by);
 
   if (bw <= 0 || bh <= 0) return;
-  const bool buffered = c.beginRegion(bx, by, bw, bh, p.bg);
-  if (!buffered) {
-    c.beginBatch();
-    c.fillRect(bx, by, bw, bh, p.bg);
+  if (bw <= 128 && bh <= 128) {
+    const bool buffered = c.beginRegion(bx, by, bw, bh, p.bg);
+    if (!buffered) {
+      c.beginBatch();
+      c.fillRect(bx, by, bw, bh, p.bg);
+    }
+    drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+    if (buffered) {
+      c.endRegion();
+    } else {
+      c.endBatch();
+    }
+    return;
   }
-  drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
-  if (buffered) {
+
+  // Oversized core box (e.g. Saver / !full 219x219 > 128x128): tile cleanly into <=128x128 sprite passes.
+  const int16_t firstW = bw > 128 ? 128 : bw;
+  const int16_t firstH = bh > 128 ? 128 : bh;
+  if (c.beginRegion(bx, by, firstW, firstH, p.bg)) {
+    drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
     c.endRegion();
-  } else {
-    c.endBatch();
+    for (int16_t oy = 0; oy < bh; oy = (int16_t)(oy + 128)) {
+      const int16_t th = (int16_t)((bh - oy) > 128 ? 128 : (bh - oy));
+      for (int16_t ox = 0; ox < bw; ox = (int16_t)(ox + 128)) {
+        if (ox == 0 && oy == 0) continue;  // tile (0,0) already drawn above
+        const int16_t tw = (int16_t)((bw - ox) > 128 ? 128 : (bw - ox));
+        const int16_t tx = (int16_t)(bx + ox);
+        const int16_t ty = (int16_t)(by + oy);
+        if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+          drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+          c.endRegion();
+        } else {
+          c.beginBatch();
+          c.fillRect(tx, ty, tw, th, p.bg);
+          c.setClip(tx, ty, tw, th);
+          drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+          c.clearClip();
+          c.endBatch();
+        }
+      }
+    }
+    return;
   }
+
+  // Tier 3 direct fallback when spriteReady_ == false (low boot heap): single batched wipe + draw.
+  c.beginBatch();
+  c.fillRect(bx, by, bw, bh, p.bg);
+  drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+  c.endBatch();
 }
 
 void DisplayRendererV2::drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x,

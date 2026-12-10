@@ -65,6 +65,7 @@ struct TestTouchHw {
   int z;                          // LovyanGFX's pressure formula over the same samples
 };
 bool lgfxTouchInitOk();
+uint8_t lgfxSpriteDepth();
 void lgfxTestTap(int16_t x, int16_t y, uint16_t z, bool screenSpace);
 void lgfxTestPress(int16_t x, int16_t y, uint16_t z, bool screenSpace);
 void lgfxTestRelease();
