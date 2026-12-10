@@ -30,12 +30,12 @@ const section = (id) => {
 // key -> expected kind: photo (WebP, needs attribution) or svg
 const BOARDS = [
   { key: "esp32", label: "ESP32", kind: "photo" },
-  { key: "esp32-s3", label: "ESP32-S3", kind: "svg" },
+  { key: "esp32-s3", label: "ESP32-S3", kind: "photo" },
   { key: "esp32-c3", label: "ESP32-C3", kind: "photo" },
   { key: "esp8266", label: "ESP8266", kind: "photo" },
   { key: "pico", label: "Pico", kind: "photo" },
   { key: "bk7231n", label: "BK7231N", kind: "svg" },
-  { key: "cyd", label: "CYD", kind: "svg" },
+  { key: "cyd", label: "CYD", kind: "photo" },
 ];
 
 function checkImg(tag, where) {
@@ -120,6 +120,10 @@ test("every non-SVG photo has a footer attribution entry", () => {
     assert.ok(entry, `no attribution entry for ${src}`);
     if (/Operator-approved product listing photo \(self-hosted\)/.test(entry)) {
       assert.ok(/href="https:\/\/www\.aliexpress\.us\/item\/\d+\.html"/.test(entry), `${src}: listing URL missing or not clean`);
+      const row = readFileSync(path.join(flashDir, "img/SOURCES.md"), "utf8").split("\n").find((l) => l.includes(src.replace(/^img\//, "")));
+      assert.ok(row && row.includes(createHash("sha256").update(readFileSync(path.join(flashDir, src))).digest("hex")), `${src}: not listed in img/SOURCES.md with matching sha256`);
+    } else if (/Fry Networks Store product photo \(self-hosted\)/.test(entry)) {
+      assert.ok(/href="https:\/\/frynetworks\.com\/"/.test(entry), `${src}: Fry Networks Store URL missing or not clean`);
       const row = readFileSync(path.join(flashDir, "img/SOURCES.md"), "utf8").split("\n").find((l) => l.includes(src.replace(/^img\//, "")));
       assert.ok(row && row.includes(createHash("sha256").update(readFileSync(path.join(flashDir, src))).digest("hex")), `${src}: not listed in img/SOURCES.md with matching sha256`);
     } else {
