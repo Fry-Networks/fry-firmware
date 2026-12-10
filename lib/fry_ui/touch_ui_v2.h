@@ -246,6 +246,7 @@ class TouchUIv2 {
   static constexpr uint8_t kDirtyInput = 1u << 1;
   static constexpr uint8_t kDirtyHoldBar = 1u << 2;
   static constexpr uint8_t kDirtyTelemetry = 1u << 3;
+  static constexpr uint8_t kDirtyStory = 1u << 4;
   static constexpr uint8_t kDirtyAll = 0xFFu;
 
   void markDirty(uint8_t mask) { dirtyMask_ |= mask; }

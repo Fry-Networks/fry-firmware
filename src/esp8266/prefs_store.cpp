@@ -84,6 +84,7 @@ String PrefsStore::getString(const char* key, const String& defaultValue) {
 }
 
 size_t PrefsStore::getString(const char* key, char* value, size_t maxLen) {
+  if (!value || maxLen == 0) return 0;
   String s = getString(key, "");
   strlcpy(value, s.c_str(), maxLen);
   return strlen(value);

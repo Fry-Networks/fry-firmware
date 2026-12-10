@@ -189,31 +189,44 @@ class LgfxCanvas : public fry::disp::Canvas {
     }
   }
   void initRegionSprite() {
-    const uint32_t freePre = ESP.getFreeHeap();
-    const uint32_t maxAllocPre = ESP.getMaxAllocHeap();
     spriteReady_ = false;
     spriteDepth_ = 0;
+    spriteW_ = 0;
+    spriteH_ = 0;
+    spriteFallbacks_ = 0;
 
-    // Tier 1: 16-bit RGB565 (128x128x2 = 32,768 B) when pre-Wi-Fi contiguous & total heap comfortably clear floor.
-    if (maxAllocPre >= (32768u + 114688u) && freePre >= (32768u + 131072u)) {
-      regionSprite_.setColorDepth(16);
-      if (regionSprite_.createSprite(kMaxRegionW, kMaxRegionH) != nullptr) {
-        spriteReady_ = true;
-        spriteDepth_ = 16;
-      } else {
-        regionSprite_.deleteSprite();
-      }
-    }
+    // Tiered init-only sprite allocation (zero runtime heap churn).
+    // Classic ESP32 DRAM0 caps max contiguous block near ~110-120 KiB at boot (live CYD measured
+    // heap=130036 blk=77812 post-Wi-Fi), so Tier 1 clears >=64 KiB contiguous + >=112 KiB total
+    // headroom for Wi-Fi/TLS/NimBLE, and Tier 2b/2c horizontal strip sprites (6-16 KiB) prevent
+    // silent degradation to Tier 3 unbuffered direct-LCD fillRect flicker under heap fragmentation.
+    struct SpriteTier {
+      int16_t w;
+      int16_t h;
+      uint8_t depth;
+      uint32_t minMaxAllocHeadroom;
+      uint32_t minFreeHeadroom;
+    };
+    static const SpriteTier kTiers[] = {
+        {128, 128, 16, 65536u, 114688u},  // Tier 1:  32,768 B (RGB565 full tile)
+        {128, 128,  8, 40960u,  57344u},  // Tier 2:  16,384 B (RGB332 full tile)
+        {128,  64, 16, 32768u,  49152u},  // Tier 2b: 16,384 B (RGB565 horizontal strip)
+        {128,  64,  8, 24576u,  32768u},  // Tier 2b:  8,192 B (RGB332 horizontal strip)
+        {128,  48,  8, 16384u,  24576u},  // Tier 2c:  6,144 B (RGB332 compact strip)
+    };
 
-    // Tier 2: 8-bit RGB332 fallback (128x128x1 = 16,384 B) if tighter heap.
-    if (!spriteReady_) {
-      const uint32_t freeT2 = ESP.getFreeHeap();
-      const uint32_t maxAllocT2 = ESP.getMaxAllocHeap();
-      if (maxAllocT2 >= (16384u + 49152u) && freeT2 >= (16384u + 65536u)) {
-        regionSprite_.setColorDepth(8);
-        if (regionSprite_.createSprite(kMaxRegionW, kMaxRegionH) != nullptr) {
+    for (size_t i = 0; i < sizeof(kTiers) / sizeof(kTiers[0]) && !spriteReady_; i++) {
+      const SpriteTier& t = kTiers[i];
+      const uint32_t bytes = (uint32_t)t.w * (uint32_t)t.h * (uint32_t)(t.depth / 8u);
+      const uint32_t freeNow = ESP.getFreeHeap();
+      const uint32_t maxAllocNow = ESP.getMaxAllocHeap();
+      if (maxAllocNow >= (bytes + t.minMaxAllocHeadroom) && freeNow >= (bytes + t.minFreeHeadroom)) {
+        regionSprite_.setColorDepth(t.depth);
+        if (regionSprite_.createSprite(t.w, t.h) != nullptr) {
           spriteReady_ = true;
-          spriteDepth_ = 8;
+          spriteDepth_ = t.depth;
+          spriteW_ = t.w;
+          spriteH_ = t.h;
         } else {
           regionSprite_.deleteSprite();
         }
@@ -224,6 +237,8 @@ class LgfxCanvas : public fry::disp::Canvas {
     if (!spriteReady_) {
       regionSprite_.deleteSprite();
       spriteDepth_ = 0;
+      spriteW_ = 0;
+      spriteH_ = 0;
     } else {
       regionSprite_.setTextWrap(false, false);
       regionSprite_.setTextDatum(lgfx::top_left);
@@ -233,9 +248,9 @@ class LgfxCanvas : public fry::disp::Canvas {
     const uint32_t minFreePost = ESP.getMinFreeHeap();
     const uint32_t maxAllocPost = ESP.getMaxAllocHeap();
     if (spriteReady_) {
-      const uint32_t bytes = (uint32_t)kMaxRegionW * (uint32_t)kMaxRegionH * (uint32_t)(spriteDepth_ / 8u);
+      const uint32_t bytes = (uint32_t)spriteW_ * (uint32_t)spriteH_ * (uint32_t)(spriteDepth_ / 8u);
       Serial.printf("[ui] region sprite ready depth=%d w=%d h=%d bytes=%u free_heap=%u min_free_heap=%u max_alloc=%u\n",
-                    (int)spriteDepth_, (int)kMaxRegionW, (int)kMaxRegionH, (unsigned)bytes,
+                    (int)spriteDepth_, (int)spriteW_, (int)spriteH_, (unsigned)bytes,
                     (unsigned)freePost, (unsigned)minFreePost, (unsigned)maxAllocPost);
     } else {
       Serial.printf("[ui] region sprite fallback=direct free_heap=%u min_free_heap=%u max_alloc=%u\n",
@@ -247,15 +262,27 @@ class LgfxCanvas : public fry::disp::Canvas {
   bool mono() const override { return false; }
   bool hasSmooth() const override { return true; }
   uint8_t spriteDepth() const { return spriteDepth_; }
+  int16_t maxRegionW() const override { return spriteReady_ ? spriteW_ : kMaxRegionW; }
+  int16_t maxRegionH() const override { return spriteReady_ ? spriteH_ : kMaxRegionH; }
+  uint32_t spriteFallbackCount() const override { return spriteFallbacks_; }
+  uint16_t spriteW() const { return (uint16_t)spriteW_; }
+  uint16_t spriteH() const { return (uint16_t)spriteH_; }
   void beginBatch() override {
-    if (!inRegion_) d_.startWrite();
+    batchDepth_++;
+    d_.startWrite();
   }
   void endBatch() override {
-    if (!inRegion_) d_.endWrite();
+    if (batchDepth_ > 0) {
+      batchDepth_--;
+      d_.endWrite();
+    }
   }
   bool beginRegion(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t bg) override {
     if (inRegion_) endRegion();
-    if (!spriteReady_ || w <= 0 || h <= 0 || w > kMaxRegionW || h > kMaxRegionH) return false;
+    if (!spriteReady_ || w <= 0 || h <= 0 || w > spriteW_ || h > spriteH_) {
+      spriteFallbacks_++;
+      return false;
+    }
     regX_ = x;
     regY_ = y;
     regW_ = w;
@@ -270,12 +297,13 @@ class LgfxCanvas : public fry::disp::Canvas {
     if (!inRegion_) return;
     regionSprite_.clearClipRect();
     inRegion_ = false;
-    d_.startWrite();
+    const bool needWrite = (batchDepth_ == 0);
+    if (needWrite) d_.startWrite();
     d_.setClipRect(regX_, regY_, regW_, regH_);
     regionSprite_.pushSprite(&d_, regX_, regY_);
     d_.waitDMA();
     d_.clearClipRect();
-    d_.endWrite();
+    if (needWrite) d_.endWrite();
   }
   void setClip(int16_t x, int16_t y, int16_t w, int16_t h) override {
     if (inRegion_) {
@@ -546,6 +574,10 @@ class LgfxCanvas : public fry::disp::Canvas {
   lgfx::LGFX_Sprite regionSprite_;
   bool spriteReady_ = false;
   uint8_t spriteDepth_ = 0;
+  int16_t spriteW_ = 0;
+  int16_t spriteH_ = 0;
+  uint32_t spriteFallbacks_ = 0;
+  uint8_t batchDepth_ = 0;
   bool inRegion_ = false;
   int16_t regX_ = 0, regY_ = 0, regW_ = 0, regH_ = 0;
   lgfx::PointerWrapper vlwWrappers_[kFontCount];
@@ -702,6 +734,9 @@ void lgfxApplyCal(const int16_t cal[8]) {
 #if defined(FRY_UI_TEST_CMD)
 bool lgfxTouchInitOk() { return s_touchInitOk; }
 uint8_t lgfxSpriteDepth() { return s_canvas ? s_canvas->spriteDepth() : 0u; }
+uint32_t lgfxSpriteFallbacks() { return s_canvas ? s_canvas->spriteFallbackCount() : 0u; }
+uint16_t lgfxSpriteW() { return s_canvas ? s_canvas->spriteW() : 0u; }
+uint16_t lgfxSpriteH() { return s_canvas ? s_canvas->spriteH() : 0u; }
 
 void lgfxTestTap(int16_t x, int16_t y, uint16_t z, bool screenSpace) {
   g_inj = Inject();
