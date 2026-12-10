@@ -59,9 +59,9 @@ const versionsIn = (file) => [...read(path.join(root, file)).matchAll(defineRe)]
 // The firmware source moved on to 0.4.35 (release: bump firmware version to 0.4.35) while the served flasher assets stay at the
 // published 0.4.34 until the flasher-move PR regenerates docs/flash (docs/RELEASE-RUNBOOK.md section 5). The two pins are
 // therefore separate constants; each is still an exact match, nothing is loosened.
-const INI_VERSION = "0.4.35";
+const INI_VERSION = "0.4.36";
 
-test("platformio.ini and platformio.boards.ini both define FRY_FIRMWARE_VERSION 0.4.35", () => {
+test("platformio.ini and platformio.boards.ini both define FRY_FIRMWARE_VERSION 0.4.36", () => {
   for (const ini of ["platformio.ini", "platformio.boards.ini"]) {
     const found = versionsIn(ini);
     assert.ok(found.length > 0, `${ini} has no FRY_FIRMWARE_VERSION define`);
