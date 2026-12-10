@@ -72,10 +72,16 @@ DirtyImpact ble0AChangeImpact(V2Screen s, HomeTab tab, bool saver, const Ble0ASt
     const bool ssidConnectingChanged =
         (ma.mode == DisplayMode::Connecting || mb.mode == DisplayMode::Connecting) && strcmp(a.ssid, b.ssid) != 0;
 
+    const bool retryMode = (ma.mode == DisplayMode::Retry || mb.mode == DisplayMode::Retry);
+    const bool retryVisibilityChanged = retryMode && ((a.retry < 0) != (b.retry < 0));
+    const bool retryTickChanged =
+        retryMode && !retryVisibilityChanged && (b.retry >= 0 && (a.retry != b.retry || a.retryOf != b.retryOf));
+
     if (saver) {
       // During Saver, NEVER trigger a full-screen clear from delayed VPN/retry/mode/status changes.
       // Mode or structural text updates repaint via buffered region tiles (kDirtyCore | kDirtyTelemetry | kDirtyStory).
-      if (modeChanged || identityChanged || ssidConnectingChanged || a.vpn != b.vpn || a.olo != b.olo) {
+      if (modeChanged || identityChanged || ssidConnectingChanged || retryVisibilityChanged || a.vpn != b.vpn ||
+          a.olo != b.olo) {
         return DirtyImpact::Partial;
       }
       const bool telemetry =
@@ -90,12 +96,11 @@ DirtyImpact ble0AChangeImpact(V2Screen s, HomeTab tab, bool saver, const Ble0ASt
           strcmp(a.ip, b.ip) != 0 ||
           strcmp(a.ota, b.ota) != 0 ||
           (a.upd >= 0 && a.upd != b.upd) ||
-          (a.retry >= 0 && (a.retry != b.retry || a.retryOf != b.retryOf)) ||
-          ((a.retry < 0) != (b.retry < 0));
+          retryTickChanged;
       return telemetry ? DirtyImpact::Telemetry : DirtyImpact::None;
     }
 
-    if (modeChanged || identityChanged || ssidConnectingChanged) {
+    if (modeChanged || identityChanged || ssidConnectingChanged || retryVisibilityChanged) {
       return DirtyImpact::Full;
     }
     // Non-structural VPN/Olostep toggle (same DisplayMode, e.g. olo flips while vpn==1): repaint buffered regions only.
@@ -114,8 +119,7 @@ DirtyImpact ble0AChangeImpact(V2Screen s, HomeTab tab, bool saver, const Ble0ASt
         strcmp(a.ip, b.ip) != 0 ||
         strcmp(a.ota, b.ota) != 0 ||
         (a.upd >= 0 && a.upd != b.upd) ||
-        (a.retry >= 0 && (a.retry != b.retry || a.retryOf != b.retryOf)) ||
-        ((a.retry < 0) != (b.retry < 0));
+        retryTickChanged;
     return telemetry ? DirtyImpact::Telemetry : DirtyImpact::None;
   }
   if (s == V2Screen::AppQr) {
@@ -283,32 +287,34 @@ void drawNetworkTextStrip(disp::Canvas& c, int16_t rx, int16_t ry, int16_t rw, i
   if (rw <= 0 || rh <= 0) return;
   const int16_t maxW = clampRegionDim(c.maxRegionW());
   const int16_t maxH = clampRegionDim(c.maxRegionH());
-  const int16_t tileH = rh > maxH ? maxH : rh;
+  const int16_t firstH = rh > maxH ? maxH : rh;
   const int16_t firstW = rw > maxW ? maxW : rw;
-  if (c.beginRegion(rx, ry, firstW, tileH, bg)) {
+  if (c.beginRegion(rx, ry, firstW, firstH, bg)) {
     c.beginBatch();
     drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
     c.endRegion();
     const int16_t textW = c.measureStyledText(text, role);
-    int16_t off = firstW;
-    while (off < rw) {
-      const int16_t rem = (int16_t)(rw - off);
-      const int16_t tw = rem > maxW ? maxW : rem;
-      const int16_t tx = (int16_t)(rx + off);
-      if (c.beginRegion(tx, ry, tw, tileH, bg)) {
-        if (textW > off) {
-          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
-        }
-        c.endRegion();
-      } else {
-        c.fillRect(tx, ry, tw, tileH, bg);
-        if (textW > off) {
-          c.setClip(tx, ry, tw, tileH);
-          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
-          c.clearClip();
+    for (int16_t oy = 0; oy < rh; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((rh - oy) > maxH ? maxH : (rh - oy));
+      const int16_t ty = (int16_t)(ry + oy);
+      for (int16_t ox = 0; ox < rw; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((rw - ox) > maxW ? maxW : (rw - ox));
+        const int16_t tx = (int16_t)(rx + ox);
+        if (c.beginRegion(tx, ty, tw, th, bg)) {
+          if (textW > ox) {
+            drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+          }
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, bg);
+          if (textW > ox) {
+            c.setClip(tx, ty, tw, th);
+            drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+            c.clearClip();
+          }
         }
       }
-      off = (int16_t)(off + tw);
     }
     c.endBatch();
     return;
@@ -324,27 +330,29 @@ void drawNetworkPillBuffered(disp::Canvas& c, int16_t rx, int16_t ry, int16_t rw
   if (rw <= 0 || rh <= 0) return;
   const int16_t maxW = clampRegionDim(c.maxRegionW());
   const int16_t maxH = clampRegionDim(c.maxRegionH());
-  const int16_t tileH = rh > maxH ? maxH : rh;
+  const int16_t firstH = rh > maxH ? maxH : rh;
   const int16_t firstW = rw > maxW ? maxW : rw;
-  if (c.beginRegion(rx, ry, firstW, tileH, bg)) {
+  if (c.beginRegion(rx, ry, firstW, firstH, bg)) {
     c.beginBatch();
     drawPill(c, rx, ry, rw, rh, label, active, col, p);
     c.endRegion();
-    int16_t off = firstW;
-    while (off < rw) {
-      const int16_t rem = (int16_t)(rw - off);
-      const int16_t tw = rem > maxW ? maxW : rem;
-      const int16_t tx = (int16_t)(rx + off);
-      if (c.beginRegion(tx, ry, tw, tileH, bg)) {
-        drawPill(c, rx, ry, rw, rh, label, active, col, p);
-        c.endRegion();
-      } else {
-        c.fillRect(tx, ry, tw, tileH, bg);
-        c.setClip(tx, ry, tw, tileH);
-        drawPill(c, rx, ry, rw, rh, label, active, col, p);
-        c.clearClip();
+    for (int16_t oy = 0; oy < rh; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((rh - oy) > maxH ? maxH : (rh - oy));
+      const int16_t ty = (int16_t)(ry + oy);
+      for (int16_t ox = 0; ox < rw; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((rw - ox) > maxW ? maxW : (rw - ox));
+        const int16_t tx = (int16_t)(rx + ox);
+        if (c.beginRegion(tx, ty, tw, th, bg)) {
+          drawPill(c, rx, ry, rw, rh, label, active, col, p);
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, bg);
+          c.setClip(tx, ty, tw, th);
+          drawPill(c, rx, ry, rw, rh, label, active, col, p);
+          c.clearClip();
+        }
       }
-      off = (int16_t)(off + tw);
     }
     c.endBatch();
     return;
@@ -1380,9 +1388,10 @@ void TouchUIv2::renderHome() {
                         p.fg, smooth_pal::kS1);
         const int8_t netRssi = externalBle0A_ ? ble0a_.rssi : status_.rssi;
         const bool netHasRssi = externalBle0A_ ? ble0a_.hasRssi : (status_.rssi < 0);
+        const char* netIp = (externalBle0A_ && ble0a_.ip[0]) ? ble0a_.ip : (status_.ip[0] ? status_.ip : "n/a");
         DisplayRendererV2::drawSignalBars(*c_, (int16_t)(W - 32), 36, rssiBars(netRssi, netHasRssi),
                                           p.accent, smooth_pal::kB1);
-        snprintf(buf, sizeof(buf), "IP  %s", status_.ip[0] ? status_.ip : "n/a");
+        snprintf(buf, sizeof(buf), "IP  %s", netIp);
         drawTruncStyled(*c_, 16, 54, (int16_t)(W - 32), buf, disp::FontRole::MonoSm, p.dim, smooth_pal::kS1);
         snprintf(buf, sizeof(buf), "Signal  %d dBm (%s)", (int)netRssi,
                  rssiWord(netRssi, netHasRssi));
@@ -1571,7 +1580,7 @@ void TouchUIv2::renderNetworkTelemetry() {
   }
 
   // IP line inside top Network card (tiled <= maxW x 16)
-  const char* netIp = status_.ip[0] ? status_.ip : (externalBle0A_ && ble0a_.ip[0] ? ble0a_.ip : "n/a");
+  const char* netIp = (externalBle0A_ && ble0a_.ip[0]) ? ble0a_.ip : (status_.ip[0] ? status_.ip : "n/a");
   snprintf(buf, sizeof(buf), "IP  %s", netIp);
   drawNetworkTextStrip(*c_, 16, 54, (int16_t)(W - 32), 16, smooth_pal::kS1, buf, disp::FontRole::MonoSm, p.dim);
 
@@ -1596,7 +1605,9 @@ void TouchUIv2::renderPartial(uint8_t mask) {
 #if defined(FRY_HAS_SMOOTH_UI)
   const int W = c_->width(), H = c_->height();
   bool drew = false;
-  if (mask & kDirtyCore) {
+  const bool storyHandlesBody =
+      (mask & kDirtyStory) && (saverActive_ || (screen_ == V2Screen::Home && tab_ == HomeTab::Status));
+  if ((mask & kDirtyCore) && !storyHandlesBody) {
     if (saverActive_) {
       DisplayRendererV2::drawCoreRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
       drew = true;
@@ -1614,11 +1625,11 @@ void TouchUIv2::renderPartial(uint8_t mask) {
       drew = true;
     }
   }
-  if (mask & kDirtyStory) {
+  if (storyHandlesBody) {
     if (saverActive_) {
       DisplayRendererV2::drawStoryRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
       drew = true;
-    } else if (screen_ == V2Screen::Home && tab_ == HomeTab::Status) {
+    } else {
       DisplayRendererV2::drawStoryRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)(H - 36), true);
       drew = true;
     }

@@ -242,32 +242,34 @@ static void drawSmoothTextStrip(disp::Canvas& c, int16_t rx, int16_t ry, int16_t
   if (rw <= 0 || rh <= 0) return;
   const int16_t maxW = clampTileDim(c.maxRegionW());
   const int16_t maxH = clampTileDim(c.maxRegionH());
-  const int16_t tileH = rh > maxH ? maxH : rh;
+  const int16_t firstH = rh > maxH ? maxH : rh;
   const int16_t firstW = rw > maxW ? maxW : rw;
-  if (c.beginRegion(rx, ry, firstW, tileH, bg)) {
+  if (c.beginRegion(rx, ry, firstW, firstH, bg)) {
     c.beginBatch();
     drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
     c.endRegion();
     const int16_t textW = c.measureStyledText(text, role);
-    int16_t off = firstW;
-    while (off < rw) {
-      const int16_t rem = (int16_t)(rw - off);
-      const int16_t tw = rem > maxW ? maxW : rem;
-      const int16_t tx = (int16_t)(rx + off);
-      if (c.beginRegion(tx, ry, tw, tileH, bg)) {
-        if (textW > off) {
-          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
-        }
-        c.endRegion();
-      } else {
-        c.fillRect(tx, ry, tw, tileH, bg);
-        if (textW > off) {
-          c.setClip(tx, ry, tw, tileH);
-          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
-          c.clearClip();
+    for (int16_t oy = 0; oy < rh; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((rh - oy) > maxH ? maxH : (rh - oy));
+      const int16_t ty = (int16_t)(ry + oy);
+      for (int16_t ox = 0; ox < rw; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((rw - ox) > maxW ? maxW : (rw - ox));
+        const int16_t tx = (int16_t)(rx + ox);
+        if (c.beginRegion(tx, ty, tw, th, bg)) {
+          if (textW > ox) {
+            drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+          }
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, bg);
+          if (textW > ox) {
+            c.setClip(tx, ty, tw, th);
+            drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+            c.clearClip();
+          }
         }
       }
-      off = (int16_t)(off + tw);
     }
     c.endBatch();
     return;
@@ -282,27 +284,29 @@ static void drawSmoothProgressStrip(disp::Canvas& c, const Rect& pr, uint8_t pro
   if (pr.w <= 0 || pr.h <= 0) return;
   const int16_t maxW = clampTileDim(c.maxRegionW());
   const int16_t maxH = clampTileDim(c.maxRegionH());
-  const int16_t tileH = pr.h > maxH ? maxH : pr.h;
+  const int16_t firstH = pr.h > maxH ? maxH : pr.h;
   const int16_t firstW = pr.w > maxW ? maxW : pr.w;
-  if (c.beginRegion(pr.x, pr.y, firstW, tileH, p.bg)) {
+  if (c.beginRegion(pr.x, pr.y, firstW, firstH, p.bg)) {
     c.beginBatch();
     drawProgress(c, pr, progPct, p);
     c.endRegion();
-    int16_t off = firstW;
-    while (off < pr.w) {
-      const int16_t rem = (int16_t)(pr.w - off);
-      const int16_t tw = rem > maxW ? maxW : rem;
-      const int16_t tx = (int16_t)(pr.x + off);
-      if (c.beginRegion(tx, pr.y, tw, tileH, p.bg)) {
-        drawProgress(c, pr, progPct, p);
-        c.endRegion();
-      } else {
-        c.fillRect(tx, pr.y, tw, tileH, p.bg);
-        c.setClip(tx, pr.y, tw, tileH);
-        drawProgress(c, pr, progPct, p);
-        c.clearClip();
+    for (int16_t oy = 0; oy < pr.h; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((pr.h - oy) > maxH ? maxH : (pr.h - oy));
+      const int16_t ty = (int16_t)(pr.y + oy);
+      for (int16_t ox = 0; ox < pr.w; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((pr.w - ox) > maxW ? maxW : (pr.w - ox));
+        const int16_t tx = (int16_t)(pr.x + ox);
+        if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+          drawProgress(c, pr, progPct, p);
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, p.bg);
+          c.setClip(tx, ty, tw, th);
+          drawProgress(c, pr, progPct, p);
+          c.clearClip();
+        }
       }
-      off = (int16_t)(off + tw);
     }
     c.endBatch();
     return;
@@ -342,27 +346,29 @@ static void drawSmoothFooterRegion(disp::Canvas& c, const Ble0AStatus& st, int16
   const int16_t fw = (int16_t)(w - pad * 2);
   const int16_t maxW = clampTileDim(c.maxRegionW());
   const int16_t maxH = clampTileDim(c.maxRegionH());
-  const int16_t fh = footH > maxH ? maxH : footH;
+  const int16_t firstH = footH > maxH ? maxH : footH;
   const int16_t firstW = fw > maxW ? maxW : fw;
-  if (c.beginRegion(fx, fy, firstW, fh, p.bg)) {
+  if (c.beginRegion(fx, fy, firstW, firstH, p.bg)) {
     c.beginBatch();
     drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
     c.endRegion();
-    int16_t off = firstW;
-    while (off < fw) {
-      const int16_t rem = (int16_t)(fw - off);
-      const int16_t tw = rem > maxW ? maxW : rem;
-      const int16_t tx = (int16_t)(fx + off);
-      if (c.beginRegion(tx, fy, tw, fh, p.bg)) {
-        drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
-        c.endRegion();
-      } else {
-        c.fillRect(tx, fy, tw, fh, p.bg);
-        c.setClip(tx, fy, tw, fh);
-        drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
-        c.clearClip();
+    for (int16_t oy = 0; oy < footH; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((footH - oy) > maxH ? maxH : (footH - oy));
+      const int16_t ty = (int16_t)(fy + oy);
+      for (int16_t ox = 0; ox < fw; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((fw - ox) > maxW ? maxW : (fw - ox));
+        const int16_t tx = (int16_t)(fx + ox);
+        if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+          drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, p.bg);
+          c.setClip(tx, ty, tw, th);
+          drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
+          c.clearClip();
+        }
       }
-      off = (int16_t)(off + tw);
     }
     c.endBatch();
     return;
@@ -1430,7 +1436,6 @@ void DisplayRendererV2::drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& 
 
 void DisplayRendererV2::drawStoryRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y,
                                         int16_t w, int16_t h, bool full) {
-  (void)frame;
   if (!c.hasSmooth()) {
     draw(c, st, frame, x, y, w, h, full);
     return;
@@ -1457,10 +1462,57 @@ void DisplayRendererV2::drawStoryRegion(disp::Canvas& c, const Ble0AStatus& st, 
   const int16_t maxW = clampTileDim(c.maxRegionW());
   const int16_t maxH = clampTileDim(c.maxRegionH());
 
-  // 1. Header telemetry box
+  // 1. Header identity strip (st.name) + header telemetry box
   if (headH > 0) {
     int16_t hdrBoxX = 0, hdrBoxY = 0, hdrBoxW = 0, hdrBoxH = 0;
     computeHeaderTelemetryBox(x, y, w, pad, headH, &hdrBoxX, &hdrBoxY, &hdrBoxW, &hdrBoxH);
+    const bool showId = (tier >= DisplayTier::M || w >= 240);
+    const int16_t idX = (int16_t)(x + pad + 54);
+    const int16_t idStripW = (int16_t)(hdrBoxX - idX);
+    const int16_t idStripH = (int16_t)(headH - 2);
+    if (showId && idStripW > 0 && idStripH > 0) {
+      const int16_t idMaxW = (int16_t)(hdrBoxX - 4 - idX);
+      const int16_t idY = (int16_t)(y + 1);
+      const int16_t firstW = idStripW > maxW ? maxW : idStripW;
+      const int16_t firstH = idStripH > maxH ? maxH : idStripH;
+      if (c.beginRegion(idX, idY, firstW, firstH, p.bg)) {
+        c.beginBatch();
+        if (st.name[0] && idMaxW > 4) {
+          drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+        }
+        c.endRegion();
+        for (int16_t oy = 0; oy < idStripH; oy = (int16_t)(oy + maxH)) {
+          const int16_t th = (int16_t)((idStripH - oy) > maxH ? maxH : (idStripH - oy));
+          const int16_t ty = (int16_t)(idY + oy);
+          for (int16_t ox = 0; ox < idStripW; ox = (int16_t)(ox + maxW)) {
+            if (ox == 0 && oy == 0) continue;
+            const int16_t tw = (int16_t)((idStripW - ox) > maxW ? maxW : (idStripW - ox));
+            const int16_t tx = (int16_t)(idX + ox);
+            if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+              if (st.name[0] && idMaxW > 4) {
+                drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+              }
+              c.endRegion();
+            } else {
+              c.fillRect(tx, ty, tw, th, p.bg);
+              if (st.name[0] && idMaxW > 4) {
+                c.setClip(tx, ty, tw, th);
+                drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+                c.clearClip();
+              }
+            }
+          }
+        }
+        c.endBatch();
+      } else {
+        c.beginBatch();
+        c.fillRect(idX, idY, idStripW, idStripH, p.bg);
+        if (st.name[0] && idMaxW > 4) {
+          drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+        }
+        c.endBatch();
+      }
+    }
     if (hdrBoxW > 0 && hdrBoxH > 0) {
       const bool buf = (hdrBoxW <= maxW && hdrBoxH <= maxH) && c.beginRegion(hdrBoxX, hdrBoxY, hdrBoxW, hdrBoxH, p.bg);
       if (!buf) {
@@ -1473,27 +1525,35 @@ void DisplayRendererV2::drawStoryRegion(disp::Canvas& c, const Ble0AStatus& st, 
     }
   }
 
-  // 2. Main story panel tiled in <=maxW x maxH buffered sprite passes
-  if (mainW > 0 && mainH > 0) {
-    const int16_t firstW = mainW > maxW ? maxW : mainW;
-    const int16_t firstH = mainH > maxH ? maxH : mainH;
-    if (c.beginRegion(mainX, mainY, firstW, firstH, p.bg)) {
+  // 2. Full body band [x, y + headH, w, h - headH - footH] tiled in <=maxW x maxH buffered sprite passes.
+  // Repaints BOTH hex core and story panel across the full width so mode transitions with different
+  // coreW ratios (Setup 31% / Mining 35% / Idle|Retry|Error|Connecting 40%) leave zero dead-zone ghosts
+  // and DisplayMode::Setup's 2px QR backdrop margin is never clipped.
+  const int16_t bandY = (int16_t)(y + headH);
+  const int16_t bandH = (int16_t)(h - headH - footH);
+  if (w > 0 && bandH > 0) {
+    const int16_t firstW = w > maxW ? maxW : w;
+    const int16_t firstH = bandH > maxH ? maxH : bandH;
+    if (c.beginRegion(x, bandY, firstW, firstH, p.bg)) {
       c.beginBatch();
+      drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
       drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
       c.endRegion();
-      for (int16_t oy = 0; oy < mainH; oy = (int16_t)(oy + maxH)) {
-        const int16_t th = (int16_t)((mainH - oy) > maxH ? maxH : (mainH - oy));
-        for (int16_t ox = 0; ox < mainW; ox = (int16_t)(ox + maxW)) {
+      for (int16_t oy = 0; oy < bandH; oy = (int16_t)(oy + maxH)) {
+        const int16_t th = (int16_t)((bandH - oy) > maxH ? maxH : (bandH - oy));
+        for (int16_t ox = 0; ox < w; ox = (int16_t)(ox + maxW)) {
           if (ox == 0 && oy == 0) continue;
-          const int16_t tw = (int16_t)((mainW - ox) > maxW ? maxW : (mainW - ox));
-          const int16_t tx = (int16_t)(mainX + ox);
-          const int16_t ty = (int16_t)(mainY + oy);
+          const int16_t tw = (int16_t)((w - ox) > maxW ? maxW : (w - ox));
+          const int16_t tx = (int16_t)(x + ox);
+          const int16_t ty = (int16_t)(bandY + oy);
           if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+            drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
             drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
             c.endRegion();
           } else {
             c.fillRect(tx, ty, tw, th, p.bg);
             c.setClip(tx, ty, tw, th);
+            drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
             drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
             c.clearClip();
           }
@@ -1502,7 +1562,8 @@ void DisplayRendererV2::drawStoryRegion(disp::Canvas& c, const Ble0AStatus& st, 
       c.endBatch();
     } else {
       c.beginBatch();
-      c.fillRect(mainX, mainY, mainW, mainH, p.bg);
+      c.fillRect(x, bandY, w, bandH, p.bg);
+      drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
       drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
       c.endBatch();
     }

@@ -269,17 +269,20 @@ class LgfxCanvas : public fry::disp::Canvas {
   uint16_t spriteH() const { return (uint16_t)spriteH_; }
   void beginBatch() override {
     batchDepth_++;
-    d_.startWrite();
   }
   void endBatch() override {
     if (batchDepth_ > 0) {
       batchDepth_--;
-      d_.endWrite();
+      if (batchDepth_ == 0 && spiBatchActive_) {
+        d_.endWrite();
+        spiBatchActive_ = false;
+      }
     }
   }
   bool beginRegion(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t bg) override {
     if (inRegion_) endRegion();
-    if (!spriteReady_ || w <= 0 || h <= 0 || w > spriteW_ || h > spriteH_) {
+    if (w <= 0 || h <= 0) return false;
+    if (!spriteReady_ || w > spriteW_ || h > spriteH_) {
       spriteFallbacks_++;
       return false;
     }
@@ -297,13 +300,14 @@ class LgfxCanvas : public fry::disp::Canvas {
     if (!inRegion_) return;
     regionSprite_.clearClipRect();
     inRegion_ = false;
-    const bool needWrite = (batchDepth_ == 0);
-    if (needWrite) d_.startWrite();
+    const bool batched = (batchDepth_ > 0);
+    if (batched) ensureSpiBatch();
+    else d_.startWrite();
     d_.setClipRect(regX_, regY_, regW_, regH_);
     regionSprite_.pushSprite(&d_, regX_, regY_);
     d_.waitDMA();
     d_.clearClipRect();
-    if (needWrite) d_.endWrite();
+    if (!batched) d_.endWrite();
   }
   void setClip(int16_t x, int16_t y, int16_t w, int16_t h) override {
     if (inRegion_) {
@@ -334,6 +338,7 @@ class LgfxCanvas : public fry::disp::Canvas {
       regionSprite_.clearClipRect();
       inRegion_ = false;
     }
+    ensureSpiBatch();
     d_.fillScreen(col(c));
   }
   void fillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t c) override {
@@ -404,7 +409,7 @@ class LgfxCanvas : public fry::disp::Canvas {
     int32_t px = (int32_t)lroundf((float)x + cosf(prevRad) * rm) - offX;
     int32_t py = (int32_t)lroundf((float)y + sinf(prevRad) * rm) - offY;
     auto& t = target();
-    const bool direct = !inRegion_;
+    const bool direct = !inRegion_ && (batchDepth_ == 0);
     if (direct) d_.startWrite();
     for (int i = 1; i <= steps; i++) {
       const float curRad = (a0 + span * ((float)i / (float)steps)) * kDegToRad;
@@ -450,7 +455,7 @@ class LgfxCanvas : public fry::disp::Canvas {
     auto& t = target();
     const int16_t dx = tx(x);
     const int16_t dy = ty(y);
-    const bool direct = !inRegion_;
+    const bool direct = !inRegion_ && (batchDepth_ == 0);
     if (direct) d_.startWrite();
     for (int16_t yy = 0; yy < h; yy++) {
       int16_t rem = w;
@@ -482,8 +487,18 @@ class LgfxCanvas : public fry::disp::Canvas {
   static constexpr size_t kFontCount = (size_t)fry::disp::FontRole::Count;
   static constexpr int16_t kMaxRegionW = 128;
   static constexpr int16_t kMaxRegionH = 128;
+  void ensureSpiBatch() {
+    if (batchDepth_ > 0 && !spiBatchActive_) {
+      d_.startWrite();
+      spiBatchActive_ = true;
+    }
+  }
   lgfx::LovyanGFX& target() {
-    return inRegion_ ? static_cast<lgfx::LovyanGFX&>(regionSprite_) : static_cast<lgfx::LovyanGFX&>(d_);
+    if (!inRegion_) {
+      ensureSpiBatch();
+      return static_cast<lgfx::LovyanGFX&>(d_);
+    }
+    return static_cast<lgfx::LovyanGFX&>(regionSprite_);
   }
   int16_t tx(int16_t x) const { return inRegion_ ? (int16_t)(x - regX_) : x; }
   int16_t ty(int16_t y) const { return inRegion_ ? (int16_t)(y - regY_) : y; }
@@ -523,7 +538,7 @@ class LgfxCanvas : public fry::disp::Canvas {
     auto& t = target();
     const int16_t dx = tx(x);
     const int16_t dy = ty(y);
-    const bool direct = !inRegion_;
+    const bool direct = !inRegion_ && (batchDepth_ == 0);
     if (direct) d_.startWrite();
     while (pos < asset.len && ry < (int16_t)asset.h) {
       const uint8_t tag = pgm_read_byte(asset.data + pos++);
@@ -578,6 +593,7 @@ class LgfxCanvas : public fry::disp::Canvas {
   int16_t spriteH_ = 0;
   uint32_t spriteFallbacks_ = 0;
   uint8_t batchDepth_ = 0;
+  bool spiBatchActive_ = false;
   bool inRegion_ = false;
   int16_t regX_ = 0, regY_ = 0, regW_ = 0, regH_ = 0;
   lgfx::PointerWrapper vlwWrappers_[kFontCount];
