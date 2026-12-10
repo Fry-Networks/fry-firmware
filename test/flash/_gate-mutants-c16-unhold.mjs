@@ -53,12 +53,12 @@ export const UNHOLD_MUTANTS = [
       const at = h.indexOf(from);
       serve(s, Buffer.concat([h.subarray(0, at), Buffer.from(`"fw":"${s.version}","chip":"ESP8266"`), h.subarray(at + from.length + 1)]));
     }, ...IMG("app image")],
-  ["F06", "the next release's image (it says 0.4.36) under a 0.4.35 flasher",
-    (s) => serve(s, standIn("0.4.36")), ...MARK("(?:fw/firmware-esp8266\\.bin )?carries b?'\"fw\":\"0\\.4\\.35\",\"chip\":\"ESP8266\"' 0 times")],
+  ["F06", "the next release's image (it says 0.4.37) under a 0.4.36 flasher",
+    (s) => serve(s, standIn("0.4.37")), ...MARK("(?:fw/firmware-esp8266\\.bin )?carries b?'\"fw\":\"0\\.4\\.36\",\"chip\":\"ESP8266\"' 0 times")],
   ["F07", "the held 0.3.3 image under the release name",
     (s) => serve(s, held(s)), /carries the bytes of the held file fw\/hold\/firmware-esp8266\.bin/, /carries the bytes of the held file fw\/hold\/firmware-esp8266\.bin/],
   ["F08", "the version string is right and the chip inside it is not (\"chip\":\"ESP32\")",
-    (s) => serve(s, esp8266Image(`Fry Firmware IMPROV ${tag(s.version, "ESP32")}`)), ...MARK("(?:fw/firmware-esp8266\\.bin )?carries b?'\"fw\":\"0\\.4\\.35\",\"chip\":\"ESP8266\"' 0 times")],
+    (s) => serve(s, esp8266Image(`Fry Firmware IMPROV ${tag(s.version, "ESP32")}`)), ...MARK("(?:fw/firmware-esp8266\\.bin )?carries b?'\"fw\":\"0\\.4\\.36\",\"chip\":\"ESP8266\"' 0 times")],
   // ---- one row per check of the image -------------------------------------------------------------------------------------------
   ["U01", "the eboot image's checksum byte is wrong (everything else re-sealed)",
     (s) => { const b = standIn(s.version); b[0xdaf] ^= 1; serve(s, sealEsp8266Image(b)); }, ...IMG("eboot image")],
@@ -85,9 +85,9 @@ export const UNHOLD_MUTANTS = [
   ["U12", "the lab build's provisioning command set_wg is in an otherwise right image",
     (s) => serve(s, standIn(s.version, " set_wg ")), ...MARK("(?:fw/firmware-esp8266\\.bin )?contains b?'set_wg'")],
   ["U13", "the version string is in the image twice",
-    (s) => serve(s, standIn(s.version, ` ${tag(s.version)}`)), ...MARK("(?:fw/firmware-esp8266\\.bin )?carries b?'\"fw\":\"0\\.4\\.35\",\"chip\":\"ESP8266\"' 2 times")],
-  ["U14", "an image of the previous release (0.4.34), well formed",
-    (s) => serve(s, standIn("0.4.34")), ...MARK("(?:fw/firmware-esp8266\\.bin )?carries b?'\"fw\":\"0\\.4\\.35\",\"chip\":\"ESP8266\"' 0 times")],
+    (s) => serve(s, standIn(s.version, ` ${tag(s.version)}`)), ...MARK("(?:fw/firmware-esp8266\\.bin )?carries b?'\"fw\":\"0\\.4\\.36\",\"chip\":\"ESP8266\"' 2 times")],
+  ["U14", "an image of the previous release (0.4.35), well formed",
+    (s) => serve(s, standIn("0.4.35")), ...MARK("(?:fw/firmware-esp8266\\.bin )?carries b?'\"fw\":\"0\\.4\\.36\",\"chip\":\"ESP8266\"' 0 times")],
   ["U15", "one byte over the ceiling: the sketch area ends at 0xFF000 (1044480 bytes)",
     (s) => { const base = standIn(s.version).length; serve(s, esp8266Image(`Fry Firmware IMPROV ${tag(s.version)}${" ".repeat(0xff000 - base + 16)}`)); }, ...IMG("is \\d+ bytes, the sketch area ends at 1044480")],
   ["C18-G1b", "an esp8266_test image carrying the ota-test channel URL (otherwise valid 0.4.35 image)",

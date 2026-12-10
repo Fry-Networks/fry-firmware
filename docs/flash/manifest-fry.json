@@ -1,6 +1,6 @@
 {
   "name": "Fry Firmware",
-  "version": "0.4.35",
+  "version": "0.4.36",
   "new_install_prompt_erase": true,
   "new_install_improv_wait_time": 20,
   "builds": [
@@ -25,7 +25,7 @@
         {
           "path": "fw/firmware-esp32.bin",
           "offset": 65536,
-          "sha256": "f04914e70ec160fb9fa4efe76e0ef27dd86157693b3e4ca6a889865c5d82862c"
+          "sha256": "0e3fc6a8fa59226d50ba12d240d4a901f60b82a23cd5d4e71572b01a40f373ef"
         }
       ]
     },
@@ -50,7 +50,7 @@
         {
           "path": "fw/firmware-esp32c3.bin",
           "offset": 65536,
-          "sha256": "fa07d80ad23f5f6bc131a540fb1ce94bf03d724c12cc6d3788e8bd734106c2c8"
+          "sha256": "69e3ab7114eb7654cae95b119d8cc35f0ff881d630f5f98a0baf34b2f645c4fa"
         }
       ]
     },
@@ -75,7 +75,7 @@
         {
           "path": "fw/firmware-esp32s3.bin",
           "offset": 65536,
-          "sha256": "63cf566d0dadd0b8f2fea311dd11828aa481304c43bcc1da18c7a26f6e467163"
+          "sha256": "f09d45c6b3904a884095e71a9efb7fcf21f1cbf502f59a472d4a6972806f76e6"
         }
       ]
     },
@@ -85,7 +85,7 @@
         {
           "path": "fw/firmware-esp8266.bin",
           "offset": 0,
-          "sha256": "81751ec43c949781f4593190a750b6e999e3300a69d6921705650181f301afc2"
+          "sha256": "91afef6cae4a49f8721f38e1b88c98bc288093a21817d4aa43628d8869ea4738"
         }
       ]
     },
@@ -95,7 +95,7 @@
         {
           "path": "boards/fry-rp2040.uf2",
           "offset": 0,
-          "sha256": "197e4e7cad48ba67720021c256d0cf9e408e0f3e7d28c0bc7a23e35b821a7715"
+          "sha256": "f83b718a8dd2787e5d502e2d824dee3892cc21311541efbf79bdfad39319fe1c"
         }
       ]
     },
@@ -105,7 +105,7 @@
         {
           "path": "boards/fry-rp2350.uf2",
           "offset": 0,
-          "sha256": "2f6911622af9faa8de3508a422037720c6f961601ecb5efe7d42fd163ec0bdfa"
+          "sha256": "2b8555566f1b971681f8972d3bc91931a09fa3ef6191c527f509e87a2ec50f1c"
         }
       ]
     },
@@ -115,7 +115,7 @@
         {
           "path": "boards/fry-bk7231n-app.0x011000.rbl",
           "offset": 69632,
-          "sha256": "91c4b26ed897eb49ad97b73e30e517b20d7e2982f8edde13312f5079102ef29c"
+          "sha256": "183eeb21e66c0bfc164a9bdb4cff26564fdb9360d050630d017dcc2379bf9b5a"
         }
       ]
     }

@@ -13,14 +13,14 @@ const flashDir = path.resolve(here, "../../docs/flash");
 const json = (p) => JSON.parse(readFileSync(path.join(flashDir, p), "utf8"));
 const sha = (p) => createHash("sha256").update(readFileSync(path.join(flashDir, p))).digest("hex");
 
-// SHA256SUMS of the fw-v0.4.35 board assets: release asset -> served file.
+// SHA256SUMS of the fw-v0.4.36 board assets: release asset -> served file.
 const BOARDS = [
   { family: "RP2040", file: "boards/fry-rp2040.uf2", offset: 0,
-    sha256: "197e4e7cad48ba67720021c256d0cf9e408e0f3e7d28c0bc7a23e35b821a7715" },   // firmware-rpipicow.uf2
+    sha256: "f83b718a8dd2787e5d502e2d824dee3892cc21311541efbf79bdfad39319fe1c" },   // firmware-rpipicow.uf2
   { family: "RP2350", file: "boards/fry-rp2350.uf2", offset: 0,
-    sha256: "2f6911622af9faa8de3508a422037720c6f961601ecb5efe7d42fd163ec0bdfa" },   // firmware-rpipico2w.uf2
+    sha256: "2b8555566f1b971681f8972d3bc91931a09fa3ef6191c527f509e87a2ec50f1c" },   // firmware-rpipico2w.uf2
   { family: "BK7231N", file: "boards/fry-bk7231n-app.0x011000.rbl", offset: 0x11000,
-    sha256: "91c4b26ed897eb49ad97b73e30e517b20d7e2982f8edde13312f5079102ef29c" },   // firmware-bk7231n-app.0x011000.rbl
+    sha256: "183eeb21e66c0bfc164a9bdb4cff26564fdb9360d050630d017dcc2379bf9b5a" },   // firmware-bk7231n-app.0x011000.rbl
 ];
 
 for (const b of BOARDS) {
@@ -47,8 +47,8 @@ test("BK7231N is the app image at 0x11000 and never a UF2", () => {
 test("manifest-fry.json is 0.4.33 and its Espressif builds are exactly manifest.json's", () => {
   const fry = json("manifest-fry.json");
   const base = json("manifest.json");
-  assert.equal(fry.version, "0.4.35");
-  assert.equal(base.version, "0.4.35");
+  assert.equal(fry.version, "0.4.36");
+  assert.equal(base.version, "0.4.36");
   for (const b of base.builds) assert.deepEqual(fry.builds.find((x) => x.chipFamily === b.chipFamily), b, b.chipFamily);
   assert.ok(fry.screen_presets && fry.screen_presets["ESP32-S3"]);
 });
