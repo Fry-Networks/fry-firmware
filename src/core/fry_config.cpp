@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "kv_store.h"
+#include "wifi_config_read.h"
 
 namespace fry_config {
 
@@ -21,9 +22,8 @@ bool hasWifi() {
 bool getWifi(char* ssid, size_t ssidLen, char* pass, size_t passLen) {
   KvStore p;
   p.begin("fry_wifi", true);
-  bool has = p.isKey("ssid");
-  p.getString("ssid", ssid, ssidLen);
-  p.getString("pass", pass, passLen);
+  // Delegates to lib/fry_core/wifi_config_read.h so null/zero-len buffers never hit Preferences::getString().
+  bool has = fry::readWifiCreds(p, ssid, ssidLen, pass, passLen);
   p.end();
   return has;
 }
@@ -72,7 +72,7 @@ bool getMinerKey(char* out, size_t outLen) {
   KvStore p;
   p.begin("fry", true);
   bool has = p.isKey("minerKey");
-  if (has) p.getString("minerKey", out, outLen); else if (out && outLen) out[0] = '\0';
+  if (out && outLen) { if (has) p.getString("minerKey", out, outLen); else out[0] = '\0'; }
   p.end();
   return has;
 }

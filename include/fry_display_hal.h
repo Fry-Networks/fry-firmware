@@ -115,6 +115,9 @@ struct Canvas {  // drawing target; device impl = U8g2 / LovyanGFX; native = in-
     return false;
   }
   virtual void endRegion() {}
+  virtual int16_t maxRegionW() const { return 128; }
+  virtual int16_t maxRegionH() const { return 128; }
+  virtual uint32_t spriteFallbackCount() const { return 0; }
   virtual void setClip(int16_t x, int16_t y, int16_t w, int16_t h) { (void)x; (void)y; (void)w; (void)h; }
   virtual void clearClip() {}
   virtual void fillRoundRect(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint16_t c) {

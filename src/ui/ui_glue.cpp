@@ -267,9 +267,7 @@ class DevStatus : public ui::StatusSource {
       strncpy(o.ip, fry_wifi::localIp().c_str(), sizeof(o.ip) - 1);
       o.rssi = fry_wifi::rssi();
     } else {
-      char pass[8];
-      fry_config::getWifi(o.ssid, sizeof(o.ssid), pass, sizeof(pass));  // truncated read: pass is never shown
-      memset(pass, 0, sizeof(pass));
+      fry_config::getWifi(o.ssid, sizeof(o.ssid), nullptr, 0);
     }
     const int32_t hb = fry_ota::heartbeatAgeS();
     o.lastHeartbeatOk = hb >= 0;
