@@ -50,7 +50,8 @@ bool isAnimatedV2(V2Screen s, HomeTab tab, bool saver) {
 enum class DirtyImpact : uint8_t {
   None = 0,
   Telemetry = 1,
-  Full = 2,
+  Partial = 2,
+  Full = 3,
 };
 
 bool isMiningLike(MinerState s) {
@@ -60,25 +61,52 @@ bool isMiningLike(MinerState s) {
 DirtyImpact ble0AChangeImpact(V2Screen s, HomeTab tab, bool saver, const Ble0AStatus& a, const Ble0AStatus& b) {
   if (saver || s == V2Screen::Connect || s == V2Screen::Done || s == V2Screen::Update ||
       (s == V2Screen::Home && tab == HomeTab::Status)) {
-    const bool structural =
-        a.boot != b.boot ||
-        (a.upd < 0) != (b.upd < 0) ||
-        a.s != b.s ||
-        a.e != b.e ||
-        a.d != b.d ||
-        a.k != b.k ||
-        a.kc != b.kc ||
-        a.vpn != b.vpn ||
-        a.olo != b.olo ||
-        (a.retry < 0) != (b.retry < 0) ||
+    const DerivedMode ma = deriveMode(a);
+    const DerivedMode mb = deriveMode(b);
+    const bool modeChanged = (ma.mode != mb.mode) || (ma.code != mb.code);
+    const bool identityChanged =
         strcmp(a.name, b.name) != 0 ||
         strcmp(a.chip, b.chip) != 0 ||
         strcmp(a.fw, b.fw) != 0 ||
-        strcmp(a.ota, b.ota) != 0 ||
-        strcmp(a.ssid, b.ssid) != 0 ||
-        strcmp(a.ip, b.ip) != 0 ||
         strcmp(a.updTo, b.updTo) != 0;
-    if (structural) return DirtyImpact::Full;
+    const bool ssidConnectingChanged =
+        (ma.mode == DisplayMode::Connecting || mb.mode == DisplayMode::Connecting) && strcmp(a.ssid, b.ssid) != 0;
+
+    const bool retryMode = (ma.mode == DisplayMode::Retry || mb.mode == DisplayMode::Retry);
+    const bool retryVisibilityChanged = retryMode && ((a.retry < 0) != (b.retry < 0));
+    const bool retryTickChanged =
+        retryMode && !retryVisibilityChanged && (b.retry >= 0 && (a.retry != b.retry || a.retryOf != b.retryOf));
+
+    if (saver) {
+      // During Saver, NEVER trigger a full-screen clear from delayed VPN/retry/mode/status changes.
+      // Mode or structural text updates repaint via buffered region tiles (kDirtyCore | kDirtyTelemetry | kDirtyStory).
+      if (modeChanged || identityChanged || ssidConnectingChanged || retryVisibilityChanged || a.vpn != b.vpn ||
+          a.olo != b.olo) {
+        return DirtyImpact::Partial;
+      }
+      const bool telemetry =
+          a.up != b.up ||
+          a.epochS != b.epochS ||
+          a.hb != b.hb ||
+          a.rssi != b.rssi ||
+          a.hasRssi != b.hasRssi ||
+          a.relayed != b.relayed ||
+          a.p50 != b.p50 ||
+          a.p95 != b.p95 ||
+          strcmp(a.ip, b.ip) != 0 ||
+          strcmp(a.ota, b.ota) != 0 ||
+          (a.upd >= 0 && a.upd != b.upd) ||
+          retryTickChanged;
+      return telemetry ? DirtyImpact::Telemetry : DirtyImpact::None;
+    }
+
+    if (modeChanged || identityChanged || ssidConnectingChanged || retryVisibilityChanged) {
+      return DirtyImpact::Full;
+    }
+    // Non-structural VPN/Olostep toggle (same DisplayMode, e.g. olo flips while vpn==1): repaint buffered regions only.
+    if (a.vpn != b.vpn || a.olo != b.olo) {
+      return DirtyImpact::Partial;
+    }
     const bool telemetry =
         a.up != b.up ||
         a.epochS != b.epochS ||
@@ -88,16 +116,18 @@ DirtyImpact ble0AChangeImpact(V2Screen s, HomeTab tab, bool saver, const Ble0ASt
         a.relayed != b.relayed ||
         a.p50 != b.p50 ||
         a.p95 != b.p95 ||
+        strcmp(a.ip, b.ip) != 0 ||
+        strcmp(a.ota, b.ota) != 0 ||
         (a.upd >= 0 && a.upd != b.upd) ||
-        (a.retry >= 0 && (a.retry != b.retry || a.retryOf != b.retryOf));
+        retryTickChanged;
     return telemetry ? DirtyImpact::Telemetry : DirtyImpact::None;
   }
   if (s == V2Screen::AppQr) {
     return ((a.s == 1) != (b.s == 1)) ? DirtyImpact::Full : DirtyImpact::None;
   }
   if (s == V2Screen::Home && tab == HomeTab::Network) {
-    if (a.vpn != b.vpn) return DirtyImpact::Full;
-    if (a.relayed != b.relayed || a.p50 != b.p50 || a.rssi != b.rssi || a.hasRssi != b.hasRssi) {
+    if (a.vpn != b.vpn || a.relayed != b.relayed || a.p50 != b.p50 || a.rssi != b.rssi || a.hasRssi != b.hasRssi ||
+        strcmp(a.ip, b.ip) != 0) {
       return DirtyImpact::Telemetry;
     }
     return DirtyImpact::None;
@@ -113,42 +143,50 @@ DirtyImpact statusChangeImpact(V2Screen s, HomeTab tab, bool saver, const MinerS
   const bool stateHbFlip = (a.state != b.state) && !stateStructural;
   if (saver || s == V2Screen::Connect || s == V2Screen::Done || s == V2Screen::Update ||
       (s == V2Screen::Home && tab == HomeTab::Status)) {
+    if (saver) {
+      if (stateStructural || a.errCode != b.errCode) return DirtyImpact::Partial;
+      const bool telemetry =
+          stateHbFlip ||
+          a.lastHeartbeatOk != b.lastHeartbeatOk ||
+          a.uptimeS != b.uptimeS ||
+          a.rssi != b.rssi ||
+          a.otaPct != b.otaPct ||
+          strcmp(a.ip, b.ip) != 0;
+      return telemetry ? DirtyImpact::Telemetry : DirtyImpact::None;
+    }
+    const bool ssidShown = (a.state == MinerState::WifiConnecting || b.state == MinerState::WifiConnecting);
     const bool structural =
         stateStructural ||
-        a.lastHeartbeatOk != b.lastHeartbeatOk ||
         a.errCode != b.errCode ||
-        strcmp(a.ssid, b.ssid) != 0 ||
-        strcmp(a.ip, b.ip) != 0 ||
+        (ssidShown && strcmp(a.ssid, b.ssid) != 0) ||
         strcmp(a.otaStage, b.otaStage) != 0 ||
         strcmp(a.apSsid, b.apSsid) != 0 ||
         strcmp(a.apIp, b.apIp) != 0 ||
         strcmp(a.boardName, b.boardName) != 0 ||
-        strcmp(a.fwVersion, b.fwVersion) != 0 ||
-        strcmp(a.minerKeyLast4, b.minerKeyLast4) != 0;
+        strcmp(a.fwVersion, b.fwVersion) != 0;
     if (structural) return DirtyImpact::Full;
     const bool telemetry =
         stateHbFlip ||
+        a.lastHeartbeatOk != b.lastHeartbeatOk ||
         a.uptimeS != b.uptimeS ||
         a.rssi != b.rssi ||
-        a.otaPct != b.otaPct;
+        a.otaPct != b.otaPct ||
+        strcmp(a.ip, b.ip) != 0;
     return telemetry ? DirtyImpact::Telemetry : DirtyImpact::None;
   }
   if (s == V2Screen::Home && tab == HomeTab::Network) {
     const bool structural =
         stateStructural ||
-        a.lastHeartbeatOk != b.lastHeartbeatOk ||
         a.errCode != b.errCode ||
         strcmp(a.ssid, b.ssid) != 0 ||
-        strcmp(a.ip, b.ip) != 0 ||
         strcmp(a.boardName, b.boardName) != 0 ||
         strcmp(a.fwVersion, b.fwVersion) != 0;
     if (structural) return DirtyImpact::Full;
-    return (a.rssi != b.rssi) ? DirtyImpact::Telemetry : DirtyImpact::None;
+    return (a.rssi != b.rssi || strcmp(a.ip, b.ip) != 0) ? DirtyImpact::Telemetry : DirtyImpact::None;
   }
   if (s == V2Screen::Home && tab == HomeTab::Miner) {
     const bool structural =
         stateStructural ||
-        a.lastHeartbeatOk != b.lastHeartbeatOk ||
         a.errCode != b.errCode ||
         strcmp(a.boardName, b.boardName) != 0 ||
         strcmp(a.fwVersion, b.fwVersion) != 0 ||
@@ -239,42 +277,89 @@ void drawWrapped(disp::Canvas& c, int16_t x, int16_t y, int16_t maxW, int16_t ma
 }
 
 #if defined(FRY_HAS_SMOOTH_UI)
+int16_t clampRegionDim(int16_t d) {
+  if (d <= 0) return 128;
+  return d > 128 ? 128 : d;
+}
+
 void drawNetworkTextStrip(disp::Canvas& c, int16_t rx, int16_t ry, int16_t rw, int16_t rh, uint16_t bg,
                           const char* text, disp::FontRole role, uint16_t fg) {
   if (rw <= 0 || rh <= 0) return;
-  const int16_t tileH = rh > 128 ? 128 : rh;
-  const int16_t firstW = rw > 128 ? 128 : rw;
-  if (c.beginRegion(rx, ry, firstW, tileH, bg)) {
+  const int16_t maxW = clampRegionDim(c.maxRegionW());
+  const int16_t maxH = clampRegionDim(c.maxRegionH());
+  const int16_t firstH = rh > maxH ? maxH : rh;
+  const int16_t firstW = rw > maxW ? maxW : rw;
+  if (c.beginRegion(rx, ry, firstW, firstH, bg)) {
+    c.beginBatch();
     drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
     c.endRegion();
     const int16_t textW = c.measureStyledText(text, role);
-    int16_t off = firstW;
-    while (off < rw) {
-      const int16_t rem = (int16_t)(rw - off);
-      const int16_t tw = rem > 128 ? 128 : rem;
-      const int16_t tx = (int16_t)(rx + off);
-      if (c.beginRegion(tx, ry, tw, tileH, bg)) {
-        if (textW > off) {
-          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+    for (int16_t oy = 0; oy < rh; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((rh - oy) > maxH ? maxH : (rh - oy));
+      const int16_t ty = (int16_t)(ry + oy);
+      for (int16_t ox = 0; ox < rw; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((rw - ox) > maxW ? maxW : (rw - ox));
+        const int16_t tx = (int16_t)(rx + ox);
+        if (c.beginRegion(tx, ty, tw, th, bg)) {
+          if (textW > ox) {
+            drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+          }
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, bg);
+          if (textW > ox) {
+            c.setClip(tx, ty, tw, th);
+            drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+            c.clearClip();
+          }
         }
-        c.endRegion();
-      } else {
-        c.beginBatch();
-        c.fillRect(tx, ry, tw, tileH, bg);
-        if (textW > off) {
-          c.setClip(tx, ry, tw, tileH);
-          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
-          c.clearClip();
-        }
-        c.endBatch();
       }
-      off = (int16_t)(off + tw);
     }
+    c.endBatch();
     return;
   }
   c.beginBatch();
   c.fillRect(rx, ry, rw, rh, bg);
   drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+  c.endBatch();
+}
+
+void drawNetworkPillBuffered(disp::Canvas& c, int16_t rx, int16_t ry, int16_t rw, int16_t rh, uint16_t bg,
+                             const char* label, bool active, uint16_t col, const Pal& p) {
+  if (rw <= 0 || rh <= 0) return;
+  const int16_t maxW = clampRegionDim(c.maxRegionW());
+  const int16_t maxH = clampRegionDim(c.maxRegionH());
+  const int16_t firstH = rh > maxH ? maxH : rh;
+  const int16_t firstW = rw > maxW ? maxW : rw;
+  if (c.beginRegion(rx, ry, firstW, firstH, bg)) {
+    c.beginBatch();
+    drawPill(c, rx, ry, rw, rh, label, active, col, p);
+    c.endRegion();
+    for (int16_t oy = 0; oy < rh; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((rh - oy) > maxH ? maxH : (rh - oy));
+      const int16_t ty = (int16_t)(ry + oy);
+      for (int16_t ox = 0; ox < rw; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((rw - ox) > maxW ? maxW : (rw - ox));
+        const int16_t tx = (int16_t)(rx + ox);
+        if (c.beginRegion(tx, ty, tw, th, bg)) {
+          drawPill(c, rx, ry, rw, rh, label, active, col, p);
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, bg);
+          c.setClip(tx, ty, tw, th);
+          drawPill(c, rx, ry, rw, rh, label, active, col, p);
+          c.clearClip();
+        }
+      }
+    }
+    c.endBatch();
+    return;
+  }
+  c.beginBatch();
+  c.fillRect(rx, ry, rw, rh, bg);
+  drawPill(c, rx, ry, rw, rh, label, active, col, p);
   c.endBatch();
 }
 
@@ -375,8 +460,13 @@ void TouchUIv2::setBle0AStatus(const Ble0AStatus& st) {
   ble0a_ = st;
   externalBle0A_ = true;
   const DirtyImpact impact = ble0AChangeImpact(screen_, tab_, saverActive_, prev, st);
-  if (impact == DirtyImpact::Full) markDirty(kDirtyAll);
-  else if (impact == DirtyImpact::Telemetry) markDirty(kDirtyTelemetry);
+  if (impact == DirtyImpact::Full) {
+    markDirty(kDirtyAll);
+  } else if (impact == DirtyImpact::Partial) {
+    markDirty((uint8_t)(kDirtyCore | kDirtyTelemetry | (saverActive_ ? kDirtyStory : 0u)));
+  } else if (impact == DirtyImpact::Telemetry) {
+    markDirty(kDirtyTelemetry);
+  }
 }
 
 void TouchUIv2::syncBle0AFromStatus() {
@@ -968,10 +1058,15 @@ void TouchUIv2::poll(uint32_t now) {
   }
   src_->read(status_);
   syncBle0AFromStatus();
-  animFrame_++;
+  if (!isAnimatedV2(screen_, tab_, saverActive_)) animFrame_++;
   const DirtyImpact impact = statusChangeImpact(screen_, tab_, saverActive_, old, status_);
-  if (impact == DirtyImpact::Full) markDirty(kDirtyAll);
-  else if (impact == DirtyImpact::Telemetry) markDirty(kDirtyTelemetry);
+  if (impact == DirtyImpact::Full) {
+    markDirty(kDirtyAll);
+  } else if (impact == DirtyImpact::Partial) {
+    markDirty((uint8_t)(kDirtyCore | kDirtyTelemetry | (saverActive_ ? kDirtyStory : 0u)));
+  } else if (impact == DirtyImpact::Telemetry) {
+    markDirty(kDirtyTelemetry);
+  }
 
   if ((screen_ == V2Screen::Welcome || screen_ == V2Screen::AppQr) && snap_.hasWifi && snap_.hasMinerKey &&
       snap_.provDone) {
@@ -1293,9 +1388,10 @@ void TouchUIv2::renderHome() {
                         p.fg, smooth_pal::kS1);
         const int8_t netRssi = externalBle0A_ ? ble0a_.rssi : status_.rssi;
         const bool netHasRssi = externalBle0A_ ? ble0a_.hasRssi : (status_.rssi < 0);
+        const char* netIp = (externalBle0A_ && ble0a_.ip[0]) ? ble0a_.ip : (status_.ip[0] ? status_.ip : "n/a");
         DisplayRendererV2::drawSignalBars(*c_, (int16_t)(W - 32), 36, rssiBars(netRssi, netHasRssi),
                                           p.accent, smooth_pal::kB1);
-        snprintf(buf, sizeof(buf), "IP  %s", status_.ip[0] ? status_.ip : "n/a");
+        snprintf(buf, sizeof(buf), "IP  %s", netIp);
         drawTruncStyled(*c_, 16, 54, (int16_t)(W - 32), buf, disp::FontRole::MonoSm, p.dim, smooth_pal::kS1);
         snprintf(buf, sizeof(buf), "Signal  %d dBm (%s)", (int)netRssi,
                  rssiWord(netRssi, netHasRssi));
@@ -1483,11 +1579,21 @@ void TouchUIv2::renderNetworkTelemetry() {
     else c_->endBatch();
   }
 
-  // Signal line inside top Network card (tiled <= 128x16)
+  // IP line inside top Network card (tiled <= maxW x 16)
+  const char* netIp = (externalBle0A_ && ble0a_.ip[0]) ? ble0a_.ip : (status_.ip[0] ? status_.ip : "n/a");
+  snprintf(buf, sizeof(buf), "IP  %s", netIp);
+  drawNetworkTextStrip(*c_, 16, 54, (int16_t)(W - 32), 16, smooth_pal::kS1, buf, disp::FontRole::MonoSm, p.dim);
+
+  // Signal line inside top Network card (tiled <= maxW x 16)
   snprintf(buf, sizeof(buf), "Signal  %d dBm (%s)", (int)netRssi, rssiWord(netRssi, netHasRssi));
   drawNetworkTextStrip(*c_, 16, 70, (int16_t)(W - 32), 16, smooth_pal::kS1, buf, disp::FontRole::MonoSm, p.dim);
 
-  // Relayed + p50 line inside second Network card (tiled <= 128x16)
+  // dVPN status pill inside second Network card (tiled <= maxW x 20)
+  drawNetworkPillBuffered(*c_, 16, 104, 134, 20, smooth_pal::kS1,
+                          ble0a_.vpn > 0 ? "dVPN Online" : (dvpn_ ? "Reconnecting" : "dVPN Off"), ble0a_.vpn > 0,
+                          ble0a_.vpn > 0 ? p.accent : p.warn, p);
+
+  // Relayed + p50 line inside second Network card (tiled <= maxW x 16)
   char bStr[16];
   fmtBytes(ble0a_.relayed, bStr, sizeof(bStr));
   snprintf(buf, sizeof(buf), "Relayed %s  |  p50 %ums", bStr, (unsigned)ble0a_.p50);
@@ -1499,7 +1605,9 @@ void TouchUIv2::renderPartial(uint8_t mask) {
 #if defined(FRY_HAS_SMOOTH_UI)
   const int W = c_->width(), H = c_->height();
   bool drew = false;
-  if (mask & kDirtyCore) {
+  const bool storyHandlesBody =
+      (mask & kDirtyStory) && (saverActive_ || (screen_ == V2Screen::Home && tab_ == HomeTab::Status));
+  if ((mask & kDirtyCore) && !storyHandlesBody) {
     if (saverActive_) {
       DisplayRendererV2::drawCoreRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
       drew = true;
@@ -1517,7 +1625,15 @@ void TouchUIv2::renderPartial(uint8_t mask) {
       drew = true;
     }
   }
-  if (mask & kDirtyTelemetry) {
+  if (storyHandlesBody) {
+    if (saverActive_) {
+      DisplayRendererV2::drawStoryRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
+      drew = true;
+    } else {
+      DisplayRendererV2::drawStoryRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)(H - 36), true);
+      drew = true;
+    }
+  } else if (mask & kDirtyTelemetry) {
     if (saverActive_) {
       DisplayRendererV2::drawTelemetryRegion(*c_, ble0a_, animFrame_, 0, 0, (int16_t)W, (int16_t)H, true);
       drew = true;

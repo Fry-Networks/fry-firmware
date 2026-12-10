@@ -232,37 +232,46 @@ static void drawSmoothHeaderTelemetry(disp::Canvas& c, const Ble0AStatus& st, co
   DisplayRendererV2::drawSignalBars(c, barsX, (int16_t)(y + 6), bars, online ? tCol : p.dim, smooth_pal::kB1);
 }
 
+static int16_t clampTileDim(int16_t d) {
+  if (d <= 0) return 128;
+  return d > 128 ? 128 : d;
+}
+
 static void drawSmoothTextStrip(disp::Canvas& c, int16_t rx, int16_t ry, int16_t rw, int16_t rh, uint16_t bg,
                                 const char* text, disp::FontRole role, uint16_t fg) {
   if (rw <= 0 || rh <= 0) return;
-  const int16_t tileH = rh > 128 ? 128 : rh;
-  const int16_t firstW = rw > 128 ? 128 : rw;
-  if (c.beginRegion(rx, ry, firstW, tileH, bg)) {
+  const int16_t maxW = clampTileDim(c.maxRegionW());
+  const int16_t maxH = clampTileDim(c.maxRegionH());
+  const int16_t firstH = rh > maxH ? maxH : rh;
+  const int16_t firstW = rw > maxW ? maxW : rw;
+  if (c.beginRegion(rx, ry, firstW, firstH, bg)) {
+    c.beginBatch();
     drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
     c.endRegion();
     const int16_t textW = c.measureStyledText(text, role);
-    int16_t off = firstW;
-    while (off < rw) {
-      const int16_t rem = (int16_t)(rw - off);
-      const int16_t tw = rem > 128 ? 128 : rem;
-      const int16_t tx = (int16_t)(rx + off);
-      if (c.beginRegion(tx, ry, tw, tileH, bg)) {
-        if (textW > off) {
-          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+    for (int16_t oy = 0; oy < rh; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((rh - oy) > maxH ? maxH : (rh - oy));
+      const int16_t ty = (int16_t)(ry + oy);
+      for (int16_t ox = 0; ox < rw; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((rw - ox) > maxW ? maxW : (rw - ox));
+        const int16_t tx = (int16_t)(rx + ox);
+        if (c.beginRegion(tx, ty, tw, th, bg)) {
+          if (textW > ox) {
+            drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+          }
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, bg);
+          if (textW > ox) {
+            c.setClip(tx, ty, tw, th);
+            drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
+            c.clearClip();
+          }
         }
-        c.endRegion();
-      } else {
-        c.beginBatch();
-        c.fillRect(tx, ry, tw, tileH, bg);
-        if (textW > off) {
-          c.setClip(tx, ry, tw, tileH);
-          drawTruncStyled(c, rx, ry, rw, text, role, fg, bg);
-          c.clearClip();
-        }
-        c.endBatch();
       }
-      off = (int16_t)(off + tw);
     }
+    c.endBatch();
     return;
   }
   c.beginBatch();
@@ -273,35 +282,286 @@ static void drawSmoothTextStrip(disp::Canvas& c, int16_t rx, int16_t ry, int16_t
 
 static void drawSmoothProgressStrip(disp::Canvas& c, const Rect& pr, uint8_t progPct, const Pal& p) {
   if (pr.w <= 0 || pr.h <= 0) return;
-  const int16_t tileH = pr.h > 128 ? 128 : pr.h;
-  const int16_t firstW = pr.w > 128 ? 128 : pr.w;
-  if (c.beginRegion(pr.x, pr.y, firstW, tileH, p.bg)) {
+  const int16_t maxW = clampTileDim(c.maxRegionW());
+  const int16_t maxH = clampTileDim(c.maxRegionH());
+  const int16_t firstH = pr.h > maxH ? maxH : pr.h;
+  const int16_t firstW = pr.w > maxW ? maxW : pr.w;
+  if (c.beginRegion(pr.x, pr.y, firstW, firstH, p.bg)) {
+    c.beginBatch();
     drawProgress(c, pr, progPct, p);
     c.endRegion();
-    int16_t off = firstW;
-    while (off < pr.w) {
-      const int16_t rem = (int16_t)(pr.w - off);
-      const int16_t tw = rem > 128 ? 128 : rem;
-      const int16_t tx = (int16_t)(pr.x + off);
-      if (c.beginRegion(tx, pr.y, tw, tileH, p.bg)) {
-        drawProgress(c, pr, progPct, p);
-        c.endRegion();
-      } else {
-        c.beginBatch();
-        c.fillRect(tx, pr.y, tw, tileH, p.bg);
-        c.setClip(tx, pr.y, tw, tileH);
-        drawProgress(c, pr, progPct, p);
-        c.clearClip();
-        c.endBatch();
+    for (int16_t oy = 0; oy < pr.h; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((pr.h - oy) > maxH ? maxH : (pr.h - oy));
+      const int16_t ty = (int16_t)(pr.y + oy);
+      for (int16_t ox = 0; ox < pr.w; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((pr.w - ox) > maxW ? maxW : (pr.w - ox));
+        const int16_t tx = (int16_t)(pr.x + ox);
+        if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+          drawProgress(c, pr, progPct, p);
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, p.bg);
+          c.setClip(tx, ty, tw, th);
+          drawProgress(c, pr, progPct, p);
+          c.clearClip();
+        }
       }
-      off = (int16_t)(off + tw);
     }
+    c.endBatch();
     return;
   }
   c.beginBatch();
   c.fillRect(pr.x, pr.y, pr.w, pr.h, p.bg);
   drawProgress(c, pr, progPct, p);
   c.endBatch();
+}
+
+static void drawSmoothFooterContent(disp::Canvas& c, const Ble0AStatus& st, int16_t x, int16_t y, int16_t w, int16_t h,
+                                    int16_t pad, int16_t footH, const Pal& p) {
+  char buf[56];
+  const int16_t fy = (int16_t)(y + h - footH);
+  c.fillRect((int16_t)(x + pad), fy, (int16_t)(w - pad * 2), 1, smooth_pal::kB0);
+  const bool otaExtra = (st.ota[0] != 0 && strcmp(st.ota, "valid") != 0);
+  if (otaExtra) {
+    snprintf(buf, sizeof(buf), "v%s %s - OTA %s", st.fw[0] ? st.fw : "?", st.chip[0] ? st.chip : "ESP32", st.ota);
+  } else {
+    snprintf(buf, sizeof(buf), "v%s %s", st.fw[0] ? st.fw : "?", st.chip[0] ? st.chip : "ESP32");
+  }
+  const char* right = st.ip[0] ? st.ip : (st.s == 3 ? "" : "offline");
+  const int16_t rw = right[0] ? c.measureStyledText(right, disp::FontRole::MonoSm) : 0;
+  const int16_t leftMaxW = (int16_t)(w - pad * 2 - rw - 8);
+  drawTruncStyled(c, (int16_t)(x + pad), (int16_t)(fy + 4), leftMaxW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+  if (rw > 0) {
+    c.drawStyledText((int16_t)(x + w - pad), (int16_t)(fy + 4), right, disp::FontRole::MonoSm, p.dim, p.bg,
+                     disp::TextAlign::Right);
+  }
+}
+
+static void drawSmoothFooterRegion(disp::Canvas& c, const Ble0AStatus& st, int16_t x, int16_t y, int16_t w, int16_t h,
+                                   int16_t pad, int16_t footH, const Pal& p) {
+  if (footH <= 0 || w <= pad * 2) return;
+  const int16_t fx = (int16_t)(x + pad);
+  const int16_t fy = (int16_t)(y + h - footH);
+  const int16_t fw = (int16_t)(w - pad * 2);
+  const int16_t maxW = clampTileDim(c.maxRegionW());
+  const int16_t maxH = clampTileDim(c.maxRegionH());
+  const int16_t firstH = footH > maxH ? maxH : footH;
+  const int16_t firstW = fw > maxW ? maxW : fw;
+  if (c.beginRegion(fx, fy, firstW, firstH, p.bg)) {
+    c.beginBatch();
+    drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
+    c.endRegion();
+    for (int16_t oy = 0; oy < footH; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((footH - oy) > maxH ? maxH : (footH - oy));
+      const int16_t ty = (int16_t)(fy + oy);
+      for (int16_t ox = 0; ox < fw; ox = (int16_t)(ox + maxW)) {
+        if (ox == 0 && oy == 0) continue;
+        const int16_t tw = (int16_t)((fw - ox) > maxW ? maxW : (fw - ox));
+        const int16_t tx = (int16_t)(fx + ox);
+        if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+          drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
+          c.endRegion();
+        } else {
+          c.fillRect(tx, ty, tw, th, p.bg);
+          c.setClip(tx, ty, tw, th);
+          drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
+          c.clearClip();
+        }
+      }
+    }
+    c.endBatch();
+    return;
+  }
+  c.beginBatch();
+  c.fillRect(fx, fy, fw, footH, p.bg);
+  drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
+  c.endBatch();
+}
+
+static void drawSmoothStoryContent(disp::Canvas& c, const Ble0AStatus& st, const DerivedMode& m, DisplayTier tier,
+                                   uint16_t tCol, uint8_t progPct, int16_t w, int16_t mainX, int16_t mainY,
+                                   int16_t mainW, int16_t mainH, const Pal& p) {
+  char buf[56];
+  const char* word = displayWordForMode(m);
+  const disp::FontRole wordRole =
+      (c.measureStyledText(word, disp::FontRole::BrandTitle) <= mainW) ? disp::FontRole::BrandTitle
+                                                                       : disp::FontRole::HeadingMd;
+  const uint16_t wordCol = (m.tone == DisplayTone::Red) ? p.errText : tCol;
+  int16_t ty = mainY;
+  drawTruncStyled(c, mainX, ty, mainW, word, wordRole, wordCol, p.bg);
+  ty = (int16_t)(ty + c.styledFontHeight(wordRole) + 4);
+
+  switch (m.mode) {
+    case DisplayMode::Boot:
+      snprintf(buf, sizeof(buf), "Fry miner v%s", st.fw[0] ? st.fw : "?");
+      drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+      ty += 16;
+      if (ty + 14 <= mainY + mainH)
+        drawTruncStyled(c, mainX, ty, mainW, "Starting the relay...", disp::FontRole::BodySm, p.fg, p.bg);
+      break;
+
+    case DisplayMode::Setup:
+      drawTruncStyled(c, mainX, ty, mainW, st.name[0] ? st.name : "Fry board", disp::FontRole::MonoMd, p.fg, p.bg);
+      ty += 16;
+      if (w >= 240 && mainW >= 150 && mainY + mainH - ty >= 74) {
+        const int16_t availH = (int16_t)(mainY + mainH - ty);
+        int16_t qSz = availH < 84 ? availH : 84;
+        if (qSz > mainW / 2 - 2) qSz = (int16_t)(mainW / 2 - 2);
+        if (qSz < 68) qSz = 68;
+        const int16_t qx = (int16_t)(mainX + mainW - qSz);
+        const int16_t stepW = (int16_t)(qx - mainX - 6);
+        c.fillRoundRect((int16_t)(qx - 2), (int16_t)(ty - 2), (int16_t)(qSz + 4), (int16_t)(qSz + 4), 4, 0xF79E);
+        drawQrGuideCached(c, qx, ty, qSz, qSz);
+        drawTruncStyled(c, mainX, ty, stepW, "1 Scan Fry app", disp::FontRole::BodyBold, p.fg, p.bg);
+        drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 13), (int16_t)(stepW - 8), "and setup guide",
+                        disp::FontRole::BodySm, p.dim, p.bg);
+        drawTruncStyled(c, mainX, (int16_t)(ty + 29), stepW, "2 Tap Scan", disp::FontRole::BodyBold, p.fg, p.bg);
+        drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 42), (int16_t)(stepW - 8),
+                        st.name[0] ? st.name : "this board", disp::FontRole::MonoSm, p.blue, p.bg);
+        drawTruncStyled(c, mainX, (int16_t)(ty + 57), stepW, "3 Key, Wi-Fi", disp::FontRole::BodyBold, p.fg, p.bg);
+        drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 70), (int16_t)(stepW - 8), "& wallet",
+                        disp::FontRole::BodySm, p.dim, p.bg);
+      } else {
+        drawTruncStyled(c, mainX, ty, mainW, "1 Open Fry app", disp::FontRole::BodySm, p.dim, p.bg);
+        ty += 14;
+        drawTruncStyled(c, mainX, ty, mainW, "2 Tap Scan", disp::FontRole::BodySm, p.dim, p.bg);
+        ty += 14;
+        drawTruncStyled(c, mainX, ty, mainW, "3 Key, Wi-Fi, wallet", disp::FontRole::BodySm, p.dim, p.bg);
+      }
+      break;
+
+    case DisplayMode::Pairing:
+      drawTruncStyled(c, mainX, ty, mainW, "Receiving from Fry app", disp::FontRole::BodyBold, p.fg, p.bg);
+      ty += 18;
+      drawTruncStyled(c, mainX, ty, mainW, "Keep your phone close", disp::FontRole::BodySm, p.dim, p.bg);
+      ty += 16;
+      drawTruncStyled(c, mainX, ty, mainW, "Wi-Fi joins next", disp::FontRole::BodySm, p.dim, p.bg);
+      break;
+
+    case DisplayMode::Connecting:
+      snprintf(buf, sizeof(buf), "Joining %s", st.ssid[0] ? st.ssid : "Wi-Fi");
+      drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
+      ty += 18;
+      drawTruncStyled(c, mainX, ty, mainW, "2.4 GHz Wi-Fi network", disp::FontRole::BodySm, p.dim, p.bg);
+      ty += 16;
+      drawTruncStyled(c, mainX, ty, mainW, "Registers with Fry next", disp::FontRole::BodySm, p.dim, p.bg);
+      break;
+
+    case DisplayMode::Mining: {
+      char upBuf[20];
+      fmtUptimeV2(st.up, tier <= DisplayTier::S ? UptimeStyle::Compact : UptimeStyle::Full, upBuf, sizeof(upBuf));
+      snprintf(buf, sizeof(buf), "Up %s", upBuf);
+      drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
+      ty += 16;
+
+      char clk[16];
+      fmtClock(pocNextS(st.epochS), clk, sizeof(clk));
+      char hbStr[16];
+      fmtAgo(st.hb, hbStr, sizeof(hbStr));
+      char* agoPos = strstr(hbStr, " ago");
+      if (agoPos) *agoPos = 0;
+
+      if (tier >= DisplayTier::S && mainW >= 120 && mainY + mainH - ty >= 82) {
+        const int16_t gap = 5;
+        const int16_t cw = (int16_t)((mainW - gap) / 2);
+        const int16_t ch = (mainY + mainH - ty >= 104) ? 35 : 31;
+        const char* labels[4] = {"NEXT POC", "CHECK-IN", "SIGNAL", "RELAY"};
+        char vals[4][24];
+        snprintf(vals[0], sizeof(vals[0]), "%s #%u", clk, (unsigned)pocSlot(st.epochS));
+        snprintf(vals[1], sizeof(vals[1]), "%s", hbStr);
+        if (st.hasRssi) snprintf(vals[2], sizeof(vals[2]), "%d dBm", (int)st.rssi);
+        else snprintf(vals[2], sizeof(vals[2]), "n/a");
+        if (st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
+        else snprintf(vals[3], sizeof(vals[3]), "%s", st.vpn > 0 ? "Online" : "Off");
+
+        for (int i = 0; i < 4; i++) {
+          const int16_t cx0 = (int16_t)(mainX + (i % 2) * (cw + gap));
+          const int16_t cy0 = (int16_t)(ty + (i / 2) * (ch + gap));
+          drawCard(c, cx0, cy0, cw, ch, smooth_pal::kS1, smooth_pal::kB0, 5);
+          drawTruncStyled(c, (int16_t)(cx0 + 5), (int16_t)(cy0 + 3), (int16_t)(cw - 10), labels[i],
+                          disp::FontRole::MonoSm, p.dim, smooth_pal::kS1);
+          drawTruncStyled(c, (int16_t)(cx0 + 5), (int16_t)(cy0 + (ch >= 34 ? 16 : 14)), (int16_t)(cw - 10), vals[i],
+                          disp::FontRole::MonoMd, p.fg, smooth_pal::kS1);
+        }
+        ty = (int16_t)(ty + 2 * (ch + gap) + 2);
+
+        if (ty + 18 <= mainY + mainH) {
+          const int16_t chipW = (int16_t)((mainW - gap) / 2);
+          const int16_t chipH = (mainY + mainH - ty >= 22) ? 20 : 18;
+          drawPill(c, mainX, ty, chipW, chipH, "Fry dVPN", st.vpn > 0, p.accent, p);
+          drawPill(c, (int16_t)(mainX + chipW + gap), ty, chipW, chipH, "Olostep", st.olo > 0, p.accent, p);
+        }
+      } else {
+        snprintf(buf, sizeof(buf), "PoC %s #%u", clk, (unsigned)pocSlot(st.epochS));
+        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+        ty += 14;
+        snprintf(buf, sizeof(buf), "Check-in %s", hbStr);
+        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+      }
+      break;
+    }
+
+    case DisplayMode::Idle: {
+      drawTruncStyled(c, mainX, ty, mainW, "Relay offline", disp::FontRole::HeadingMd, p.fg, p.bg);
+      ty += 18;
+      drawTruncStyled(c, mainX, ty, mainW, "Reconnecting relay...", disp::FontRole::BodySm, p.dim, p.bg);
+      ty += 16;
+      char hbStr[16];
+      fmtAgo(st.hb, hbStr, sizeof(hbStr));
+      snprintf(buf, sizeof(buf), "Check-in: %s", hbStr);
+      drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+      break;
+    }
+
+    case DisplayMode::Retry:
+      drawTruncStyled(c, mainX, ty, mainW, m.err->title, disp::FontRole::HeadingMd, p.fg, p.bg);
+      ty += 18;
+      if (st.retry >= 0) {
+        char clk[16];
+        fmtClock((uint32_t)st.retry, clk, sizeof(clk));
+        snprintf(buf, sizeof(buf), "Next try in %s", clk);
+        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoMd, p.warn, p.bg);
+        ty += 18;
+      }
+      drawTruncStyled(c, mainX, ty, mainW, m.err->shortHint, disp::FontRole::BodySm, p.dim, p.bg);
+      break;
+
+    case DisplayMode::Error:
+      drawTruncStyled(c, mainX, ty, mainW, m.err->title, disp::FontRole::HeadingMd, p.fg, p.bg);
+      ty += 18;
+      drawTruncStyled(c, mainX, ty, mainW, m.err->shortHint, disp::FontRole::BodySm, p.dim, p.bg);
+      ty += 18;
+      if (m.err->fix != FixTarget::None) {
+        drawTruncStyled(c, mainX, ty, mainW, "Fix it in the Fry app", disp::FontRole::BodyBold, p.errText, p.bg);
+        ty += 18;
+        if (st.name[0] && ty + 20 <= mainY + mainH) {
+          drawCard(c, mainX, ty, mainW, 20, smooth_pal::kS1, smooth_pal::kB1, 4);
+          drawTruncStyled(c, (int16_t)(mainX + 6), (int16_t)(ty + 4), (int16_t)(mainW - 12), st.name,
+                          disp::FontRole::MonoSm, p.fg, smooth_pal::kS1);
+        }
+      } else {
+        drawTruncStyled(c, mainX, ty, mainW, "Use the web flasher", disp::FontRole::BodyBold, p.errText, p.bg);
+        ty += 16;
+        drawTruncStyled(c, mainX, ty, mainW, "over USB", disp::FontRole::BodySm, p.dim, p.bg);
+      }
+      break;
+
+    case DisplayMode::Updating: {
+      snprintf(buf, sizeof(buf), "Firmware %s (%u%%)", st.updTo[0] ? st.updTo : "update", (unsigned)progPct);
+      drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
+      ty += 18;
+      if (ty + 12 <= mainY + mainH) {
+        Rect pr = {mainX, ty, (int16_t)(mainW - 2), 10};
+        drawProgress(c, pr, progPct, p);
+        ty += 18;
+      }
+      drawTruncStyled(c, mainX, ty, mainW, "Keep the miner powered", disp::FontRole::BodySm, p.dim, p.bg);
+      ty += 16;
+      drawTruncStyled(c, mainX, ty, mainW, "Restarts when done", disp::FontRole::BodySm, p.dim, p.bg);
+      break;
+    }
+  }
 }
 
 }  // namespace
@@ -584,7 +844,6 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
       return;
     }
 
-    char buf[56];
     const bool showHead = (headH > 0);
     const bool showFoot = (footH > 0);
     const bool showId = (tier >= DisplayTier::M || w >= 240);
@@ -610,204 +869,11 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
     drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
 
     // ---- Smooth Main Story Panel ----
-    const char* word = displayWordForMode(m);
-    const disp::FontRole wordRole =
-        (c.measureStyledText(word, disp::FontRole::BrandTitle) <= mainW) ? disp::FontRole::BrandTitle
-                                                                         : disp::FontRole::HeadingMd;
-    const uint16_t wordCol = (m.tone == DisplayTone::Red) ? p.errText : tCol;
-    int16_t ty = mainY;
-    drawTruncStyled(c, mainX, ty, mainW, word, wordRole, wordCol, p.bg);
-    ty = (int16_t)(ty + c.styledFontHeight(wordRole) + 4);
-
-    switch (m.mode) {
-      case DisplayMode::Boot:
-        snprintf(buf, sizeof(buf), "Fry miner v%s", st.fw[0] ? st.fw : "?");
-        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
-        ty += 16;
-        if (ty + 14 <= mainY + mainH)
-          drawTruncStyled(c, mainX, ty, mainW, "Starting the relay...", disp::FontRole::BodySm, p.fg, p.bg);
-        break;
-
-      case DisplayMode::Setup:
-        drawTruncStyled(c, mainX, ty, mainW, st.name[0] ? st.name : "Fry board", disp::FontRole::MonoMd, p.fg, p.bg);
-        ty += 16;
-        if (w >= 240 && mainW >= 150 && mainY + mainH - ty >= 74) {
-          const int16_t availH = (int16_t)(mainY + mainH - ty);
-          int16_t qSz = availH < 84 ? availH : 84;
-          if (qSz > mainW / 2 - 2) qSz = (int16_t)(mainW / 2 - 2);
-          if (qSz < 68) qSz = 68;
-          const int16_t qx = (int16_t)(mainX + mainW - qSz);
-          const int16_t stepW = (int16_t)(qx - mainX - 6);
-          c.fillRoundRect((int16_t)(qx - 2), (int16_t)(ty - 2), (int16_t)(qSz + 4), (int16_t)(qSz + 4), 4, 0xF79E);
-          drawQrGuideCached(c, qx, ty, qSz, qSz);
-          drawTruncStyled(c, mainX, ty, stepW, "1 Scan Fry app", disp::FontRole::BodyBold, p.fg, p.bg);
-          drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 13), (int16_t)(stepW - 8), "and setup guide",
-                          disp::FontRole::BodySm, p.dim, p.bg);
-          drawTruncStyled(c, mainX, (int16_t)(ty + 29), stepW, "2 Tap Scan", disp::FontRole::BodyBold, p.fg, p.bg);
-          drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 42), (int16_t)(stepW - 8),
-                          st.name[0] ? st.name : "this board", disp::FontRole::MonoSm, p.blue, p.bg);
-          drawTruncStyled(c, mainX, (int16_t)(ty + 57), stepW, "3 Key, Wi-Fi", disp::FontRole::BodyBold, p.fg, p.bg);
-          drawTruncStyled(c, (int16_t)(mainX + 8), (int16_t)(ty + 70), (int16_t)(stepW - 8), "& wallet",
-                          disp::FontRole::BodySm, p.dim, p.bg);
-        } else {
-          drawTruncStyled(c, mainX, ty, mainW, "1 Open Fry app", disp::FontRole::BodySm, p.dim, p.bg);
-          ty += 14;
-          drawTruncStyled(c, mainX, ty, mainW, "2 Tap Scan", disp::FontRole::BodySm, p.dim, p.bg);
-          ty += 14;
-          drawTruncStyled(c, mainX, ty, mainW, "3 Key, Wi-Fi, wallet", disp::FontRole::BodySm, p.dim, p.bg);
-        }
-        break;
-
-      case DisplayMode::Pairing:
-        drawTruncStyled(c, mainX, ty, mainW, "Receiving from Fry app", disp::FontRole::BodyBold, p.fg, p.bg);
-        ty += 18;
-        drawTruncStyled(c, mainX, ty, mainW, "Keep your phone close", disp::FontRole::BodySm, p.dim, p.bg);
-        ty += 16;
-        drawTruncStyled(c, mainX, ty, mainW, "Wi-Fi joins next", disp::FontRole::BodySm, p.dim, p.bg);
-        break;
-
-      case DisplayMode::Connecting:
-        snprintf(buf, sizeof(buf), "Joining %s", st.ssid[0] ? st.ssid : "Wi-Fi");
-        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
-        ty += 18;
-        drawTruncStyled(c, mainX, ty, mainW, "2.4 GHz Wi-Fi network", disp::FontRole::BodySm, p.dim, p.bg);
-        ty += 16;
-        drawTruncStyled(c, mainX, ty, mainW, "Registers with Fry next", disp::FontRole::BodySm, p.dim, p.bg);
-        break;
-
-      case DisplayMode::Mining: {
-        char upBuf[20];
-        fmtUptimeV2(st.up, tier <= DisplayTier::S ? UptimeStyle::Compact : UptimeStyle::Full, upBuf, sizeof(upBuf));
-        snprintf(buf, sizeof(buf), "Up %s", upBuf);
-        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
-        ty += 16;
-
-        char clk[16];
-        fmtClock(pocNextS(st.epochS), clk, sizeof(clk));
-        char hbStr[16];
-        fmtAgo(st.hb, hbStr, sizeof(hbStr));
-        char* agoPos = strstr(hbStr, " ago");
-        if (agoPos) *agoPos = 0;
-
-        if (tier >= DisplayTier::S && mainW >= 120 && mainY + mainH - ty >= 82) {
-          const int16_t gap = 5;
-          const int16_t cw = (int16_t)((mainW - gap) / 2);
-          const int16_t ch = (mainY + mainH - ty >= 104) ? 35 : 31;
-          const char* labels[4] = {"NEXT POC", "CHECK-IN", "SIGNAL", "RELAY"};
-          char vals[4][24];
-          snprintf(vals[0], sizeof(vals[0]), "%s #%u", clk, (unsigned)pocSlot(st.epochS));
-          snprintf(vals[1], sizeof(vals[1]), "%s", hbStr);
-          if (st.hasRssi) snprintf(vals[2], sizeof(vals[2]), "%d dBm", (int)st.rssi);
-          else snprintf(vals[2], sizeof(vals[2]), "n/a");
-          if (st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
-          else snprintf(vals[3], sizeof(vals[3]), "%s", st.vpn > 0 ? "Online" : "Off");
-
-          for (int i = 0; i < 4; i++) {
-            const int16_t cx0 = (int16_t)(mainX + (i % 2) * (cw + gap));
-            const int16_t cy0 = (int16_t)(ty + (i / 2) * (ch + gap));
-            drawCard(c, cx0, cy0, cw, ch, smooth_pal::kS1, smooth_pal::kB0, 5);
-            drawTruncStyled(c, (int16_t)(cx0 + 5), (int16_t)(cy0 + 3), (int16_t)(cw - 10), labels[i],
-                            disp::FontRole::MonoSm, p.dim, smooth_pal::kS1);
-            drawTruncStyled(c, (int16_t)(cx0 + 5), (int16_t)(cy0 + (ch >= 34 ? 16 : 14)), (int16_t)(cw - 10), vals[i],
-                            disp::FontRole::MonoMd, p.fg, smooth_pal::kS1);
-          }
-          ty = (int16_t)(ty + 2 * (ch + gap) + 2);
-
-          if (ty + 18 <= mainY + mainH) {
-            const int16_t chipW = (int16_t)((mainW - gap) / 2);
-            const int16_t chipH = (mainY + mainH - ty >= 22) ? 20 : 18;
-            drawPill(c, mainX, ty, chipW, chipH, "Fry dVPN", st.vpn > 0, p.accent, p);
-            drawPill(c, (int16_t)(mainX + chipW + gap), ty, chipW, chipH, "Olostep", st.olo > 0, p.accent, p);
-          }
-        } else {
-          snprintf(buf, sizeof(buf), "PoC %s #%u", clk, (unsigned)pocSlot(st.epochS));
-          drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
-          ty += 14;
-          snprintf(buf, sizeof(buf), "Check-in %s", hbStr);
-          drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
-        }
-        break;
-      }
-
-      case DisplayMode::Idle: {
-        drawTruncStyled(c, mainX, ty, mainW, "Relay offline", disp::FontRole::HeadingMd, p.fg, p.bg);
-        ty += 18;
-        drawTruncStyled(c, mainX, ty, mainW, "Reconnecting relay...", disp::FontRole::BodySm, p.dim, p.bg);
-        ty += 16;
-        char hbStr[16];
-        fmtAgo(st.hb, hbStr, sizeof(hbStr));
-        snprintf(buf, sizeof(buf), "Check-in: %s", hbStr);
-        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
-        break;
-      }
-
-      case DisplayMode::Retry:
-        drawTruncStyled(c, mainX, ty, mainW, m.err->title, disp::FontRole::HeadingMd, p.fg, p.bg);
-        ty += 18;
-        if (st.retry >= 0) {
-          char clk[16];
-          fmtClock((uint32_t)st.retry, clk, sizeof(clk));
-          snprintf(buf, sizeof(buf), "Next try in %s", clk);
-          drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoMd, p.warn, p.bg);
-          ty += 18;
-        }
-        drawTruncStyled(c, mainX, ty, mainW, m.err->shortHint, disp::FontRole::BodySm, p.dim, p.bg);
-        break;
-
-      case DisplayMode::Error:
-        drawTruncStyled(c, mainX, ty, mainW, m.err->title, disp::FontRole::HeadingMd, p.fg, p.bg);
-        ty += 18;
-        drawTruncStyled(c, mainX, ty, mainW, m.err->shortHint, disp::FontRole::BodySm, p.dim, p.bg);
-        ty += 18;
-        if (m.err->fix != FixTarget::None) {
-          drawTruncStyled(c, mainX, ty, mainW, "Fix it in the Fry app", disp::FontRole::BodyBold, p.errText, p.bg);
-          ty += 18;
-          if (st.name[0] && ty + 20 <= mainY + mainH) {
-            drawCard(c, mainX, ty, mainW, 20, smooth_pal::kS1, smooth_pal::kB1, 4);
-            drawTruncStyled(c, (int16_t)(mainX + 6), (int16_t)(ty + 4), (int16_t)(mainW - 12), st.name,
-                            disp::FontRole::MonoSm, p.fg, smooth_pal::kS1);
-          }
-        } else {
-          drawTruncStyled(c, mainX, ty, mainW, "Use the web flasher", disp::FontRole::BodyBold, p.errText, p.bg);
-          ty += 16;
-          drawTruncStyled(c, mainX, ty, mainW, "over USB", disp::FontRole::BodySm, p.dim, p.bg);
-        }
-        break;
-
-      case DisplayMode::Updating: {
-        snprintf(buf, sizeof(buf), "Firmware %s (%u%%)", st.updTo[0] ? st.updTo : "update", (unsigned)progPct);
-        drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::BodyBold, p.fg, p.bg);
-        ty += 18;
-        if (ty + 12 <= mainY + mainH) {
-          Rect pr = {mainX, ty, (int16_t)(mainW - 2), 10};
-          drawProgress(c, pr, progPct, p);
-          ty += 18;
-        }
-        drawTruncStyled(c, mainX, ty, mainW, "Keep the miner powered", disp::FontRole::BodySm, p.dim, p.bg);
-        ty += 16;
-        drawTruncStyled(c, mainX, ty, mainW, "Restarts when done", disp::FontRole::BodySm, p.dim, p.bg);
-        break;
-      }
-    }
+    drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
 
     // ---- Smooth Footer ----
     if (showFoot) {
-      const int16_t fy = (int16_t)(y + h - footH);
-      c.fillRect((int16_t)(x + pad), fy, (int16_t)(w - pad * 2), 1, smooth_pal::kB0);
-      const bool otaExtra = (st.ota[0] != 0 && strcmp(st.ota, "valid") != 0);
-      if (otaExtra) {
-        snprintf(buf, sizeof(buf), "v%s %s - OTA %s", st.fw[0] ? st.fw : "?", st.chip[0] ? st.chip : "ESP32", st.ota);
-      } else {
-        snprintf(buf, sizeof(buf), "v%s %s", st.fw[0] ? st.fw : "?", st.chip[0] ? st.chip : "ESP32");
-      }
-      const char* right = st.ip[0] ? st.ip : (st.s == 3 ? "" : "offline");
-      const int16_t rw = right[0] ? c.measureStyledText(right, disp::FontRole::MonoSm) : 0;
-      const int16_t leftMaxW = (int16_t)(w - pad * 2 - rw - 8);
-      drawTruncStyled(c, (int16_t)(x + pad), (int16_t)(fy + 4), leftMaxW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
-      if (rw > 0) {
-        c.drawStyledText((int16_t)(x + w - pad), (int16_t)(fy + 4), right, disp::FontRole::MonoSm, p.dim, p.bg,
-                         disp::TextAlign::Right);
-      }
+      drawSmoothFooterContent(c, st, x, y, w, h, pad, footH, p);
     }
     c.endBatch();
     return;
@@ -1150,7 +1216,9 @@ void DisplayRendererV2::drawCoreRegion(disp::Canvas& c, const Ble0AStatus& st, u
   if (by + bh > y + h - footH) bh = (int16_t)(y + h - footH - by);
 
   if (bw <= 0 || bh <= 0) return;
-  if (bw <= 128 && bh <= 128) {
+  const int16_t maxW = clampTileDim(c.maxRegionW());
+  const int16_t maxH = clampTileDim(c.maxRegionH());
+  if (bw <= maxW && bh <= maxH) {
     const bool buffered = c.beginRegion(bx, by, bw, bh, p.bg);
     if (!buffered) {
       c.beginBatch();
@@ -1165,32 +1233,33 @@ void DisplayRendererV2::drawCoreRegion(disp::Canvas& c, const Ble0AStatus& st, u
     return;
   }
 
-  // Oversized core box (e.g. Saver / !full 219x219 > 128x128): tile cleanly into <=128x128 sprite passes.
-  const int16_t firstW = bw > 128 ? 128 : bw;
-  const int16_t firstH = bh > 128 ? 128 : bh;
+  // Oversized core box (e.g. Saver / !full 219x219 > 128x128, or Tier 2b 128x64 strip sprite):
+  // tile cleanly into <=maxW x maxH sprite passes wrapped in one SPI transaction batch.
+  const int16_t firstW = bw > maxW ? maxW : bw;
+  const int16_t firstH = bh > maxH ? maxH : bh;
   if (c.beginRegion(bx, by, firstW, firstH, p.bg)) {
+    c.beginBatch();
     drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
     c.endRegion();
-    for (int16_t oy = 0; oy < bh; oy = (int16_t)(oy + 128)) {
-      const int16_t th = (int16_t)((bh - oy) > 128 ? 128 : (bh - oy));
-      for (int16_t ox = 0; ox < bw; ox = (int16_t)(ox + 128)) {
+    for (int16_t oy = 0; oy < bh; oy = (int16_t)(oy + maxH)) {
+      const int16_t th = (int16_t)((bh - oy) > maxH ? maxH : (bh - oy));
+      for (int16_t ox = 0; ox < bw; ox = (int16_t)(ox + maxW)) {
         if (ox == 0 && oy == 0) continue;  // tile (0,0) already drawn above
-        const int16_t tw = (int16_t)((bw - ox) > 128 ? 128 : (bw - ox));
+        const int16_t tw = (int16_t)((bw - ox) > maxW ? maxW : (bw - ox));
         const int16_t tx = (int16_t)(bx + ox);
         const int16_t ty = (int16_t)(by + oy);
         if (c.beginRegion(tx, ty, tw, th, p.bg)) {
           drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
           c.endRegion();
         } else {
-          c.beginBatch();
           c.fillRect(tx, ty, tw, th, p.bg);
           c.setClip(tx, ty, tw, th);
           drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
           c.clearClip();
-          c.endBatch();
         }
       }
     }
+    c.endBatch();
     return;
   }
 
@@ -1227,12 +1296,14 @@ void DisplayRendererV2::drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& 
   computeCoreLayout(m, tier, orient, x, y, w, h, true, &coreCx, &coreCy, &coreRad, &mainX, &mainY, &mainW, &mainH,
                     &pad, &headH, &footH);
 
-  // 1. Header RSSI/bars fixed telemetry box (<= 84x20 <= 128x128)
+  // 1. Header RSSI/bars fixed telemetry box (<= maxW x maxH)
+  const int16_t maxW = clampTileDim(c.maxRegionW());
+  const int16_t maxH = clampTileDim(c.maxRegionH());
   if (headH > 0) {
     int16_t hdrBoxX = 0, hdrBoxY = 0, hdrBoxW = 0, hdrBoxH = 0;
     computeHeaderTelemetryBox(x, y, w, pad, headH, &hdrBoxX, &hdrBoxY, &hdrBoxW, &hdrBoxH);
     if (hdrBoxW > 0 && hdrBoxH > 0) {
-      const bool buf = c.beginRegion(hdrBoxX, hdrBoxY, hdrBoxW, hdrBoxH, p.bg);
+      const bool buf = (hdrBoxW <= maxW && hdrBoxH <= maxH) && c.beginRegion(hdrBoxX, hdrBoxY, hdrBoxW, hdrBoxH, p.bg);
       if (!buf) {
         c.beginBatch();
         c.fillRect(hdrBoxX, hdrBoxY, hdrBoxW, hdrBoxH, p.bg);
@@ -1281,7 +1352,7 @@ void DisplayRendererV2::drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& 
         for (int i = 0; i < 4; i++) {
           const int16_t cx0 = (int16_t)(mainX + (i % 2) * (cw + gap));
           const int16_t cy0 = (int16_t)(ty + (i / 2) * (ch + gap));
-          const bool buffered = (cw <= 128 && ch <= 128) && c.beginRegion(cx0, cy0, cw, ch, p.bg);
+          const bool buffered = (cw <= maxW && ch <= maxH) && c.beginRegion(cx0, cy0, cw, ch, p.bg);
           if (!buffered) {
             c.beginBatch();
             c.fillRect(cx0, cy0, cw, ch, p.bg);
@@ -1293,6 +1364,24 @@ void DisplayRendererV2::drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& 
                           disp::FontRole::MonoMd, p.fg, smooth_pal::kS1);
           if (buffered) c.endRegion();
           else c.endBatch();
+        }
+        ty = (int16_t)(ty + 2 * (ch + gap) + 2);
+        if (ty + 18 <= mainY + mainH) {
+          const int16_t chipW = (int16_t)((mainW - gap) / 2);
+          const int16_t chipH = (mainY + mainH - ty >= 22) ? 20 : 18;
+          const int16_t chipXs[2] = {mainX, (int16_t)(mainX + chipW + gap)};
+          const char* chipLbls[2] = {"Fry dVPN", "Olostep"};
+          const bool chipOn[2] = {st.vpn > 0, st.olo > 0};
+          for (int k = 0; k < 2; k++) {
+            const bool buffered = (chipW <= maxW && chipH <= maxH) && c.beginRegion(chipXs[k], ty, chipW, chipH, p.bg);
+            if (!buffered) {
+              c.beginBatch();
+              c.fillRect(chipXs[k], ty, chipW, chipH, p.bg);
+            }
+            drawPill(c, chipXs[k], ty, chipW, chipH, chipLbls[k], chipOn[k], p.accent, p);
+            if (buffered) c.endRegion();
+            else c.endBatch();
+          }
         }
       } else {
         snprintf(buf, sizeof(buf), "PoC %s #%u", clk, (unsigned)pocSlot(st.epochS));
@@ -1337,6 +1426,152 @@ void DisplayRendererV2::drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& 
 
     default:
       break;
+  }
+
+  // Footer strip (IP / OTA state updates cleanly without full-screen clear)
+  if (footH > 0) {
+    drawSmoothFooterRegion(c, st, x, y, w, h, pad, footH, p);
+  }
+}
+
+void DisplayRendererV2::drawStoryRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y,
+                                        int16_t w, int16_t h, bool full) {
+  if (!c.hasSmooth()) {
+    draw(c, st, frame, x, y, w, h, full);
+    return;
+  }
+  if (!full) return;
+
+  const Pal p = palette(c.mono());
+  const DerivedMode m = deriveMode(st);
+  const DisplayTier tier = tierOf((uint16_t)(w > 0 ? w : 1), (uint16_t)(h > 0 ? h : 1));
+  const DisplayOrient orient = orientOf((uint16_t)(w > 0 ? w : 1), (uint16_t)(h > 0 ? h : 1));
+  const uint16_t tCol = toneColor(m.tone, p);
+
+  uint8_t progPct = 0;
+  if (m.mode == DisplayMode::Updating) {
+    progPct = (uint8_t)(st.upd < 0 ? 0 : (st.upd > 100 ? 100 : st.upd));
+  } else if (m.mode == DisplayMode::Retry && st.retry >= 0 && st.retryOf > 0) {
+    progPct = (uint8_t)((uint32_t)st.retry * 100u / (uint32_t)st.retryOf);
+  }
+
+  int16_t coreCx, coreCy, coreRad, mainX, mainY, mainW, mainH, pad, headH, footH;
+  computeCoreLayout(m, tier, orient, x, y, w, h, true, &coreCx, &coreCy, &coreRad, &mainX, &mainY, &mainW, &mainH,
+                    &pad, &headH, &footH);
+
+  const int16_t maxW = clampTileDim(c.maxRegionW());
+  const int16_t maxH = clampTileDim(c.maxRegionH());
+
+  // 1. Header identity strip (st.name) + header telemetry box
+  if (headH > 0) {
+    int16_t hdrBoxX = 0, hdrBoxY = 0, hdrBoxW = 0, hdrBoxH = 0;
+    computeHeaderTelemetryBox(x, y, w, pad, headH, &hdrBoxX, &hdrBoxY, &hdrBoxW, &hdrBoxH);
+    const bool showId = (tier >= DisplayTier::M || w >= 240);
+    const int16_t idX = (int16_t)(x + pad + 54);
+    const int16_t idStripW = (int16_t)(hdrBoxX - idX);
+    const int16_t idStripH = (int16_t)(headH - 2);
+    if (showId && idStripW > 0 && idStripH > 0) {
+      const int16_t idMaxW = (int16_t)(hdrBoxX - 4 - idX);
+      const int16_t idY = (int16_t)(y + 1);
+      const int16_t firstW = idStripW > maxW ? maxW : idStripW;
+      const int16_t firstH = idStripH > maxH ? maxH : idStripH;
+      if (c.beginRegion(idX, idY, firstW, firstH, p.bg)) {
+        c.beginBatch();
+        if (st.name[0] && idMaxW > 4) {
+          drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+        }
+        c.endRegion();
+        for (int16_t oy = 0; oy < idStripH; oy = (int16_t)(oy + maxH)) {
+          const int16_t th = (int16_t)((idStripH - oy) > maxH ? maxH : (idStripH - oy));
+          const int16_t ty = (int16_t)(idY + oy);
+          for (int16_t ox = 0; ox < idStripW; ox = (int16_t)(ox + maxW)) {
+            if (ox == 0 && oy == 0) continue;
+            const int16_t tw = (int16_t)((idStripW - ox) > maxW ? maxW : (idStripW - ox));
+            const int16_t tx = (int16_t)(idX + ox);
+            if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+              if (st.name[0] && idMaxW > 4) {
+                drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+              }
+              c.endRegion();
+            } else {
+              c.fillRect(tx, ty, tw, th, p.bg);
+              if (st.name[0] && idMaxW > 4) {
+                c.setClip(tx, ty, tw, th);
+                drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+                c.clearClip();
+              }
+            }
+          }
+        }
+        c.endBatch();
+      } else {
+        c.beginBatch();
+        c.fillRect(idX, idY, idStripW, idStripH, p.bg);
+        if (st.name[0] && idMaxW > 4) {
+          drawTruncStyled(c, idX, (int16_t)(y + 5), idMaxW, st.name, disp::FontRole::MonoSm, p.dim, p.bg);
+        }
+        c.endBatch();
+      }
+    }
+    if (hdrBoxW > 0 && hdrBoxH > 0) {
+      const bool buf = (hdrBoxW <= maxW && hdrBoxH <= maxH) && c.beginRegion(hdrBoxX, hdrBoxY, hdrBoxW, hdrBoxH, p.bg);
+      if (!buf) {
+        c.beginBatch();
+        c.fillRect(hdrBoxX, hdrBoxY, hdrBoxW, hdrBoxH, p.bg);
+      }
+      drawSmoothHeaderTelemetry(c, st, m, tCol, p, x, y, w, pad, hdrBoxX);
+      if (buf) c.endRegion();
+      else c.endBatch();
+    }
+  }
+
+  // 2. Full body band [x, y + headH, w, h - headH - footH] tiled in <=maxW x maxH buffered sprite passes.
+  // Repaints BOTH hex core and story panel across the full width so mode transitions with different
+  // coreW ratios (Setup 31% / Mining 35% / Idle|Retry|Error|Connecting 40%) leave zero dead-zone ghosts
+  // and DisplayMode::Setup's 2px QR backdrop margin is never clipped.
+  const int16_t bandY = (int16_t)(y + headH);
+  const int16_t bandH = (int16_t)(h - headH - footH);
+  if (w > 0 && bandH > 0) {
+    const int16_t firstW = w > maxW ? maxW : w;
+    const int16_t firstH = bandH > maxH ? maxH : bandH;
+    if (c.beginRegion(x, bandY, firstW, firstH, p.bg)) {
+      c.beginBatch();
+      drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+      drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
+      c.endRegion();
+      for (int16_t oy = 0; oy < bandH; oy = (int16_t)(oy + maxH)) {
+        const int16_t th = (int16_t)((bandH - oy) > maxH ? maxH : (bandH - oy));
+        for (int16_t ox = 0; ox < w; ox = (int16_t)(ox + maxW)) {
+          if (ox == 0 && oy == 0) continue;
+          const int16_t tw = (int16_t)((w - ox) > maxW ? maxW : (w - ox));
+          const int16_t tx = (int16_t)(x + ox);
+          const int16_t ty = (int16_t)(bandY + oy);
+          if (c.beginRegion(tx, ty, tw, th, p.bg)) {
+            drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+            drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
+            c.endRegion();
+          } else {
+            c.fillRect(tx, ty, tw, th, p.bg);
+            c.setClip(tx, ty, tw, th);
+            drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+            drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
+            c.clearClip();
+          }
+        }
+      }
+      c.endBatch();
+    } else {
+      c.beginBatch();
+      c.fillRect(x, bandY, w, bandH, p.bg);
+      drawHexCore(c, m.mode, m.tone, progPct, frame, coreCx, coreCy, coreRad, p);
+      drawSmoothStoryContent(c, st, m, tier, tCol, progPct, w, mainX, mainY, mainW, mainH, p);
+      c.endBatch();
+    }
+  }
+
+  // 3. Footer strip
+  if (footH > 0) {
+    drawSmoothFooterRegion(c, st, x, y, w, h, pad, footH, p);
   }
 }
 #endif

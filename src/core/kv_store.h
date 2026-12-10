@@ -93,10 +93,9 @@ class NvsStore {
     return started_ ? prefs_.getBool(key, defaultValue) : defaultValue;
   }
   size_t getString(const char* key, char* value, size_t maxLen) {
-    if (!started_ || !prefs_.isKey(key)) {
-      if (value && maxLen > 0) value[0] = '\0';
-      return 0;
-    }
+    if (!value || maxLen == 0) return 0;
+    value[0] = '\0';
+    if (!started_ || !prefs_.isKey(key)) return 0;
     return prefs_.getString(key, value, maxLen);
   }
   String getString(const char* key, String defaultValue = String()) {

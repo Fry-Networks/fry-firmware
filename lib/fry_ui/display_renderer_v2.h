@@ -37,6 +37,11 @@ class DisplayRendererV2 {
   // the full screen or touching the animated hex core.
   static void drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y,
                                   int16_t w, int16_t h, bool full = true);
+
+  // Partial dirty-rect redraw: redraws the main story panel, header telemetry, and footer through <=maxRegionW x
+  // maxRegionH buffered sprite tiles so Saver mode/status transitions never trigger a full-screen clear.
+  static void drawStoryRegion(disp::Canvas& c, const Ble0AStatus& st, uint32_t frame, int16_t x, int16_t y, int16_t w,
+                              int16_t h, bool full = true);
 #endif
 };
 

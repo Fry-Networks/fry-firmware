@@ -66,6 +66,9 @@ struct TestTouchHw {
 };
 bool lgfxTouchInitOk();
 uint8_t lgfxSpriteDepth();
+uint32_t lgfxSpriteFallbacks();
+uint16_t lgfxSpriteW();
+uint16_t lgfxSpriteH();
 void lgfxTestTap(int16_t x, int16_t y, uint16_t z, bool screenSpace);
 void lgfxTestPress(int16_t x, int16_t y, uint16_t z, bool screenSpace);
 void lgfxTestRelease();
