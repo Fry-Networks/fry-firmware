@@ -120,8 +120,8 @@ void test_esp32_registerInstallation_records_boot_success_on_both_ok_and_heal_pa
 void test_version_0_4_32_and_tunnel_prerequisite_wiring() {
   std::string ini, wg, hw;
   TEST_ASSERT_TRUE(loadSource("platformio.ini", ini));
-  TEST_ASSERT_TRUE_MESSAGE(ini.find("-DFRY_FIRMWARE_VERSION='\"0.4.35\"'") != std::string::npos,
-                           "platformio.ini must declare FRY_FIRMWARE_VERSION 0.4.35");
+  TEST_ASSERT_TRUE_MESSAGE(ini.find("-DFRY_FIRMWARE_VERSION='\"0.4.36\"'") != std::string::npos,
+                           "platformio.ini must declare FRY_FIRMWARE_VERSION 0.4.36");
   TEST_ASSERT_TRUE(loadSource("src/esp32/wg_provision_client.cpp", wg));
   TEST_ASSERT_TRUE_MESSAGE(wg.find("fry_config::getDeviceToken()") != std::string::npos,
                            "WG provisioning depends on fry_config::getDeviceToken()");
