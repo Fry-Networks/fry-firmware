@@ -248,6 +248,6 @@ test("BK7231N pictures are labelled illustrations; the footer credits no BK7231N
   for (const t of imgs) assert.match(/\salt="([^"]*)"/.exec(t)[1], /^Illustration of a BK7231N/);
   const credits = /<div id="imageCredits">[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
   assert.ok(!/<li[^>]*data-img="img\/bk7231n/.test(credits));
-  assert.ok(credits.includes("The BK7231N, CYD and ESP32-S3 pictures are original Fry Networks illustrations."));
+  assert.ok(credits.includes("The BK7231N picture is an original Fry Networks illustration."));
   assert.ok(!/CH32|WCH/i.test(html));
 });

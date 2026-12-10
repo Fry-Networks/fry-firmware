@@ -42,13 +42,13 @@ export const MUTANTS = [
   }, /ESP32: parts are .*a ESP32 build serves exactly/, /manifest\.json ESP32: parts are .*a ESP32 build serves exactly/],
   ["M10", "manifest.json: the released ESP8266 build says version 0.3.3 of its own (the dialog would ask about 0.3.3)", ({ j, w }) => {
     const m = j(MAIN); build(m, "ESP8266").version = "0.3.3"; w(MAIN, m);
-  }, /ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.35'/, /manifest\.json ESP8266: a released build carries no other version/],
+  }, /ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.36'/, /manifest\.json ESP8266: a released build carries no other version/],
   ["M11", "manifest-fry.json: the released ESP8266 build says version 0.3.3 of its own", ({ j, w }) => {
     const m = j(FRY); build(m, "ESP8266").version = "0.3.3"; w(FRY, m);
-  }, /manifest-fry\.json ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.35'/, /manifest-fry\.json ESP8266: a released build carries no other version/],
+  }, /manifest-fry\.json ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.36'/, /manifest-fry\.json ESP8266: a released build carries no other version/],
   ["M12", "manifest-fry.json: the version drifts to 0.4.34", ({ j, w }) => {
     const m = j(FRY); m.version = "0.4.34"; w(FRY, m);
-  }, /web manifest manifest-fry\.json says version='0\.4\.34' but the release is '0\.4\.35'/, /manifest-fry\.json: version '0\.4\.34'/],
+  }, /web manifest manifest-fry\.json says version='0\.4\.34' but the release is '0\.4\.36'/, /manifest-fry\.json: version '0\.4\.34'/],
   ["M13", "manifest-fry.json: the name drifts (a trailing space)", ({ j, w }) => {
     const m = j(FRY); m.name = "Fry Firmware "; w(FRY, m);
   }, /web manifest manifest-fry\.json name='Fry Firmware ' but the firmware reports 'Fry Firmware' over Improv/, /manifest-fry\.json: name 'Fry Firmware ' is not the Improv name 'Fry Firmware'/],
@@ -122,7 +122,7 @@ export const EXTRA_MUTANTS = [
   }, /manifest-fry\.json ESP32-S3: parts are .*a ESP32-S3 build serves exactly/, /manifest-fry\.json ESP32-S3: parts are .*a ESP32-S3 build serves exactly/],
   ["X10", "manifest-fry.json: an ESP32 build says version 0.3.3 of its own", ({ j, w }) => {
     const m = j(FRY); build(m, "ESP32").version = "0.3.3"; w(FRY, m);
-  }, /manifest-fry\.json ESP32: build says version '0\.3\.3', the manifest says '0\.4\.35'/, /manifest-fry\.json ESP32: build version '0\.3\.3'/],
+  }, /manifest-fry\.json ESP32: build says version '0\.3\.3', the manifest says '0\.4\.36'/, /manifest-fry\.json ESP32: build version '0\.3\.3'/],
   ["X11", "manifest-fry.json: the ESP32-C3 build is gone (a chip silently loses its button)", ({ j, w }) => {
     const m = j(FRY); m.builds = m.builds.filter((b) => b.chipFamily !== "ESP32-C3"); w(FRY, m);
   }, /web manifest manifest-fry\.json serves chip families .* it must serve exactly/, /manifest-fry\.json serves chip families .* not exactly/],
@@ -199,12 +199,12 @@ export const EXTRA_MUTANTS = [
   ["X34", "fw/firmware-esp8266.bin is an image of another version (0.4.34; both main manifests re-shaed)", (s) => {
     s.write("fw/firmware-esp8266.bin", standIn("0.4.34"));
     for (const f of [MAIN, FRY]) { const m = s.j(f); build(m, "ESP8266").parts[0].sha256 = s.sha("fw/firmware-esp8266.bin"); s.w(f, m); }
-  }, /\[marker\] ESP8266: the version string comes from src\/esp8266\/wifi_provisioning\.cpp:121 and is "fw":"0\.4\.35","chip":"ESP8266"/, /\[marker\] manifest\.json ESP8266: the version string comes from src\/esp8266\/wifi_provisioning\.cpp:121 and is "fw":"0\.4\.35","chip":"ESP8266"/],
+  }, /\[marker\] ESP8266: the version string comes from src\/esp8266\/wifi_provisioning\.cpp:121 and is "fw":"0\.4\.36","chip":"ESP8266"/, /\[marker\] manifest\.json ESP8266: the version string comes from src\/esp8266\/wifi_provisioning\.cpp:121 and is "fw":"0\.4\.36","chip":"ESP8266"/],
   ["X35", "manifest-fry.json: the ESP8266 build is back at the held parts while manifest.json serves the release image", ({ j, w }) => {
     const m = j(FRY); build(m, "ESP8266").parts = clone(j(HOLD).builds[0].parts); w(FRY, m);
   }, /ESP8266: manifest\.json and manifest-fry\.json serve different builds/, /manifest-fry\.json ESP8266: ESP8266 is not served at fw\/firmware-esp8266\.bin \(still the held parts\?\)/],
   ["X36", "fw/firmware-esp8266.bin is not an ESP image (JSON text, both main manifests re-shaed)", (s) => {
-    s.write("fw/firmware-esp8266.bin", Buffer.from('{"fw":"0.4.35","chip":"ESP8266"}'));
+    s.write("fw/firmware-esp8266.bin", Buffer.from('{"fw":"0.4.36","chip":"ESP8266"}'));
     for (const f of [MAIN, FRY]) { const m = s.j(f); build(m, "ESP8266").parts[0].sha256 = s.sha("fw/firmware-esp8266.bin"); s.w(f, m); }
   }, /\[image\] ESP8266: fw\/firmware-esp8266\.bin is 32 bytes, too short/, /\[image\] manifest\.json ESP8266: fw\/firmware-esp8266\.bin is 32 bytes, too short/],
   ["X37", "manifest.json: a stale ESP8266 sha256 (tools/refresh_esp8266_manifest_sha.py was not run)", ({ j, w }) => {

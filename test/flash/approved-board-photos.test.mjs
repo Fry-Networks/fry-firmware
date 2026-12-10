@@ -82,10 +82,11 @@ test("BK7231N card still uses the bk7231n.svg illustration; exactly 7 cards", ()
   assert.equal(cards.length, 7);
 });
 
-test("no dangling Commons credits for unreferenced photos; illustrations sentence names BK7231N, CYD and ESP32-S3", () => {
+test("no dangling Commons credits for unreferenced photos; illustrations sentence names only BK7231N", () => {
   assert.ok(!/data-img="img\/esp32\.webp"/.test(credits));
   assert.ok(!/data-img="img\/esp32-c3\.webp"/.test(credits));
-  assert.ok(credits.includes("The BK7231N, CYD and ESP32-S3 pictures are original Fry Networks illustrations."), "illustrations sentence missing");
+  assert.ok(credits.includes("The BK7231N picture is an original Fry Networks illustration."), "illustrations sentence missing");
+  assert.ok(!credits.includes("The BK7231N, CYD and ESP32-S3 pictures are original Fry Networks illustrations."), "stale illustrations sentence");
   assert.ok(!credits.includes("The BK7231N and CYD pictures are original Fry Networks illustrations."), "stale illustrations sentence");
   assert.ok(!credits.includes("The ESP32-S3, BK7231N and CYD pictures"), "stale illustrations sentence");
   assert.ok(credits.includes("The ESP32 WROOM and ESP32-C3 Super Mini photos are operator-approved product listing photos, self-hosted."), "listing-photo sentence must name only the two remaining listing photos");

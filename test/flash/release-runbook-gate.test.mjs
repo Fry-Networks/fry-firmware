@@ -18,7 +18,7 @@ test("the gate block is the three commands the runbook names: the checker, the n
 test("control: on a correct tree the block runs to the end (no NameError, no failed assertion)", withSandbox((s) => {
   const r = runRunbookGate(s);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^check_flasher_assets: OK - flasher serves 0\.4\.35, /m);
+  assert.match(r.stdout, /^check_flasher_assets: OK - flasher serves 0\.4\.36, /m);
   assert.match(r.stdout, /^fw\/ builds: \['esp32', 'esp32c3', 'esp32s3'\]$/m);
   assert.doesNotMatch(r.stderr, /Traceback|NameError/);
 }));

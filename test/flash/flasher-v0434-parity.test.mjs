@@ -23,7 +23,7 @@ const read = (p) => readFileSync(p, "utf8");
 const json = (p) => JSON.parse(read(path.join(flashDir, p)));
 const sha = (p) => createHash("sha256").update(readFileSync(path.join(flashDir, p))).digest("hex");
 
-const VERSION = "0.4.35";
+const VERSION = "0.4.36";
 const HELD_ESP8266_PATH = "fw/hold/firmware-esp8266.bin";
 const HELD_ESP8266_SHA256 = "3f0c56c910bc16bd00ee6c08f6da3ed595b4d3ebe2e6cd7359bfb34aafe8f123";
 
@@ -53,6 +53,20 @@ const LEGACY_V0434 = {
   "boards/fry-bk7231n-app.0x011000.rbl": "39fce1dec2be7453b4be13216ebf64aba4ac008d5c469de240b22c3799773822",
 };
 
+// Legacy fw-v0.4.35 hashes that must NOT remain in served v0.4.36 images either.
+const LEGACY_V0435 = {
+  "fw/firmware-esp32.bin": "f04914e70ec160fb9fa4efe76e0ef27dd86157693b3e4ca6a889865c5d82862c",
+  "fw/firmware-esp32-factory.bin": "e671812fe1eeaac3fba780f5c28238620895828d4edef65088e96857db668b54",
+  "fw/firmware-esp32c3.bin": "fa07d80ad23f5f6bc131a540fb1ce94bf03d724c12cc6d3788e8bd734106c2c8",
+  "fw/firmware-esp32c3-factory.bin": "240bca6799c9c935c42d770e18ff66617316041b0e09da46d81bf04e7f7b3f19",
+  "fw/firmware-esp32s3.bin": "63cf566d0dadd0b8f2fea311dd11828aa481304c43bcc1da18c7a26f6e467163",
+  "fw/firmware-esp32s3-factory.bin": "11821f1003d4086f44ea46e483d2bc2a61011db7fa757dba76f0bad79a08546b",
+  "fw/firmware-esp8266.bin": "81751ec43c949781f4593190a750b6e999e3300a69d6921705650181f301afc2",
+  "boards/fry-rp2040.uf2": "197e4e7cad48ba67720021c256d0cf9e408e0f3e7d28c0bc7a23e35b821a7715",
+  "boards/fry-rp2350.uf2": "2f6911622af9faa8de3508a422037720c6f961601ecb5efe7d42fd163ec0bdfa",
+  "boards/fry-bk7231n-app.0x011000.rbl": "91c4b26ed897eb49ad97b73e30e517b20d7e2982f8edde13312f5079102ef29c",
+};
+
 const defineRe = /-DFRY_FIRMWARE_VERSION='"([^"]*)"'/g;
 const versionsIn = (file) => [...read(path.join(root, file)).matchAll(defineRe)].map((m) => m[1]);
 
@@ -69,7 +83,7 @@ test("platformio.ini and platformio.boards.ini both define FRY_FIRMWARE_VERSION 
   }
 });
 
-test("all 3 web flasher manifests report version 0.4.35", () => {
+test("all 3 web flasher manifests report version 0.4.36", () => {
   const base = json("manifest.json");
   const fry = json("manifest-fry.json");
   const fw = json("fw/manifest.json");
@@ -148,12 +162,15 @@ test("manifest-fry.json Espressif builds match manifest.json and preserve screen
   });
 });
 
-test("served v0.4.35 ESP32/C3/S3 and board images differ from legacy fw-v0.4.33 and fw-v0.4.34 digests", () => {
+test("served v0.4.36 ESP32/C3/S3, ESP8266 and board images differ from legacy fw-v0.4.33, fw-v0.4.34 and fw-v0.4.35 digests", () => {
   for (const [relPath, oldSha] of Object.entries(LEGACY_V0433)) {
     assert.notEqual(sha(relPath), oldSha, `${relPath} still has stale v0.4.33 sha256`);
   }
   for (const [relPath, oldSha] of Object.entries(LEGACY_V0434)) {
     assert.notEqual(sha(relPath), oldSha, `${relPath} still has stale v0.4.34 sha256`);
+  }
+  for (const [relPath, oldSha] of Object.entries(LEGACY_V0435)) {
+    assert.notEqual(sha(relPath), oldSha, `${relPath} still has stale v0.4.35 sha256`);
   }
 });
 
