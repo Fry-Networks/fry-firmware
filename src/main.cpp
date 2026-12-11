@@ -21,7 +21,9 @@
 #include "core/vpn_relay.h"
 #include "fry_touch_ui.h"
 #include "core/wifi_station.h"
-#if !defined(ARDUINO_ARCH_ESP8266)
+#if defined(ARDUINO_ARCH_ESP8266)
+#include "esp8266/prefs_store.h"
+#else
 #include "wifi_retry.h"
 #endif
 #include "heap_gate.h"
@@ -77,6 +79,10 @@ void pollFactoryResetButton() {
     FRY_PRINTLN("[reset] factory reset - clearing wifi + wallet, identity preserved");
     Serial.flush();
     fry_config::factoryReset();
+    fry_ui_on_factory_reset();
+#if defined(ARDUINO_ARCH_ESP8266)
+    PrefsStore::flushAndUnmount();
+#endif
     ESP.restart();
     return;
   }
@@ -195,6 +201,9 @@ void restartToApply(FryText why) {
   // Not a failure: if this image is still pending, the bootloader rolls it back on this restart,
   // and the previous image must not count that as a strike against it (PROTOCOL.md 11.8).
   fry_ota::notePlannedRestart();
+#if defined(ARDUINO_ARCH_ESP8266)
+  PrefsStore::flushAndUnmount();
+#endif
   Serial.flush();
   delay(300);
   ESP.restart();

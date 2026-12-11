@@ -472,8 +472,10 @@ static void drawSmoothStoryContent(disp::Canvas& c, const Ble0AStatus& st, const
         snprintf(vals[1], sizeof(vals[1]), "%s", hbStr);
         if (st.hasRssi) snprintf(vals[2], sizeof(vals[2]), "%d dBm", (int)st.rssi);
         else snprintf(vals[2], sizeof(vals[2]), "n/a");
-        if (st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
-        else snprintf(vals[3], sizeof(vals[3]), "%s", st.vpn > 0 ? "Online" : "Off");
+        if (st.vpn > 0 && st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
+        else if (st.vpn > 0) snprintf(vals[3], sizeof(vals[3]), "Online");
+        else if (st.olo > 0) snprintf(vals[3], sizeof(vals[3]), "Olostep");
+        else snprintf(vals[3], sizeof(vals[3]), "Off");
 
         for (int i = 0; i < 4; i++) {
           const int16_t cx0 = (int16_t)(mainX + (i % 2) * (cw + gap));
@@ -511,6 +513,14 @@ static void drawSmoothStoryContent(disp::Canvas& c, const Ble0AStatus& st, const
       fmtAgo(st.hb, hbStr, sizeof(hbStr));
       snprintf(buf, sizeof(buf), "Check-in: %s", hbStr);
       drawTruncStyled(c, mainX, ty, mainW, buf, disp::FontRole::MonoSm, p.dim, p.bg);
+      ty += 22;
+      if (tier >= DisplayTier::S && mainW >= 120 && ty + 18 <= mainY + mainH) {
+        const int16_t gap = 5;
+        const int16_t chipW = (int16_t)((mainW - gap) / 2);
+        const int16_t chipH = (mainY + mainH - ty >= 22) ? 20 : 18;
+        drawPill(c, mainX, ty, chipW, chipH, "Fry dVPN", false, p.accent, p);
+        drawPill(c, (int16_t)(mainX + chipW + gap), ty, chipW, chipH, "Olostep", false, p.accent, p);
+      }
       break;
     }
 
@@ -1042,8 +1052,10 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
         snprintf(vals[1], sizeof(vals[1]), "%s", hbStr);
         if (st.hasRssi) snprintf(vals[2], sizeof(vals[2]), "%d dBm", (int)st.rssi);
         else snprintf(vals[2], sizeof(vals[2]), "n/a");
-        if (st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
-        else snprintf(vals[3], sizeof(vals[3]), "%s", st.vpn > 0 ? "on" : "off");
+        if (st.vpn > 0 && st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
+        else if (st.vpn > 0) snprintf(vals[3], sizeof(vals[3]), "on");
+        else if (st.olo > 0) snprintf(vals[3], sizeof(vals[3]), "Olostep");
+        else snprintf(vals[3], sizeof(vals[3]), "off");
 
         const uint16_t cardBg = c.mono() ? p.bg : p.surface;
         const uint16_t cardBd = c.mono() ? p.fg : p.border;
@@ -1109,6 +1121,20 @@ void DisplayRendererV2::draw(disp::Canvas& c, const Ble0AStatus& st, uint32_t fr
         fmtAgo(st.hb, hbStr, sizeof(hbStr));
         snprintf(buf, sizeof(buf), "Check-in: %s", hbStr);
         drawTruncText(c, mainX, ty, mainW, buf, 1, p.dim, p.bg);
+        ty += 12;
+      }
+      if (tier >= DisplayTier::S && mainW >= 120 && ty + 14 <= mainY + mainH) {
+        const int16_t gap = 4;
+        const int16_t chipW = (int16_t)((mainW - gap) / 2);
+        const char* chipNames[2] = {"Fry dVPN", "Olostep"};
+        const uint16_t bdCol = c.mono() ? p.fg : p.border;
+        for (int k = 0; k < 2; k++) {
+          const int16_t chX = (int16_t)(mainX + k * (chipW + gap));
+          c.fillRect(chX, ty, chipW, 13, bdCol);
+          c.fillRect((int16_t)(chX + 1), (int16_t)(ty + 1), (int16_t)(chipW - 2), 11, p.bg);
+          c.fillRect((int16_t)(chX + 4), (int16_t)(ty + 5), 3, 3, p.dim);
+          drawTruncText(c, (int16_t)(chX + 10), (int16_t)(ty + 3), (int16_t)(chipW - 12), chipNames[k], 1, p.dim, p.bg);
+        }
       }
       break;
     }
@@ -1346,8 +1372,10 @@ void DisplayRendererV2::drawTelemetryRegion(disp::Canvas& c, const Ble0AStatus& 
         snprintf(vals[1], sizeof(vals[1]), "%s", hbStr);
         if (st.hasRssi) snprintf(vals[2], sizeof(vals[2]), "%d dBm", (int)st.rssi);
         else snprintf(vals[2], sizeof(vals[2]), "n/a");
-        if (st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
-        else snprintf(vals[3], sizeof(vals[3]), "%s", st.vpn > 0 ? "Online" : "Off");
+        if (st.vpn > 0 && st.p50 > 0) snprintf(vals[3], sizeof(vals[3]), "%ums p50", (unsigned)st.p50);
+        else if (st.vpn > 0) snprintf(vals[3], sizeof(vals[3]), "Online");
+        else if (st.olo > 0) snprintf(vals[3], sizeof(vals[3]), "Olostep");
+        else snprintf(vals[3], sizeof(vals[3]), "Off");
 
         for (int i = 0; i < 4; i++) {
           const int16_t cx0 = (int16_t)(mainX + (i % 2) * (cw + gap));

@@ -52,8 +52,10 @@ namespace {
 
 wireguard_config_t s_wgConfig;
 wireguard_ctx_t s_wgCtx;
-bool s_initialized = false;
+volatile bool s_initialized = false;
+bool s_relayTaskStarted = false;
 bool s_wasUp = false;
+volatile bool s_enabled = true;
 volatile uint32_t s_relayedBytes = 0;
 
 // Relay connect-latency summary for the installation heartbeat. The ring belongs to the relay task
@@ -595,6 +597,10 @@ bool acceptClients(int listenFd, const fry_relay::GuardConfig& guard, fry_relay:
     const int fd = accept(listenFd, reinterpret_cast<struct sockaddr*>(&peer), &plen);
     if (fd < 0) return accepted;  // EAGAIN: backlog drained (or a transient error: select fires again)
     accepted = true;
+    if (!s_enabled) {
+      close(fd);
+      continue;
+    }
     // The relay is only for tunnel peers. Even though the listener is bound to the tunnel address,
     // the source is checked as well and a stranger is dropped here, before a slot or a buffer is
     // spent on it: a bind on a multi-homed stack (or a mis-set wgAddr) must not turn this into an
@@ -714,6 +720,25 @@ void relayTaskFn(void*) {
   uint32_t lastLoggedClosed = 0;
 
   for (;;) {
+    if (!s_enabled || !s_initialized) {
+      for (int i = 0; i < FRY_RELAY_SLOTS; i++) {
+        if (slots[i]) {
+          slotForceClose(*slots[i], CloseReason::Done);
+          dnsDropSlot(i);
+          releaseSlot(slots[i], st);
+        }
+      }
+      closeFd(listenFd);
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+    if (listenFd < 0) {
+      listenFd = openListener(guard.deviceIp, port);
+      if (listenFd < 0) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        continue;
+      }
+    }
     uint32_t now = millis();
     // Finished resolver jobs are settled here first, so a slot waiting on one sees its answer in
     // this same pass.
@@ -947,6 +972,7 @@ void applyAllowedIps() {
 // synced yet, or a transient connect failure) - esp_wireguard_init() itself only ever runs once
 // per boot, guarded by s_initAttempted, per the "never init twice" rule.
 bool bringUp() {
+  if (!s_enabled) return false;
   // A WireGuard handshake with an unset clock cannot succeed, so honour the result rather
   // than discarding it - proceeding would spend the retry budget on a misleading error.
   if (!fry_hwapi::ensureNtpSynced()) {  // PROTOCOL.md / T6
@@ -997,14 +1023,19 @@ bool bringUp() {
   ip_napt_enable(staIp, 1);
   Serial.println("wg: NAPT enabled");
 #else
-  Serial.println("wg: NAPT not compiled into this framework's liblwip.a (CONFIG_LWIP_IP_FORWARD "
-                  "unset) - falling back to the SOCKS5 tunnel-only relay");
-  xTaskCreate(relayTaskFn, "fry_relay", FRY_RELAY_STACK_BYTES, nullptr, 1, nullptr);
+  if (!s_relayTaskStarted) {
+    Serial.println("wg: NAPT not compiled into this framework's liblwip.a (CONFIG_LWIP_IP_FORWARD "
+                    "unset) - falling back to the SOCKS5 tunnel-only relay");
+    if (xTaskCreate(relayTaskFn, "fry_relay", FRY_RELAY_STACK_BYTES, nullptr, 1, nullptr) == pdPASS) {
+      s_relayTaskStarted = true;
+    }
+  }
 #endif
   return true;
 }
 
 void init() {
+  if (!s_enabled) return;
   if (!loadConfig()) return;
   if (!provisioningGateOpen()) {
     Serial.println("wg: config present but not yet server-provisioned - deferring bring-up");
@@ -1014,6 +1045,10 @@ void init() {
 }
 
 void tick() {
+  if (!s_enabled) {
+    s_wasUp = false;
+    return;
+  }
   if (!s_initialized) {
 #ifndef FRY_SERIAL_PROVISION
     // Drives its own retry/backoff schedule (lib/fry_core/wg_provision.h's
@@ -1056,8 +1091,28 @@ void tick() {
   s_wasUp = up;
 }
 
-bool isUp() { return s_initialized && s_wasUp; }
+bool isUp() { return s_enabled && s_initialized && s_wasUp; }
 uint32_t relayedBytes() { return s_relayedBytes; }
+bool isEnabled() { return s_enabled; }
+void setEnabled(bool enabled) {
+  if (s_enabled == enabled) return;
+  s_enabled = enabled;
+  if (!enabled) {
+    s_wasUp = false;
+    if (s_initialized) {
+      s_initialized = false;
+      if (s_wgCtx.netif != nullptr) {
+        esp_wireguard_disconnect(&s_wgCtx);
+      }
+    }
+    Serial.println("wg: disabled by user");
+  } else {
+    Serial.println("wg: enabled by user");
+    // Let tick() drive bringUp() (skips esp_wireguard_init via s_initAttempted, retries
+    // ESP_ERR_RETRY, reapplies allowed IPs, and avoids blocking the touch UI loop).
+    s_lastBringUpAttemptMs = 0;
+  }
+}
 
 RelayLatency relayLatency() {
   RelayLatency l;
