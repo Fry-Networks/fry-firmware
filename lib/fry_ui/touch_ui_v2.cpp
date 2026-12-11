@@ -414,12 +414,16 @@ void TouchUIv2::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource
   memset(cal_, 0, sizeof(cal_));
 
   externalBle0A_ = false;
+  extVpn_ = -1;
+  extOlo_ = -1;
   nSsid_ = 0;
   scanning_ = false;
   draftOpenWifi_ = false;
   keyEditMode_ = false;
-  dvpn_ = true;
-  olostep_ = a_ ? a_->getOlostepOptIn() : false;
+  dvpn_ = a_ ? a_->getDvpnEnabled() : true;
+  lastPersistedOlo_ = a_ ? a_->getOlostepOptIn() : false;
+  olostep_ = lastPersistedOlo_;
+  oloLocal_ = olostep_;
   lastKeyLegacy_ = false;
   validationErr_ = false;
   textLen_ = 0;
@@ -455,11 +459,38 @@ void TouchUIv2::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource
 #endif
 }
 
+void TouchUIv2::applyIntegrationOverrides(Ble0AStatus& st) const {
+  if (!dvpn_) {
+    st.vpn = 0;
+    st.p50 = 0;
+    st.p95 = 0;
+  }
+  if (oloLocal_) {
+    st.olo = (st.s == 3 && olostep_) ? 1 : 0;
+  }
+}
+
 void TouchUIv2::setBle0AStatus(const Ble0AStatus& st) {
   const Ble0AStatus prev = ble0a_;
-  ble0a_ = st;
+  extVpn_ = st.vpn;
+  extOlo_ = st.olo;
+  if (a_) {
+    const bool persistedOlo = a_->getOlostepOptIn();
+    if (persistedOlo != lastPersistedOlo_) {
+      // External opt-in change (e.g. BLE GATT 4652590b write on FRY_HAS_OLOSTEP=1): sync UI state.
+      lastPersistedOlo_ = persistedOlo;
+      olostep_ = persistedOlo;
+      oloLocal_ = false;
+    } else if (oloLocal_ && st.s == 3 && ((st.olo > 0) == olostep_)) {
+      // Telemetry caught up with the local toggle; stop masking future backend transitions.
+      oloLocal_ = false;
+    }
+  }
+  Ble0AStatus eff = st;
+  applyIntegrationOverrides(eff);
+  ble0a_ = eff;
   externalBle0A_ = true;
-  const DirtyImpact impact = ble0AChangeImpact(screen_, tab_, saverActive_, prev, st);
+  const DirtyImpact impact = ble0AChangeImpact(screen_, tab_, saverActive_, prev, eff);
   if (impact == DirtyImpact::Full) {
     markDirty(kDirtyAll);
   } else if (impact == DirtyImpact::Partial) {
@@ -474,6 +505,10 @@ void TouchUIv2::syncBle0AFromStatus() {
     ble0a_ = ble0AFromMinerStatus(status_);
     ble0a_.vpn = (ble0a_.s == 3) ? (dvpn_ ? 1 : 0) : 0;
     ble0a_.olo = (ble0a_.s == 3) ? (olostep_ ? 1 : 0) : 0;
+  } else {
+    ble0a_.vpn = extVpn_;
+    ble0a_.olo = extOlo_;
+    applyIntegrationOverrides(ble0a_);
   }
 }
 
@@ -643,7 +678,11 @@ bool TouchUIv2::commitSetup(uint32_t nowMs) {
   connectRetrying_ = false;
   connectFix_ = FixTarget::None;
 
-  if (a_) a_->setIntegrations(dvpn_, olostep_);
+  oloLocal_ = true;
+  if (a_) {
+    a_->setIntegrations(dvpn_, olostep_);
+    lastPersistedOlo_ = a_->getOlostepOptIn();
+  }
   a_->requestConnect();
   go(V2Screen::Connect, nowMs);
   return true;
@@ -661,7 +700,11 @@ void TouchUIv2::requestToggleOlostep(uint32_t nowMs) {
   if (olostep_) {
     // Reversible OFF immediately without modal
     olostep_ = false;
-    if (a_) a_->setIntegrations(dvpn_, olostep_);
+    oloLocal_ = true;
+    if (a_) {
+      a_->setIntegrations(dvpn_, olostep_);
+      lastPersistedOlo_ = a_->getOlostepOptIn();
+    }
     syncBle0AFromStatus();
     markDirty(kDirtyAll);
     return;
@@ -674,7 +717,11 @@ void TouchUIv2::requestToggleOlostep(uint32_t nowMs) {
 void TouchUIv2::acceptOlostepConsent(uint32_t nowMs) {
   if (screen_ != V2Screen::OlostepConsent) return;
   olostep_ = true;
-  if (a_) a_->setIntegrations(dvpn_, olostep_);
+  oloLocal_ = true;
+  if (a_) {
+    a_->setIntegrations(dvpn_, olostep_);
+    lastPersistedOlo_ = a_->getOlostepOptIn();
+  }
   syncBle0AFromStatus();
   go(prevScreen_, nowMs);
 }
@@ -752,11 +799,14 @@ void TouchUIv2::clearNetworkPreserveKey(uint32_t nowMs) {
   memset(draftWallet_, 0, sizeof(draftWallet_));
   dvpn_ = true;
   olostep_ = false;
+  oloLocal_ = true;
   memset(&holdReset_, 0, sizeof(holdReset_));
   if (a_) {
     a_->setIntegrations(dvpn_, olostep_);
+    lastPersistedOlo_ = a_->getOlostepOptIn();
     a_->reboot();
   }
+  syncBle0AFromStatus();
   go(V2Screen::Welcome, nowMs);
 }
 
