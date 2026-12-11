@@ -8,6 +8,7 @@
 
 #include "config.h"
 #include "fry_config.h"
+#include "fry_touch_ui.h"
 #include "key_policy.h"
 #include "miner_key.h"
 #include "trigger_hooks.h"
@@ -159,6 +160,7 @@ void cmdGetInfo() {
 void cmdFactoryReset() {
   // Preserves fry/salt and fry/minerKey per PROTOCOL.md section 7.
   fry_config::factoryReset();
+  fry_ui_on_factory_reset();
   respond("ok", "factory_reset");
 }
 

@@ -33,6 +33,7 @@
 #include "../core/kv_store.h"
 #include "../core/miner_key.h"
 #include "../core/olostep_consent.h"
+#include "../core/olostep_exec.h"
 #include "../core/ota_client.h"
 #include "../core/provisioning_transport.h"
 #include "../core/status_snapshot.h"
@@ -181,6 +182,9 @@ class KvProbeStore : public disp::ProbeStore {
   }
 };
 
+void persistIntegrations(bool dvpn, bool olostep);
+void resetIntegrationsForFactoryReset(bool deferReboot);
+
 #if defined(FRY_UI_OWNS_DEVICE_STORE)
 class DevStore : public cfg::Store {
  public:
@@ -249,11 +253,101 @@ class DevStore : public cfg::Store {
   }
   bool factoryReset() override {
     fry_config::factoryReset();
+    resetIntegrationsForFactoryReset(/*deferReboot=*/true);
     return true;
   }
 };
 
 #endif  // FRY_UI_OWNS_DEVICE_STORE
+
+bool s_dvpnEnabled = true;
+bool s_olostepEnabled = false;
+bool s_integrationsLoaded = false;
+bool s_factoryResetPending = false;
+
+void loadIntegrationsOnce() {
+  if (s_integrationsLoaded) return;
+  s_integrationsLoaded = true;
+  {
+    KvStore kv;
+    if (kv.begin("fry_ui", true)) {
+      s_dvpnEnabled = kv.isKey("dvpnEn") ? kv.getBool("dvpnEn", true) : true;
+      kv.end();
+    }
+  }
+#if FRY_HAS_OLOSTEP
+  s_olostepEnabled = ::getOlostepOptIn();
+#else
+  {
+    KvStore kv;
+    if (kv.begin("fry_olostep", true)) {
+      s_olostepEnabled = kv.isKey("optIn") ? kv.getBool("optIn", false) : false;
+      kv.end();
+    }
+  }
+#endif
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_BOARDS_PORT)
+  fry_vpn::setEnabled(s_dvpnEnabled);
+#endif
+}
+
+void resetIntegrationsForFactoryReset(bool deferReboot) {
+  // Persist default integration flags (dvpnEn=true, optIn=false) WITHOUT reconnecting WireGuard
+  // on wiped/stale RAM credentials right before reboot.
+  if (deferReboot) s_factoryResetPending = true;
+  s_integrationsLoaded = true;
+  s_dvpnEnabled = true;
+  s_olostepEnabled = false;
+  {
+    KvStore kv;
+    if (kv.begin("fry_ui", false)) {
+      kv.putBool("dvpnEn", true);
+      kv.end();
+    }
+  }
+#if !FRY_HAS_OLOSTEP
+  {
+    KvStore kv;
+    if (kv.begin("fry_olostep", false)) {
+      kv.putBool("optIn", false);
+      kv.end();
+    }
+  }
+#endif
+}
+
+void persistIntegrations(bool dvpn, bool olostep) {
+  if (s_factoryResetPending) return;
+  s_integrationsLoaded = true;
+  s_dvpnEnabled = dvpn;
+  {
+    KvStore kv;
+    if (kv.begin("fry_ui", false)) {
+      kv.putBool("dvpnEn", dvpn);
+      kv.end();
+    }
+  }
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_BOARDS_PORT)
+  fry_vpn::setEnabled(dvpn);
+#endif
+#if FRY_HAS_OLOSTEP
+  const bool ok = setOlostepOptIn(olostep);
+  fry_olostep_optin_changed();
+  s_olostepEnabled = ok ? olostep : ::getOlostepOptIn();
+#else
+  bool ok = false;
+  {
+    KvStore kv;
+    if (kv.begin("fry_olostep", false)) {
+      ok = kv.putBool("optIn", olostep) > 0;
+      kv.end();
+    }
+  }
+  if (ok) {
+    s_olostepEnabled = olostep;
+  }
+#endif
+}
 
 class DevStatus : public ui::StatusSource {
  public:
@@ -323,17 +417,24 @@ class DevStatus : public ui::StatusSource {
     if (wifiUp && out.s == 0 && fry_config::hasWifi()) out.s = 3;
     out.boot = (out.up < 3 && !wifiUp && out.s == 0);
     out.upd = Update.isRunning() ? (int8_t)ms.otaPct : -1;
-    out.vpn = fry_vpn::isUp() ? 1 : 0;
+    loadIntegrationsOnce();
+    out.vpn = (s_dvpnEnabled && fry_vpn::isUp()) ? 1 : 0;
     out.relayed = fry_vpn::relayedBytes();
 #if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_BOARDS_PORT)
-    const fry_vpn::RelayLatency lat = fry_vpn::relayLatency();
-    out.p50 = (uint16_t)(lat.p50Ms > 65535u ? 65535u : lat.p50Ms);
-    out.p95 = (uint16_t)(lat.p95Ms > 65535u ? 65535u : lat.p95Ms);
+    if (s_dvpnEnabled) {
+      const fry_vpn::RelayLatency lat = fry_vpn::relayLatency();
+      out.p50 = (uint16_t)(lat.p50Ms > 65535u ? 65535u : lat.p50Ms);
+      out.p95 = (uint16_t)(lat.p95Ms > 65535u ? 65535u : lat.p95Ms);
+    } else {
+      out.p50 = 0;
+      out.p95 = 0;
+    }
 #endif
 #if FRY_HAS_OLOSTEP
-    out.olo = getOlostepOptIn() ? 1 : 0;
+    s_olostepEnabled = ::getOlostepOptIn();
+    out.olo = (out.s == 3 && s_olostepEnabled && fry_olostep_running()) ? 1 : 0;
 #else
-    out.olo = 0;
+    out.olo = (out.s == 3 && s_olostepEnabled) ? 1 : 0;
 #endif
     const time_t nowEpoch = time(nullptr);
     out.epochS = nowEpoch > 100000 ? (uint64_t)nowEpoch : (uint64_t)out.up;
@@ -384,20 +485,19 @@ class DevActions : public ui::Actions {
   // canvas_lgfx.cpp boots a portrait-native panel (height > width) in rotation 1 (landscape); the cycle must start from there
   uint8_t bootRotation() override { return s_bootRot; }
   void applyTouchCal(const int16_t cal[8]) override { fry_dispdev::driverApplyCal(cal); }
+  bool getDvpnEnabled() override {
+    loadIntegrationsOnce();
+    return s_dvpnEnabled;
+  }
   bool getOlostepOptIn() override {
+    loadIntegrationsOnce();
 #if FRY_HAS_OLOSTEP
-    return ::getOlostepOptIn();
-#else
-    return false;
+    s_olostepEnabled = ::getOlostepOptIn();
 #endif
+    return s_olostepEnabled;
   }
   void setIntegrations(bool dvpn, bool olostep) override {
-    (void)dvpn;
-#if FRY_HAS_OLOSTEP
-    setOlostepOptIn(olostep);
-#else
-    (void)olostep;
-#endif
+    persistIntegrations(dvpn, olostep);
   }
 
   void serviceRestart() {
@@ -453,6 +553,12 @@ namespace cfg {
 Store& deviceStore() { return s_store; }
 }  // namespace cfg
 }  // namespace fry
+#endif
+
+#if !defined(FRY_UI_BARE)
+extern "C" void fry_ui_on_factory_reset(void) {
+  resetIntegrationsForFactoryReset(/*deferReboot=*/false);
+}
 #endif
 
 extern "C" void fry_ui_setup(void) {
@@ -571,6 +677,7 @@ extern "C" void fry_ui_setup(void) {
   disp::Canvas* canvas = fry_dispdev::driverCanvas();
   if (res.mode == disp::FRY_DISP_TOUCHSCREEN && fry_dispdev::driverTouch()) {
 #if !defined(FRY_UI_BARE)
+    loadIntegrationsOnce();
     int16_t cal[8];
     if (cfg::deviceStore().loadTouchCal(cal)) fry_dispdev::driverApplyCal(cal);
     s_touchUi = new ui::TouchUI();

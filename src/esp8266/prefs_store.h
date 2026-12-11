@@ -33,11 +33,19 @@ class PrefsStore {
   bool remove(const char* key);
   bool clear();
 
+  // Flush and cleanly unmount LittleFS before an OTA restart so eboot never sees a mounted FS.
+  static void flushAndUnmount();
+  // Mirror critical identity (minerKey, salt, wallet, provDone) and Wi-Fi credentials into the
+  // dedicated CRC32-protected EEPROM sector (_EEPROM_start = 0x405FB000), freeing DRAM immediately.
+  static void syncIdentityBackup();
+
  private:
   char _path[48] = {0};
   bool _open = false;
   bool _readOnly = false;
   bool _dirty = false;
+  bool _criticalNs = false;
+  bool _wroteCritical = false;
   void* _doc = nullptr;  // JsonDocument* (kept opaque to avoid pulling ArduinoJson into every TU)
   bool load();
   bool save();

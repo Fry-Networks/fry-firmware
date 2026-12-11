@@ -15,6 +15,10 @@ void tick();
 
 bool isUp();
 uint32_t relayedBytes();
+#if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_BOARDS_PORT)
+bool isEnabled();
+void setEnabled(bool enabled);
+#endif
 
 // Relay connect-latency summary for the installation heartbeat
 // (lib/fry_core/heartbeat_fields.h addRelayLatencyFields). Implemented - and called - only by the
