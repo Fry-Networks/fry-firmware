@@ -8,6 +8,7 @@
 #include <memory>
 #include <new>
 
+#include "../esp8266/prefs_store.h"
 #include "ota_sha_match.h"
 #include "ota_stage_guard.h"
 #else
@@ -186,6 +187,10 @@ bool selectOtherSlot() {
 void manualRollback() {
   selectOtherSlot();
   fry_config::clearOtaBootFails();
+#if defined(ARDUINO_ARCH_ESP8266)
+  PrefsStore::flushAndUnmount();
+#endif
+  Serial.flush();
   delay(200);
   ESP.restart();
 }
@@ -580,7 +585,7 @@ FRY_OTA_ESP8266_NOINLINE bool downloadAndApply(const String& url, const String& 
   // for its heap and then builds the anchors of its own first hop.
   fry_http::releaseTrustAnchors();
   settleAfterManifest(s_blkAtCheckStart);
-  const std::unique_ptr<DownloadWork> work(new (std::nothrow) DownloadWork());
+  std::unique_ptr<DownloadWork> work(new (std::nothrow) DownloadWork());
   if (!work) {
     FRY_PRINTLN("ota: no memory for the download client");
     return false;
@@ -669,7 +674,7 @@ FRY_OTA_ESP8266_NOINLINE bool downloadAndApply(const String& url, const String& 
   // On the heap, not the 4 KB loop stack: this frame is on the stack (below checkNow()) while the TLS
   // session opens, and 1 KB of it is what took the connect past the end of the stack.
   std::unique_ptr<uint8_t[]> bufHeap(new (std::nothrow) uint8_t[kBufBytes]);
-  const std::unique_ptr<DigestWork> digestWork(new (std::nothrow) DigestWork());
+  std::unique_ptr<DigestWork> digestWork(new (std::nothrow) DigestWork());
   if (!bufHeap || !digestWork) {
     FRY_PRINTLN("ota: no memory for the download buffer");
     upd.discard();
@@ -775,8 +780,20 @@ FRY_OTA_ESP8266_NOINLINE bool downloadAndApply(const String& url, const String& 
     return false;
   }
 
+#if defined(ARDUINO_ARCH_ESP8266)
+  // Free download/digest buffers before touching LittleFS for otaPending + EEPROM backup sync,
+  // then cleanly unmount LittleFS so eboot never reboots over a mounted filesystem.
+  bufHeap.reset();
+  digestWork.reset();
+  work.reset();
+#endif
   fry_config::setOtaPending(newVersion.c_str());
+#if defined(ARDUINO_ARCH_ESP8266)
+  PrefsStore::syncIdentityBackup();
+  PrefsStore::flushAndUnmount();
+#endif
   FRY_PRINTF("ota: applied %s sha=ok\n", newVersion.c_str());
+  Serial.flush();
   delay(500);
   ESP.restart();
   return true;  // unreachable — kept for a clean return type after ESP.restart()
@@ -1129,7 +1146,7 @@ bool checkNow() {
     }
   }
   String manifestUrl = fry_config::getOtaUrl();
-  if (manifestUrl.length() == 0) manifestUrl = FRY_OTA_DEFAULT_MANIFEST;
+  if (manifestUrl.length() == 0) manifestUrl = FRY_TEXT(FRY_OTA_DEFAULT_MANIFEST);
   if (manifestUrl.length() == 0) return false;
 
 #if defined(ARDUINO_ARCH_ESP8266)

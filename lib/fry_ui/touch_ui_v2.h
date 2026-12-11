@@ -266,6 +266,7 @@ class TouchUIv2 {
   void renderHoldBarOnly();
   void renderNetworkTelemetry();
   void syncBle0AFromStatus();
+  void applyIntegrationOverrides(Ble0AStatus& st) const;
   bool isEntryValid() const;
 
   disp::Canvas* c_ = nullptr;
@@ -303,6 +304,10 @@ class TouchUIv2 {
   MinerStatus status_;
   Ble0AStatus ble0a_;
   bool externalBle0A_ = false;
+  int8_t extVpn_ = -1;
+  int8_t extOlo_ = -1;
+  bool oloLocal_ = false;
+  bool lastPersistedOlo_ = false;
 
   // Wi-Fi scan list
   char ssids_[6][33];

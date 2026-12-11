@@ -13,6 +13,8 @@ extern "C" void fry_ui_setup(void);
 extern "C" void fry_ui_loop(void);
 // USB-serial `FRY+DISPLAY=<name>` line tap (strong in src/ui/ui_glue.cpp on esp32 / esp32s3). True = it owns the stream this iteration.
 extern "C" bool fry_ui_serial_tap(bool improvTransportRunning);
+// Called after fry_config::factoryReset() (button, serial, or touch UI) to reset UI integration prefs without reconnecting VPN.
+extern "C" void fry_ui_on_factory_reset(void);
 
 namespace fry {
 namespace ui {
@@ -64,6 +66,7 @@ struct Actions {  // side effects the UI requests; device impl calls existing co
   virtual void setRotation(uint8_t r) = 0;
   virtual uint8_t bootRotation() { return 0; }  // the rotation the panel is in when the UI starts (Settings>Rotate cycles from it)
   virtual void applyTouchCal(const int16_t cal[8]) { (void)cal; }  // push a reset (all zero) or fitted calibration to the live touch driver now
+  virtual bool getDvpnEnabled() { return true; }
   virtual bool getOlostepOptIn() { return false; }
   virtual void setIntegrations(bool dvpn, bool olostep) { (void)dvpn; (void)olostep; }
   virtual ~Actions() {}
