@@ -130,7 +130,7 @@ test("mutant: the held 0.3.3 image under the release name (hash re-written) -> t
   const r = s.gate();
   assert.equal(r.status, 1);
   assert.match(r.stderr, /carries the bytes of the held file/);
-  assert.match(r.stderr, /\[marker\] .*"fw":"0\.4\.36","chip":"ESP8266".* 0 times/);
+  assert.match(r.stderr, /\[marker\] .*"fw":"0\.4\.37","chip":"ESP8266".* 0 times/);
 }));
 
 test("mutant: an image of another version -> the gate fails", withSandbox((s) => {
@@ -139,7 +139,7 @@ test("mutant: an image of another version -> the gate fails", withSandbox((s) =>
 }));
 
 test("mutant: not an ESP image -> the gate fails", withSandbox((s) => {
-  setImage(s, Buffer.from('{"fw":"0.4.36","chip":"ESP8266"}'));
+  setImage(s, Buffer.from('{"fw":"0.4.37","chip":"ESP8266"}'));
   const r = s.gate();
   assert.equal(r.status, 1);
   assert.match(r.stderr, /\[image\] .*fw\/firmware-esp8266\.bin is 32 bytes, too short/);
@@ -269,7 +269,7 @@ test("C16-12: the literal is the version docs/flash/manifest.json serves today (
 });
 
 test("C16-12 / C18-05: a gate run for another version (or leading-zero version) than the literal fails on the unchanged tree", withSandbox(({ gate, checker }) => {
-  for (const v of ["0.4.35", "0.4.37", "0.4.36-rc1", "0.04.3"]) {
+  for (const v of ["0.4.36", "0.4.38", "0.4.37-rc1", "0.04.3"]) {
     const g = gate({ FLASHER_VERSION: v });
     assert.notEqual(g.status, 0, v);
     const c = checker(v);
@@ -278,7 +278,7 @@ test("C16-12 / C18-05: a gate run for another version (or leading-zero version) 
   const unset = gate({ FLASHER_VERSION: "" });
   assert.notEqual(unset.status, 0);
   assert.match(unset.stderr, /\[version\] FLASHER_VERSION '' is not a plain X\.Y\.Z/);
-  assert.match(checker("0.4.36-rc1").stderr, /\[version\] the version the flasher may serve is '0\.4\.36-rc1', it must be a plain X\.Y\.Z/);
+  assert.match(checker("0.4.37-rc1").stderr, /\[version\] the version the flasher may serve is '0\.4\.37-rc1', it must be a plain X\.Y\.Z/);
   assert.match(checker("0.04.3").stderr, /\[version\] the version the flasher may serve is '0\.04\.3', it must be a plain X\.Y\.Z/);
   assert.match(gate({ FLASHER_VERSION: "0.04.3" }).stderr, /\[version\] FLASHER_VERSION '0\.04\.3' is not a plain X\.Y\.Z/);
 }));

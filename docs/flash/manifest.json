@@ -1,6 +1,6 @@
 {
   "name": "Fry Firmware",
-  "version": "0.4.36",
+  "version": "0.4.37",
   "new_install_prompt_erase": true,
   "new_install_improv_wait_time": 20,
   "builds": [
@@ -25,7 +25,7 @@
         {
           "path": "fw/firmware-esp32.bin",
           "offset": 65536,
-          "sha256": "0e3fc6a8fa59226d50ba12d240d4a901f60b82a23cd5d4e71572b01a40f373ef"
+          "sha256": "fff507893937cd7f26dc7d95698fd619bb054e2a9ac7f334e398809cb19a66e9"
         }
       ]
     },
@@ -50,7 +50,7 @@
         {
           "path": "fw/firmware-esp32c3.bin",
           "offset": 65536,
-          "sha256": "69e3ab7114eb7654cae95b119d8cc35f0ff881d630f5f98a0baf34b2f645c4fa"
+          "sha256": "e345c4bcd9b25fedc7ed67b76f9c75a43793a539e4062de2d45a54f4cec98d76"
         }
       ]
     },
@@ -75,7 +75,7 @@
         {
           "path": "fw/firmware-esp32s3.bin",
           "offset": 65536,
-          "sha256": "f09d45c6b3904a884095e71a9efb7fcf21f1cbf502f59a472d4a6972806f76e6"
+          "sha256": "801f0236c3f54133c7ae03c0fa65dea78041f83a1f5fc76ae9d4ac0028f216bc"
         }
       ]
     },
@@ -85,7 +85,7 @@
         {
           "path": "fw/firmware-esp8266.bin",
           "offset": 0,
-          "sha256": "91afef6cae4a49f8721f38e1b88c98bc288093a21817d4aa43628d8869ea4738"
+          "sha256": "709b3dd0142889fc8437a4c951c0bcaf750bb0e3614623c95fe3e9717330e9b6"
         }
       ]
     }

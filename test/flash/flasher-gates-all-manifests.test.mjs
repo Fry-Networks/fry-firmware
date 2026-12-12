@@ -19,10 +19,10 @@ import { UNHOLD_HARMLESS, UNHOLD_MUTANTS, UNHOLD_PINS } from "./_gate-mutants-c1
 test("control: an untouched copy passes both gates (so every failure below is caused by its mutation)", withSandbox(({ checker, gate }) => {
   const c = checker();
   assert.equal(c.status, 0, c.stdout + c.stderr);
-  assert.match(c.stdout, /^check_flasher_assets: OK - flasher serves 0\.4\.36, .* \(3 web manifests\)/);
+  assert.match(c.stdout, /^check_flasher_assets: OK - flasher serves 0\.4\.37, .* \(3 web manifests\)/);
   const g = gate();
   assert.equal(g.status, 0, g.stdout + g.stderr);
-  assert.match(g.stdout, /^esp8266: served at fw\/firmware-esp8266\.bin, which reports 0\.4\.36 - way back: \['ESP8266'\] at 0\.3\.3 - manifests: \['manifest-fry\.json', 'manifest-hold\.json', 'manifest\.json'\]/);
+  assert.match(g.stdout, /^esp8266: served at fw\/firmware-esp8266\.bin, which reports 0\.4\.37 - way back: \['ESP8266'\] at 0\.3\.3 - manifests: \['manifest-fry\.json', 'manifest-hold\.json', 'manifest\.json'\]/);
 }));
 
 for (const [id, what, mutate, checkerSays, gateSays] of MUTANTS) {
