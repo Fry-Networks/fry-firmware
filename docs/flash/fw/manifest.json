@@ -2,30 +2,30 @@
   "builds": {
     "esp32": {
       "factory": {
-        "sha256": "aa73a146b105cfd467bd21915cd9d3b9f5b74046636e5ca2c1af5348f18dac21",
+        "sha256": "f2f98450ea9bc6a1b832dca8df1ca99c2dc481bcb1537f3c5681263c9010c3dd",
         "url": "fw/firmware-esp32-factory.bin"
       },
-      "sha256": "0e3fc6a8fa59226d50ba12d240d4a901f60b82a23cd5d4e71572b01a40f373ef",
+      "sha256": "fff507893937cd7f26dc7d95698fd619bb054e2a9ac7f334e398809cb19a66e9",
       "url": "fw/firmware-esp32.bin"
     },
     "esp32c3": {
       "factory": {
-        "sha256": "e967a2103ae26497bc62c1b64dc15461a4da37ce69f686f75863f95dbdf33a79",
+        "sha256": "14d5ba372021077bec8494decc24c7a7dd2786146f51276f8d208f602b56b59d",
         "url": "fw/firmware-esp32c3-factory.bin"
       },
-      "sha256": "69e3ab7114eb7654cae95b119d8cc35f0ff881d630f5f98a0baf34b2f645c4fa",
+      "sha256": "e345c4bcd9b25fedc7ed67b76f9c75a43793a539e4062de2d45a54f4cec98d76",
       "url": "fw/firmware-esp32c3.bin"
     },
     "esp32s3": {
       "factory": {
-        "sha256": "a397769c67d8ed9a1da880980298b4edeb1ae662787ad24c9d9fc0fb72e23977",
+        "sha256": "ca8921723f8b8ea01f289e8bead2f68acb5afa3d5817b5be8eb0777bab97d184",
         "url": "fw/firmware-esp32s3-factory.bin"
       },
-      "sha256": "f09d45c6b3904a884095e71a9efb7fcf21f1cbf502f59a472d4a6972806f76e6",
+      "sha256": "801f0236c3f54133c7ae03c0fa65dea78041f83a1f5fc76ae9d4ac0028f216bc",
       "url": "fw/firmware-esp32s3.bin"
     }
   },
   "channel": "prod",
-  "firmware_version": "0.4.36",
+  "firmware_version": "0.4.37",
   "olostep_kill": false
 }

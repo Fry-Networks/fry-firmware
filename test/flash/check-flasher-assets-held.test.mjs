@@ -117,8 +117,8 @@ test("lifted hold, but the released ESP8266 build still carries the held per-bui
   }
   const r = run();
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stderr, /ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.36'/);
-  assert.match(r.stderr, /manifest-fry\.json ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.36'/);
+  assert.match(r.stderr, /ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.37'/);
+  assert.match(r.stderr, /manifest-fry\.json ESP8266: a released build says version '0\.3\.3', the manifest says '0\.4\.37'/);
 }));
 
 test("lifting the hold in only ONE of the two main manifests fails the gate (C14 M2: the buttons would flash different ESP8266 builds)", withSandbox(({ dir, run, j, w }) => {
