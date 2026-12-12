@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 
-const EXPECTED_VERSION = "0.4.36";
+const EXPECTED_VERSION = "0.4.37";
 const PLAIN_SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const DEFINE_RE = /-DFRY_FIRMWARE_VERSION='"([^"]*)"'/g;
 
@@ -21,7 +21,7 @@ function extractVersions(relPath) {
   return [...text.matchAll(DEFINE_RE)].map((m) => m[1]);
 }
 
-test("platformio.ini and platformio.boards.ini declare plain X.Y.Z FRY_FIRMWARE_VERSION 0.4.36", () => {
+test("platformio.ini and platformio.boards.ini declare plain X.Y.Z FRY_FIRMWARE_VERSION 0.4.37", () => {
   assert.match(EXPECTED_VERSION, PLAIN_SEMVER_RE, "expected version must be plain X.Y.Z");
 
   for (const iniFile of ["platformio.ini", "platformio.boards.ini"]) {
