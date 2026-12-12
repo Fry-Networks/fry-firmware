@@ -24,7 +24,7 @@ test("on the committed tree the tool changes nothing: --check says up to date, a
   const before = readFileSync(s.flash("manifest-fry.json"), "utf8");
   const c = tool(s, ["--check"]);
   assert.equal(c.status, 0, c.stderr);
-  assert.match(c.stdout, /manifest-fry\.json is up to date \(catalog files verified for 0\.4\.36\)/);
+  assert.match(c.stdout, /manifest-fry\.json is up to date \(catalog files verified for 0\.4\.37\)/);
   const w = tool(s);
   assert.equal(w.status, 0, w.stderr);
   assert.equal(readFileSync(s.flash("manifest-fry.json"), "utf8"), before);
@@ -98,54 +98,54 @@ test("C18-02 / C18-04 / C17: update_fry_manifest refuses UF2 files with NOT_MAIN
 
 test("a flasher move: every file is re-versioned, the tool brings manifest-fry.json along, and both gates then pass", withSandbox((s) => {
   const m0 = s.j("manifest.json");
-  moveTo(s, "0.4.37", { fry: false });
-  const lag = s.checker("0.4.37");
-  assert.equal(lag.status, 1, "the checker must see manifest-fry.json lagging behind (it says 0.4.36)");
-  assert.match(lag.stderr, /web manifest manifest-fry\.json says version='0\.4\.36' but the release is '0\.4\.37'/);
+  moveTo(s, "0.4.38", { fry: false });
+  const lag = s.checker("0.4.38");
+  assert.equal(lag.status, 1, "the checker must see manifest-fry.json lagging behind (it says 0.4.37)");
+  assert.match(lag.stderr, /web manifest manifest-fry\.json says version='0\.4\.37' but the release is '0\.4\.38'/);
   const c = tool(s, ["--check"]);
   assert.equal(c.status, 1);
   assert.match(c.stderr, /not what manifest\.json and boards\/ produce/);
   const w = tool(s);
   assert.equal(w.status, 0, w.stderr);
   const fry = s.j("manifest-fry.json");
-  assert.equal(fry.version, "0.4.37");
+  assert.equal(fry.version, "0.4.38");
   assert.deepEqual(fry.builds.slice(0, 4), s.j("manifest.json").builds);
   assert.ok(!("allow_downgrade" in fry));
   assert.notEqual(s.j("manifest.json").version, m0.version);
-  const r = s.checker("0.4.37");
+  const r = s.checker("0.4.38");
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const g = s.gate({ FLASHER_VERSION: "0.4.37" });
+  const g = s.gate({ FLASHER_VERSION: "0.4.38" });
   assert.equal(g.status, 0, g.stdout + g.stderr);
-  assert.match(g.stdout, /^esp8266: served at fw\/firmware-esp8266\.bin, which reports 0\.4\.37 - way back: \['ESP8266'\] at 0\.3\.3/);
-  assert.equal(tool(s, ["--check"], { version: "0.4.37" }).status, 0);
+  assert.match(g.stdout, /^esp8266: served at fw\/firmware-esp8266\.bin, which reports 0\.4\.38 - way back: \['ESP8266'\] at 0\.3\.3/);
+  assert.equal(tool(s, ["--check"], { version: "0.4.38" }).status, 0);
 }));
 
 // C16 F02: the move that replaced the three ESP32 apps and forgot the catalog. Every statement about it was "OK" before.
-test("C16 F02: a 0.4.37 move whose Pico and Pico 2 files are still 0.4.36 is refused by the tool, by --check, and by both gates", withSandbox((s) => {
-  moveTo(s, "0.4.37", { catalog: false });
+test("C16 F02: a 0.4.38 move whose Pico and Pico 2 files are still 0.4.37 is refused by the tool, by --check, and by both gates", withSandbox((s) => {
+  moveTo(s, "0.4.38", { catalog: false });
   const w = tool(s);
   assert.equal(w.status, 1);
   assert.match(w.stderr, /the catalog is not the release's, nothing was written/);
-  assert.match(w.stderr, /\[uf2\] RP2040: boards\/fry-rp2040\.uf2 its image carries b'"fw":"0\.4\.37","chip":"RP2040"' 0 times/);
-  assert.match(w.stderr, /\[uf2\] RP2350: boards\/fry-rp2350\.uf2 its image carries b'"fw":"0\.4\.37","chip":"RP2350"' 0 times/);
+  assert.match(w.stderr, /\[uf2\] RP2040: boards\/fry-rp2040\.uf2 its image carries b'"fw":"0\.4\.38","chip":"RP2040"' 0 times/);
+  assert.match(w.stderr, /\[uf2\] RP2350: boards\/fry-rp2350\.uf2 its image carries b'"fw":"0\.4\.38","chip":"RP2350"' 0 times/);
   assert.equal(tool(s, ["--check"]).status, 1, "--check must re-validate the files, not only compare the tool with itself");
   const before = readFileSync(s.flash("manifest-fry.json"), "utf8");
   assert.equal(before, JSON.stringify(s.j("manifest-fry.json"), null, 2) + "\n", "the failed run wrote nothing");
-  // hand-edit manifest-fry.json to 0.4.37 (what the old tool did): both gates see the stale files
+  // hand-edit manifest-fry.json to 0.4.38 (what the old tool did): both gates see the stale files
   const fry = s.j("manifest-fry.json");
-  fry.version = "0.4.37";
+  fry.version = "0.4.38";
   s.w("manifest-fry.json", fry);
-  const c = s.checker("0.4.37");
+  const c = s.checker("0.4.38");
   assert.equal(c.status, 1);
-  assert.match(c.stderr, /\[uf2\] manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 its image carries b'"fw":"0\.4\.37","chip":"RP2040"' 0 times/);
-  const g = s.gate({ FLASHER_VERSION: "0.4.37" });
+  assert.match(c.stderr, /\[uf2\] manifest-fry\.json RP2040: boards\/fry-rp2040\.uf2 its image carries b'"fw":"0\.4\.38","chip":"RP2040"' 0 times/);
+  const g = s.gate({ FLASHER_VERSION: "0.4.38" });
   assert.notEqual(g.status, 0);
-  assert.match(g.stderr, /\[marker\] manifest-fry\.json RP2040 boards\/fry-rp2040\.uf2: carries b'"fw":"0\.4\.37","chip":"RP2040"' 0 times/);
+  assert.match(g.stderr, /\[marker\] manifest-fry\.json RP2040 boards\/fry-rp2040\.uf2: carries b'"fw":"0\.4\.38","chip":"RP2040"' 0 times/);
 }));
 
 test("the Pico files may be new while the BK7231N RBL is the published asset of the move: the digest comes from the release, not from the tree", withSandbox((s) => {
-  moveTo(s, "0.4.37");
-  const stale = tool(s, [], { version: "0.4.37", rbl: "0".repeat(64) });
+  moveTo(s, "0.4.38");
+  const stale = tool(s, [], { version: "0.4.38", rbl: "0".repeat(64) });
   assert.equal(stale.status, 1);
   assert.match(stale.stderr, /\[pin\] BK7231N: boards\/fry-bk7231n-app\.0x011000\.rbl has sha256 [0-9a-f]{64}, the published asset has 0{64}/);
   assert.match(stale.stderr, /\[pin\] the PINNED table of tools\/check_flasher_assets\.py \(and PIN in release-fw\.yml\) says [0-9a-f]{64} for boards\/fry-bk7231n-app\.0x011000\.rbl, the published asset is 0{64}/);
@@ -153,10 +153,10 @@ test("the Pico files may be new while the BK7231N RBL is the published asset of 
   const bytes = s.read(RBL);
   bytes[100] ^= 0xff; // the RBL header sits in the last 160 bytes: this is still a valid app image header
   s.write(RBL, bytes);
-  const r = tool(s, [], { version: "0.4.37" });
+  const r = tool(s, [], { version: "0.4.38" });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /\[pin\] the PINNED table .* says [0-9a-f]{64} for boards\/fry-bk7231n-app\.0x011000\.rbl, the published asset is [0-9a-f]{64}: edit both in this commit/);
-  const c = s.checker("0.4.37");
+  const c = s.checker("0.4.38");
   assert.match(c.stderr, /\[pin\] manifest-fry\.json BK7231N: boards\/fry-bk7231n-app\.0x011000\.rbl is not the pinned published file/);
 }));
 
@@ -187,17 +187,17 @@ test("it refuses to write when a catalog file is missing, and writes nothing", w
   assert.equal(readFileSync(s.flash("manifest-fry.json"), "utf8"), before);
   writeFileSync(uf2, bytes);
   const gone = s.flash("boards/fry-rp2040.uf2");
-  writeFileSync(gone, reversionUf2(s.read("boards/fry-rp2040.uf2"), '"fw":"0.4.36"', '"fw":"0.4.35"'));
+  writeFileSync(gone, reversionUf2(s.read("boards/fry-rp2040.uf2"), '"fw":"0.4.37"', '"fw":"0.4.36"'));
   const stale = tool(s, [], { rbl: sha });
   assert.equal(stale.status, 1);
-  assert.match(stale.stderr, /\[uf2\] RP2040: boards\/fry-rp2040\.uf2 its image carries b'"fw":"0\.4\.36","chip":"RP2040"' 0 times/);
+  assert.match(stale.stderr, /\[uf2\] RP2040: boards\/fry-rp2040\.uf2 its image carries b'"fw":"0\.4\.37","chip":"RP2040"' 0 times/);
   assert.equal(readFileSync(s.flash("manifest-fry.json"), "utf8"), before);
 }));
 
 test("manifest.json must be the version of the move: a tool run for the wrong version writes nothing", withSandbox((s) => {
-  const r = tool(s, [], { version: "0.4.37" });
+  const r = tool(s, [], { version: "0.4.38" });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /manifest\.json says version '0\.4\.36', this move is for '0\.4\.37'/);
+  assert.match(r.stderr, /manifest\.json says version '0\.4\.37', this move is for '0\.4\.38'/);
 }));
 
 test("the runbook has the move run the tool and the node suite, and build.yml runs the node suite on every push and PR", () => {
