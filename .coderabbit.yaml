@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Suppress automatic rate-limit, bot-skip, and non-default-branch error emails
+# while preserving on-demand `@coderabbitai review` invocations.
+language: en-US
+reviews:
+  profile: chill
+  review_status: false
+  commit_status: false
+  fail_commit_status: false
+  collapse_walkthrough: true
+  auto_review:
+    enabled: false
+    auto_incremental_review: false
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+      - "REVERSAL"
+      - "Revert"
+      - "chore(release)"
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "renovate[bot]"
+      - "github-actions[bot]"
+    base_branches:
+      - ".*"
+  path_filters:
+    - "!**/*.lock"
+    - "!**/package-lock.json"
+    - "!**/pnpm-lock.yaml"
+    - "!**/dist/**"
+    - "!**/build/**"
+chat:
+  auto_reply: false
