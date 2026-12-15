@@ -29,6 +29,7 @@
 #include "ota_boot_counter.h"
 #include "ota_boot_flow.h"
 #include "ota_confirm.h"
+#include "ota_download_resume.h"
 #include "ota_first_check.h"
 #include "ota_health.h"
 #include "ota_heap_budget.h"
@@ -362,6 +363,12 @@ struct DigestWork {
   fry::Sha256 sha;
   uint8_t digest[32];
   char hex[65];
+  char etag[96];
+  size_t done = 0;
+  unsigned long lastLog = 0;
+  int lastSslErr = 0;
+  uint8_t leg = 0;
+  bool resumeHeapRefused = false;
 };
 
 // beginHttpsUrl() judges the heap after these exist against the gate's floors less kOtaClientsBytes + the BearSSL thunk
@@ -480,6 +487,35 @@ FRY_OTA_ESP8266_NOINLINE static unsigned long settleAfterHop(uint32_t blkBaselin
 // A signed release-assets URL is about 900 B; this holds one with room to spare. A longer Location is refused.
 constexpr size_t kHopLocationMax = 1280;
 
+// Collects ETag and Content-Range on download hops without adding static .rodata strings on ESP8266.
+FRY_OTA_ESP8266_NOINLINE static void collectOtaDownloadHeaders(HTTPClient& cli) {
+  char kEtag[8];
+  char kRange[16];
+  strcpy_P(kEtag, PSTR("ETag"));
+  strcpy_P(kRange, PSTR("Content-Range"));
+  const char* hdrs[2] = {kEtag, kRange};
+  cli.collectHeaders(hdrs, 2);
+}
+
+FRY_OTA_ESP8266_NOINLINE static void addOtaRangeHeader(HTTPClient& cli, size_t offset) {
+  char kName[8];
+  char kVal[32];
+  strcpy_P(kName, PSTR("Range"));
+  if (fry::formatRangeHeader(offset, kVal, sizeof(kVal))) {
+    cli.addHeader(kName, kVal);
+  }
+}
+
+FRY_OTA_ESP8266_NOINLINE static void copyHeaderToBuf(HTTPClient& cli, size_t idx, char* out, size_t cap) {
+  if (!out || cap == 0) return;
+  out[0] = '\0';
+  const String v = cli.header(idx);
+  const size_t n = v.length();
+  if (n > 0 && n < cap) {
+    memcpy(out, v.c_str(), n + 1);
+  }
+}
+
 // One redirect hop, in the order that leaves the heap whole: read what is left (bounded), copy the Location to this frame's
 // stack, stop the session, rebuild the client (which frees the Location String it held), and begin the next hop from the stack
 // copy. Nothing about the redirect is on the heap when beginHttpsUrl takes its heap sample. The buffer lives in this frame only,
@@ -506,11 +542,71 @@ FRY_OTA_ESP8266_NOINLINE static bool beginNextHop(HTTPClient& http, WiFiClientSe
     return false;
   }
   applyOtaClientSettings(http, timeoutMs);
+  if (!manifest) collectOtaDownloadHeaders(http);
   return true;
 }
 
+// Opens a resumed download leg (always 16 KB receive buffer, never smallReply).
+FRY_OTA_ESP8266_NOINLINE static bool beginResumedDownloadUrl(HTTPClient& cli, WiFiClientSecure& sec,
+                                                             WiFiClient& plain, const String& url) {
+  return otaBeginUrl(cli, sec, plain, url, false);
+}
+
+// On a Range-206 resume leg, Updater's 4104 B buffer is already resident so the pre-ctor block
+// baseline (s_blkAtCheckStart) is unreachable: wait boundedly for closing PCBs only.
+FRY_OTA_ESP8266_NOINLINE static void settleClosingOnly() {
+  const unsigned long t0 = millis();
+  while (fry::decideClosingSettle(fry::countClosingPcbs(), static_cast<uint32_t>(millis() - t0),
+                                  fry::kOtaSettleMaxMs) == fry::SettleHold::Hold) {
+    delay(fry::kOtaSettlePollMs);
+  }
+}
+
+// Sequential resume setup that returns BEFORE getFollowingHops() runs, keeping stack call depth
+// identical between initial and resumed download legs.
+FRY_OTA_ESP8266_NOINLINE static bool prepareResumedLeg(DownloadWork& work, const String& url) {
+  work.sec.stop();
+  rebuildHttpClient(work.http);
+  settleClosingOnly();
+  if (!beginResumedDownloadUrl(work.http, work.sec, work.plain, url)) return false;
+  work.http.setTimeout(kDownloadTimeoutMs);
+  collectOtaDownloadHeaders(work.http);
+  return true;
+}
+
+// Validates HTTP 206 + Content-Range + ETag in its own frame AFTER the resumed TLS handshake returns,
+// keeping the 160 B header buffers off the stack during BearSSL connect and out of downloadAndApply().
+FRY_OTA_ESP8266_NOINLINE static bool validateResumeHeaders(HTTPClient& cli, int rcode, const DigestWork& dw,
+                                                           size_t totalLen) {
+  char gotEtag[96];
+  char contentRange[64];
+  copyHeaderToBuf(cli, 0, gotEtag, sizeof(gotEtag));
+  copyHeaderToBuf(cli, 1, contentRange, sizeof(contentRange));
+  if (!fry::validateResumeResponse(rcode, contentRange, cli.getSize(), dw.etag, gotEtag, dw.done, totalLen)) {
+    Serial.printf_P(PSTR("ota: resume rejected http=%d cr=%s\n"), rcode, contentRange);
+    return false;
+  }
+  return true;
+}
+
+FRY_OTA_ESP8266_NOINLINE static void logOtaResumeAttempt(uint8_t leg, size_t done, int len, int sslErr) {
+  Serial.printf_P(PSTR("ota: resume %u/%u at %u/%d ssl=%d blk=%u\n"),
+                  static_cast<unsigned>(leg + 1u), static_cast<unsigned>(fry::kOtaMaxRangeResumes),
+                  static_cast<unsigned>(done), len, sslErr, static_cast<unsigned>(fry::queryMaxFreeBlock()));
+}
+
+FRY_OTA_ESP8266_NOINLINE static void logOtaIncomplete(WiFiClientSecure& sec, bool isHttps, const DigestWork& dw,
+                                                      int len) {
+  Serial.printf_P(PSTR("ota: incomplete download %u/%d ssl=%d blk=%u\n"),
+                  static_cast<unsigned>(dw.done), len,
+                  dw.lastSslErr ? dw.lastSslErr : (isHttps ? sec.getLastSSLError() : 0),
+                  static_cast<unsigned>(fry::queryMaxFreeBlock()));
+  s_readFailed = 1;  // reuse bounded 10-min retry policy (preserves test_ota_manifest_read's exact literal count)
+}
+
 FRY_OTA_ESP8266_NOINLINE static int getFollowingHops(HTTPClient& http, WiFiClientSecure& sec, bool isHttps, bool manifest, bool& refused,
-                                                      uint16_t timeoutMs) {
+                                                      uint16_t timeoutMs, size_t rangeOffset = 0) {
+  if (rangeOffset > 0) addOtaRangeHeader(http, rangeOffset);
   if (!isHttps) return http.GET();
   uint8_t hops = 0;
   const uint32_t blkBaseline = fry::queryMaxFreeBlock();  // before the first GET(): what each followed hop settles back to
@@ -524,6 +620,7 @@ FRY_OTA_ESP8266_NOINLINE static int getFollowingHops(HTTPClient& http, WiFiClien
     }
     hops++;
     if (!beginNextHop(http, sec, manifest, refused, timeoutMs, blkBaseline)) return -1;
+    if (rangeOffset > 0) addOtaRangeHeader(http, rangeOffset);
   }
 }
 
@@ -586,7 +683,10 @@ FRY_OTA_ESP8266_NOINLINE bool downloadAndApply(const String& url, const String& 
   fry_http::releaseTrustAnchors();
   settleAfterManifest(s_blkAtCheckStart);
   std::unique_ptr<DownloadWork> work(new (std::nothrow) DownloadWork());
-  if (!work) {
+  // Allocate DigestWork BEFORE otaBeginUrl() so it sits below BearSSL's session region and never
+  // fragments maxFreeBlock across Range-206 resume legs.
+  std::unique_ptr<DigestWork> digestWork(new (std::nothrow) DigestWork());
+  if (!work || !digestWork) {
     FRY_PRINTLN("ota: no memory for the download client");
     return false;
   }
@@ -612,9 +712,10 @@ FRY_OTA_ESP8266_NOINLINE bool downloadAndApply(const String& url, const String& 
   }
   http.setTimeout(20000);
 
+  const bool isHttps = url.startsWith("https://");
 #if defined(ARDUINO_ARCH_ESP8266)
-  const bool isHttpsUrl = url.startsWith("https://");
-  int code = getFollowingHops(http, sec, isHttpsUrl, /*manifest=*/false, s_heapRefused, kDownloadTimeoutMs);
+  collectOtaDownloadHeaders(http);
+  int code = getFollowingHops(http, sec, isHttps, /*manifest=*/false, s_heapRefused, kDownloadTimeoutMs);
 #else
   int code = http.GET();
 #endif
@@ -636,7 +737,6 @@ FRY_OTA_ESP8266_NOINLINE bool downloadAndApply(const String& url, const String& 
   // safe update: measured on COM11 at blk=34176 the http lab OTA was rejected by the
   // unconditional gate even though it needs none of that headroom. Bounded wait either way,
   // so a transient fragmentation dip becomes a short retry rather than a failed update.
-  const bool isHttps = url.startsWith("https://");
 #if defined(ARDUINO_ARCH_ESP8266)
   // This gate runs after http.GET(): BearSSL's contexts and its 16 KB input buffer are already allocated, so asking for a
   // 36864 B contiguous block (or 20000 B free) here measured the heap the session itself had just consumed, and could
@@ -668,74 +768,156 @@ FRY_OTA_ESP8266_NOINLINE bool downloadAndApply(const String& url, const String& 
 #else
   fry::Sha256 sha;
 #endif
-  WiFiClient* stream = http.getStreamPtr();
   constexpr size_t kBufBytes = 1024;
 #if defined(ARDUINO_ARCH_ESP8266)
   // On the heap, not the 4 KB loop stack: this frame is on the stack (below checkNow()) while the TLS
   // session opens, and 1 KB of it is what took the connect past the end of the stack.
   std::unique_ptr<uint8_t[]> bufHeap(new (std::nothrow) uint8_t[kBufBytes]);
-  std::unique_ptr<DigestWork> digestWork(new (std::nothrow) DigestWork());
   if (!bufHeap || !digestWork) {
     FRY_PRINTLN("ota: no memory for the download buffer");
     upd.discard();
     http.end();
     return false;
   }
-  uint8_t* const buf = bufHeap.get();
+  copyHeaderToBuf(http, 0, digestWork->etag, sizeof(digestWork->etag));
+  struct DownloadRunner {
+    struct Conn {
+      WiFiClient* s;
+      bool connected() { return s && s->connected(); }
+      int available() { return s ? s->available() : 0; }
+      int read(uint8_t* p, size_t n) { return s ? s->read(p, n) : -1; }
+      uint32_t nowMs() { return millis(); }
+      void idle() {
+        delay(1);
+        yield();
+      }
+    };
+    struct Sink {
+      fry::Sha256& sha;
+      fry::HeldTailWriter<UpdaterClass>& upd;
+      size_t& doneRef;
+      int totalLen;
+      unsigned long& lastLogRef;
+      bool write(uint8_t* buf, size_t r) {
+        sha.update(buf, r);
+        if (!upd.write(buf, r)) {
+          return false;
+        }
+        const size_t after = doneRef + r;
+        if (millis() - lastLogRef > 3000) {
+          FRY_PRINTF("ota: downloading %u/%d KB\n", static_cast<unsigned>(after / 1024), totalLen / 1024);
+          lastLogRef = millis();
+        }
+        yield();
+        return true;
+      }
+    };
+    // Out-of-line so readDownloadChunkLoop's frame runs sequentially with getFollowingHops(), never nested.
+    FRY_OTA_ESP8266_NOINLINE static fry::DownloadStreamResult run(WiFiClient* s, DigestWork& dw,
+                                                                   fry::HeldTailWriter<UpdaterClass>& upd,
+                                                                   uint8_t* buf, int totalLen) {
+      Conn dconn{s};
+      Sink sink{dw.sha, upd, dw.done, totalLen, dw.lastLog};
+      return fry::readDownloadChunkLoop(dconn, sink, buf, kBufBytes, static_cast<size_t>(totalLen), dw.done, 20000u);
+    }
+  };
+  for (;; ++digestWork->leg) {
+    const fry::DownloadStreamResult streamRes =
+        DownloadRunner::run(http.getStreamPtr(), *digestWork, upd, bufHeap.get(), len);
+    if (streamRes == fry::DownloadStreamResult::WriteError) {
+      FRY_PRINTLN("ota: write failed");
+      upd.discard();
+      http.end();
+      return false;
+    }
+    if (streamRes == fry::DownloadStreamResult::Stalled) {
+      FRY_PRINTLN("ota: stall 20s");
+    }
+    digestWork->lastSslErr = isHttps ? sec.getLastSSLError() : 0;
+    if (digestWork->done >= static_cast<size_t>(len) || digestWork->done == 0 ||
+        digestWork->leg >= fry::kOtaMaxRangeResumes) break;
+
+    logOtaResumeAttempt(digestWork->leg, digestWork->done, len, digestWork->lastSslErr);
+    bufHeap.reset();
+    bool resumeOk = false;
+    fry_http::setOtaResumeFloor(true);
+    if (prepareResumedLeg(*work, url)) {
+      digestWork->resumeHeapRefused = false;
+      const int rcode = getFollowingHops(work->http, work->sec, isHttps, false, digestWork->resumeHeapRefused,
+                                         kDownloadTimeoutMs, digestWork->done);
+      if (!digestWork->resumeHeapRefused) {
+        resumeOk = validateResumeHeaders(work->http, rcode, *digestWork, static_cast<size_t>(len));
+      }
+    }
+    fry_http::setOtaResumeFloor(false);
+    if (!resumeOk) break;
+    bufHeap.reset(new (std::nothrow) uint8_t[kBufBytes]);
+    if (!bufHeap) break;
+  }
+  http.end();
+
+  if (digestWork->done != static_cast<size_t>(len)) {
+    logOtaIncomplete(work->sec, isHttps, *digestWork, len);
+    upd.discard();
+    return false;
+  }
   fry::Sha256& sha = digestWork->sha;
 #else
+  WiFiClient* stream = http.getStreamPtr();
   uint8_t buf[kBufBytes];
-#endif
   size_t done = 0;
-  unsigned long lastData = millis();
   unsigned long lastLog = 0;
-  while (done < static_cast<size_t>(len)) {
-    size_t avail = stream->available();
-    if (avail) {
-      int r = stream->readBytes(buf, avail > kBufBytes ? kBufBytes : avail);
-      if (r <= 0) break;
+  struct DownloadConn {
+    WiFiClient* s;
+    bool connected() { return s && s->connected(); }
+    int available() { return s ? s->available() : 0; }
+    int read(uint8_t* p, size_t n) { return s ? s->read(p, n) : -1; }
+    uint32_t nowMs() { return millis(); }
+    void idle() {
+      delay(1);
+      yield();
+    }
+  };
+  struct DownloadSink {
+    fry::Sha256& sha;
+    size_t& doneRef;
+    int totalLen;
+    unsigned long& lastLogRef;
+    bool write(uint8_t* buf, size_t r) {
       sha.update(buf, r);
-#if defined(ARDUINO_ARCH_ESP8266)
-      if (!upd.write(buf, r)) {
-#else
       if (Update.write(buf, r) != static_cast<size_t>(r)) {
-#endif
-        FRY_PRINTLN("ota: write failed");
-#if defined(ARDUINO_ARCH_ESP8266)
-        upd.discard();
-#else
-        Update.abort();
-#endif
-        http.end();
         return false;
       }
-      done += r;
-      lastData = millis();
-      if (millis() - lastLog > 3000) {
-        FRY_PRINTF("ota: downloading %u/%d KB\n", static_cast<unsigned>(done / 1024), len / 1024);
-        lastLog = millis();
+      const size_t after = doneRef + r;
+      if (millis() - lastLogRef > 3000) {
+        FRY_PRINTF("ota: downloading %u/%d KB\n", static_cast<unsigned>(after / 1024), totalLen / 1024);
+        lastLogRef = millis();
       }
-    } else {
-      if (!stream->connected()) break;
-      if (millis() - lastData > 20000) {
-        FRY_PRINTLN("ota: stall 20s");
-        break;
-      }
-      delay(1);
+      yield();
+      return true;
     }
-    yield();
+  };
+  DownloadSink sink{sha, done, len, lastLog};
+  DownloadConn dconn{stream};
+  const fry::DownloadStreamResult streamRes =
+      fry::readDownloadChunkLoop(dconn, sink, buf, kBufBytes, static_cast<size_t>(len), done, 20000u);
+  if (streamRes == fry::DownloadStreamResult::WriteError) {
+    FRY_PRINTLN("ota: write failed");
+    Update.abort();
+    http.end();
+    return false;
+  }
+  if (streamRes == fry::DownloadStreamResult::Stalled) {
+    FRY_PRINTLN("ota: stall 20s");
   }
   http.end();
 
   if (done != static_cast<size_t>(len)) {
     FRY_PRINTF("ota: incomplete download %u/%d\n", static_cast<unsigned>(done), len);
-#if defined(ARDUINO_ARCH_ESP8266)
-    upd.discard();
-#else
     Update.abort();
-#endif
     return false;
   }
+#endif
 
 #if defined(ARDUINO_ARCH_ESP8266)
   uint8_t(&digest)[32] = digestWork->digest;

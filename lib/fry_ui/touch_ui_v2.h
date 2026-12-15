@@ -308,6 +308,7 @@ class TouchUIv2 {
   int8_t extOlo_ = -1;
   bool oloLocal_ = false;
   bool lastPersistedOlo_ = false;
+  bool lastPersistedDvpn_ = true;
 
   // Wi-Fi scan list
   char ssids_[6][33];
