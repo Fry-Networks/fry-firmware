@@ -96,7 +96,7 @@ OTA_BAD_PARTS = (
     r"boot \S+ with pending=\S+ - flag cleared",  # the running image is not the pending one (rollback or mislabelled image)
     # an apply that was refused or aborted (none is expected on the boot after a successful apply)
     r"ota: (?:begin failed|HTTP \d+|no Content-Length|heap gate failed|Update\.begin failed|Update\.end failed|write failed|stall \d+s"
-    r"|incomplete download|sha256 mismatch|no memory for the download|redirect refused|redirect to a host without)",
+    r"|incomplete download|sha256 mismatch|no memory for the download|redirect refused|redirect to a host without|resume rejected)",
 )
 # `ota:` strings that are harmless on their own (progress, confirmation, settle diagnostics, manifest-check outcomes that do not touch the
 # installed image). Matched against the printf FORMAT text of the source literal.
@@ -111,6 +111,7 @@ OTA_BENIGN_PARTS = (
     r"ota: manifest (?:check cur=|read failed|fetch HTTP|fetch begin failed|parse failed|names |check skipped|check deferred until)",
     r"ota: skipped https manifest check", r"ota: no memory for the manifest client",
     r"ota: rollout (?:field malformed|skip bucket)", r"ota: not updating", r"ota: check (?:released|held)",
+    r"ota: resume %u/%u at ",
 )
 OTA_BAD = re.compile("|".join("(?:%s)" % x for x in OTA_BAD_PARTS), re.I)
 OTA_SOURCES = ("src/core/ota_client.cpp", "lib/fry_core/ota_boot_flow.cpp")
