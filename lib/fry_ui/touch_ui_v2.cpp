@@ -421,6 +421,7 @@ void TouchUIv2::begin(disp::Canvas& c, TouchHal& t, cfg::Store& st, StatusSource
   draftOpenWifi_ = false;
   keyEditMode_ = false;
   dvpn_ = a_ ? a_->getDvpnEnabled() : true;
+  lastPersistedDvpn_ = dvpn_;
   lastPersistedOlo_ = a_ ? a_->getOlostepOptIn() : false;
   olostep_ = lastPersistedOlo_;
   oloLocal_ = olostep_;
@@ -475,6 +476,12 @@ void TouchUIv2::setBle0AStatus(const Ble0AStatus& st) {
   extVpn_ = st.vpn;
   extOlo_ = st.olo;
   if (a_) {
+    const bool persistedDvpn = a_->getDvpnEnabled();
+    if (persistedDvpn != lastPersistedDvpn_) {
+      lastPersistedDvpn_ = persistedDvpn;
+      dvpn_ = persistedDvpn;
+      if (!dvpn_) extVpn_ = 0;
+    }
     const bool persistedOlo = a_->getOlostepOptIn();
     if (persistedOlo != lastPersistedOlo_) {
       // External opt-in change (e.g. BLE GATT 4652590b write on FRY_HAS_OLOSTEP=1): sync UI state.
@@ -681,6 +688,7 @@ bool TouchUIv2::commitSetup(uint32_t nowMs) {
   oloLocal_ = true;
   if (a_) {
     a_->setIntegrations(dvpn_, olostep_);
+    lastPersistedDvpn_ = a_->getDvpnEnabled();
     lastPersistedOlo_ = a_->getOlostepOptIn();
   }
   a_->requestConnect();
@@ -691,7 +699,11 @@ bool TouchUIv2::commitSetup(uint32_t nowMs) {
 void TouchUIv2::requestToggleDvpn(uint32_t nowMs) {
   (void)nowMs;
   dvpn_ = !dvpn_;
-  if (a_) a_->setIntegrations(dvpn_, olostep_);
+  if (!dvpn_) extVpn_ = 0;
+  if (a_) {
+    a_->setIntegrations(dvpn_, olostep_);
+    lastPersistedDvpn_ = a_->getDvpnEnabled();
+  }
   syncBle0AFromStatus();
   markDirty(kDirtyAll);
 }
@@ -701,6 +713,7 @@ void TouchUIv2::requestToggleOlostep(uint32_t nowMs) {
     // Reversible OFF immediately without modal
     olostep_ = false;
     oloLocal_ = true;
+    extOlo_ = 0;
     if (a_) {
       a_->setIntegrations(dvpn_, olostep_);
       lastPersistedOlo_ = a_->getOlostepOptIn();
@@ -720,6 +733,7 @@ void TouchUIv2::acceptOlostepConsent(uint32_t nowMs) {
   oloLocal_ = true;
   if (a_) {
     a_->setIntegrations(dvpn_, olostep_);
+    lastPersistedDvpn_ = a_->getDvpnEnabled();
     lastPersistedOlo_ = a_->getOlostepOptIn();
   }
   syncBle0AFromStatus();
@@ -803,6 +817,7 @@ void TouchUIv2::clearNetworkPreserveKey(uint32_t nowMs) {
   memset(&holdReset_, 0, sizeof(holdReset_));
   if (a_) {
     a_->setIntegrations(dvpn_, olostep_);
+    lastPersistedDvpn_ = a_->getDvpnEnabled();
     lastPersistedOlo_ = a_->getOlostepOptIn();
     a_->reboot();
   }

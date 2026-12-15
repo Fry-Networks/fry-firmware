@@ -4,6 +4,7 @@
 
 #include "heap_gate.h"
 #include "mfln_cache.h"
+#include "ota_download_resume.h"
 #include "tls_sizing.h"
 #include "tls_boot_gate.h"
 #include "tls_trust.h"
@@ -59,6 +60,7 @@ void kickSntpIfNeeded() {
 
 // Whether the last beginHttpsUrl() refusal was the heap check (a retry soon may succeed) and not a clock, host or anchor failure.
 bool s_lastRefusalHeap = false;
+bool s_otaResumeFloor = false;
 
 // Hides the pointer's origin from the optimiser: the layout check below must read the mirror through the framework's own
 // accessors at run time, not be folded against the data it was built from.
@@ -346,6 +348,10 @@ bool beginHttpsUrl(HTTPClient& http, WiFiClientSecure& sec, const char* url, boo
   } else if (!mflnProbeWorthwhile) {
     gateFree = HEAP_GATE_OTA_DOWNLOAD;
     gateBlock = HEAP_GATE_OTA_DOWNLOAD_BLOCK;
+    if (s_otaResumeFloor) {
+      gateFree = fry::otaResumeGateBytes(gateFree);
+      gateBlock = fry::otaResumeGateBytes(gateBlock);
+    }
   }
   const fry::TlsFloors floors = fry::tlsFloorsAtBegin(gateFree, gateBlock, mflnProbeWorthwhile);
   const fry::TlsPlan plan =
@@ -415,6 +421,7 @@ bool beginHttpsUrl(HTTPClient& http, WiFiClientSecure& sec, const char* url, boo
 }
 
 bool lastRefusalWasHeap() { return s_lastRefusalHeap; }
+void setOtaResumeFloor(bool active) { s_otaResumeFloor = active; }
 
 uint32_t tlsStartDelayMs() {
   kickSntpIfNeeded();  // start the clock now, so it is set by the time the gate opens
