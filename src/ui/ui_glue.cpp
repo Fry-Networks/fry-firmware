@@ -184,6 +184,7 @@ class KvProbeStore : public disp::ProbeStore {
 
 void persistIntegrations(bool dvpn, bool olostep);
 void resetIntegrationsForFactoryReset(bool deferReboot);
+void refreshBle0ACacheNow();
 
 #if defined(FRY_UI_OWNS_DEVICE_STORE)
 class DevStore : public cfg::Store {
@@ -333,6 +334,7 @@ void persistIntegrations(bool dvpn, bool olostep) {
 #if FRY_HAS_OLOSTEP
   const bool ok = setOlostepOptIn(olostep);
   fry_olostep_optin_changed();
+  if (!olostep) fry_olostep_stop();
   s_olostepEnabled = ok ? olostep : ::getOlostepOptIn();
 #else
   bool ok = false;
@@ -347,6 +349,7 @@ void persistIntegrations(bool dvpn, bool olostep) {
     s_olostepEnabled = olostep;
   }
 #endif
+  refreshBle0ACacheNow();
 }
 
 class DevStatus : public ui::StatusSource {
@@ -530,6 +533,12 @@ uint32_t s_lastTickMs = 0;
 uint32_t s_lastStatusMs = 0;
 ui::MinerStatus s_cached;
 ui::Ble0AStatus s_cachedBle0A;
+#if !defined(FRY_UI_BARE)
+void refreshBle0ACacheNow() {
+  s_status.readBle0A(s_cachedBle0A);
+  s_lastStatusMs = 0;
+}
+#endif
 #if defined(ARDUINO_ARCH_ESP32) && !defined(FRY_UI_BARE) && !defined(FRY_BOARDS_PORT)
 uint32_t s_heapLogStartMs = 0;
 uint32_t s_lastHeapLogMs = 0;
