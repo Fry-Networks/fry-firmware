@@ -692,7 +692,7 @@ void relayTaskFn(void*) {
   }
 
   int listenFd = -1;
-  for (uint32_t tries = 0; listenFd < 0; tries++) {
+  for (uint32_t tries = 0; listenFd < 0 && s_enabled && s_initialized; tries++) {
     listenFd = openListener(guard.deviceIp, port);
     if (listenFd >= 0) break;
     if (tries % 10 == 0) Serial.printf("socks5: listen %s:%u failed errno=%d, retrying\n", devStr, port, errno);
@@ -777,7 +777,9 @@ void relayTaskFn(void*) {
     }
     if (wl.listenBad) {
       closeFd(listenFd);
-      while ((listenFd = openListener(guard.deviceIp, port)) < 0) vTaskDelay(pdMS_TO_TICKS(1000));
+      while (s_enabled && s_initialized && (listenFd = openListener(guard.deviceIp, port)) < 0) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+      }
       dropped = true;
     }
     if (dropped) continue;
@@ -824,7 +826,9 @@ void relayTaskFn(void*) {
       }
       if (!fdAlive(listenFd)) {
         closeFd(listenFd);
-        while ((listenFd = openListener(guard.deviceIp, port)) < 0) vTaskDelay(pdMS_TO_TICKS(1000));
+        while (s_enabled && s_initialized && (listenFd = openListener(guard.deviceIp, port)) < 0) {
+          vTaskDelay(pdMS_TO_TICKS(1000));
+        }
       }
       vTaskDelay(pdMS_TO_TICKS(selectFailBackoffMs(selFails)));
       continue;
@@ -890,8 +894,9 @@ static constexpr uint32_t WG_CONNECT_RETRY_MS = 500;
 static constexpr unsigned long WG_BRINGUP_RETRY_MS = 5000;
 
 namespace {
-bool s_initAttempted = false;  // esp_wireguard_init() must never be called more than once ever
+bool s_initAttempted = false;  // set once esp_wireguard_init() succeeds
 unsigned long s_lastBringUpAttemptMs = 0;
+bool s_forceBringUp = false;
 }  // namespace
 
 // True once a config exists AND this build trusts it. Production ESP32 builds only trust a
@@ -991,14 +996,14 @@ bool bringUp() {
   s_wgConfig.persistent_keepalive = static_cast<uint16_t>(fry_config::getWgKeepalive());
 
   esp_err_t err;
-  if (!s_initAttempted) {
-    s_initAttempted = true;
+  if (!s_initAttempted || s_wgCtx.config == nullptr) {
     err = esp_wireguard_init(&s_wgConfig, &s_wgCtx);
     if (err != ESP_OK) {
       fry_ota::noteTunnelBringUpAttempted();
       Serial.printf("wg: init failed err=%d\n", static_cast<int>(err));
       return false;
     }
+    s_initAttempted = true;
   }
   for (int attempt = 1; attempt <= WG_CONNECT_ATTEMPTS; ++attempt) {
     err = esp_wireguard_connect(&s_wgCtx);
@@ -1009,6 +1014,9 @@ bool bringUp() {
   fry_ota::noteTunnelBringUpAttempted();  // returned (a crash inside the calls above never gets here)
   if (err != ESP_OK) {
     Serial.printf("wg: connect failed err=%d\n", static_cast<int>(err));
+    if (s_wgCtx.netif != nullptr) {
+      esp_wireguard_disconnect(&s_wgCtx);
+    }
     return false;
   }
   // Deliberately NEVER call esp_wireguard_set_default(&s_wgCtx) — that would make the WG
@@ -1057,7 +1065,8 @@ void tick() {
     fry_wg_provision::tick();
 #endif
     unsigned long now = millis();
-    if (now - s_lastBringUpAttemptMs < WG_BRINGUP_RETRY_MS) return;
+    if (!s_forceBringUp && now - s_lastBringUpAttemptMs < WG_BRINGUP_RETRY_MS) return;
+    s_forceBringUp = false;
     s_lastBringUpAttemptMs = now;
     // Checked BEFORE loadConfig(): loadConfig() reads five keys out of the fry_vpn namespace, and
     // on ESP32 each read of a namespace that does not exist yet is an ESP-IDF
@@ -1099,17 +1108,17 @@ void setEnabled(bool enabled) {
   s_enabled = enabled;
   if (!enabled) {
     s_wasUp = false;
-    if (s_initialized) {
-      s_initialized = false;
-      if (s_wgCtx.netif != nullptr) {
-        esp_wireguard_disconnect(&s_wgCtx);
-      }
+    s_initialized = false;
+    s_forceBringUp = false;
+    if (s_wgCtx.netif != nullptr) {
+      esp_wireguard_disconnect(&s_wgCtx);
     }
     Serial.println("wg: disabled by user");
   } else {
     Serial.println("wg: enabled by user");
-    // Let tick() drive bringUp() (skips esp_wireguard_init via s_initAttempted, retries
-    // ESP_ERR_RETRY, reapplies allowed IPs, and avoids blocking the touch UI loop).
+    // Let tick() drive bringUp() immediately on the next loop pass (re-initialises if needed,
+    // retries ESP_ERR_RETRY, reapplies allowed IPs, and avoids blocking the touch UI loop).
+    s_forceBringUp = true;
     s_lastBringUpAttemptMs = 0;
   }
 }

@@ -7,6 +7,9 @@
 #include "wifi_tx_fallback.h"
 
 #include <WiFi.h>
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#include <esp_wifi.h>
+#endif
 
 #include <cstring>
 
@@ -29,9 +32,27 @@ wifi_power_t s_lowTxLevel = WIFI_POWER_8_5dBm;
 bool s_lowTxTried = false;
 // True while our own disconnect() settles, so its ASSOC_LEAVE (8) event cannot become the reported reason.
 volatile bool s_ignoreLeave = false;
+// Latched after a handshake/auth-class failure (including pre-association reason=2) so retries 1..3 hold 5 dBm.
+bool s_lowTxLatched = false;
+uint8_t s_lowTxRetryCount = 0;
+wifi_power_t s_defaultTx = WIFI_POWER_19_5dBm;
+bool s_defaultTxCaptured = false;
+volatile bool s_targetTxActive = false;
+volatile wifi_power_t s_targetTxLevel = WIFI_POWER_5dBm;
+
+bool applyC3TxPower(wifi_power_t power) {
+  WiFi.waitStatusBits(STA_STARTED_BIT, 500);
+  if (WiFi.setTxPower(power)) return true;
+  return esp_wifi_set_max_tx_power(static_cast<int8_t>(power)) == ESP_OK;
+}
 #endif
 
 void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+  if (event == ARDUINO_EVENT_WIFI_STA_START && s_targetTxActive) {
+    esp_wifi_set_max_tx_power(static_cast<int8_t>(s_targetTxLevel));
+  }
+#endif
   if (event == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
     s_l2Associated = true;
     s_lastChannel = info.wifi_sta_connected.channel;
@@ -49,6 +70,11 @@ bool joinOnce(const char* ssid, const char* pass, uint32_t timeoutMs) {
   s_l2Associated = false;
   s_lastDiscReason = 0;
   WiFi.begin(ssid, (pass && strlen(pass)) ? pass : nullptr);
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+  if (s_targetTxActive) {
+    applyC3TxPower(s_targetTxLevel);
+  }
+#endif
   unsigned long start = millis();
   while (millis() - start < timeoutMs) {
     if (WiFi.status() == WL_CONNECTED) return true;
@@ -84,21 +110,46 @@ bool connect(const char* ssid, const char* pass, uint32_t timeoutMs, fry::ProvEr
 #endif
   WiFi.persistent(false);  // don't wear the flash — we persist credentials ourselves
   WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true);
+  WiFi.disconnect(false);
   delay(100);
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
-  if (s_lowTx) {  // this boot needed it once: keep it (setTxPower needs the radio started)
-    WiFi.mode(WIFI_STA);
-    WiFi.setTxPower(s_lowTxLevel);
+  const uint8_t nextRetryIdx = (s_lowTxLatched && !s_lowTx) ? static_cast<uint8_t>(s_lowTxRetryCount + 1) : 0;
+  const int8_t retryTxQdbm = fry::selectC3RetryTxQuarterDbm(
+      s_lowTx, static_cast<int8_t>(s_lowTxLevel), s_lowTxLatched, nextRetryIdx);
+  if (retryTxQdbm > 0) {
+    if (s_lowTxLatched && !s_lowTx) s_lowTxRetryCount = nextRetryIdx;
+    s_targetTxActive = true;
+    s_targetTxLevel = static_cast<wifi_power_t>(retryTxQdbm);
+    applyC3TxPower(s_targetTxLevel);
+    if (!s_lowTx) {
+      Serial.printf("wifi: retry %u holding reduced tx power tx=%d\n",
+                    (unsigned)s_lowTxRetryCount, (int)s_targetTxLevel);
+    }
+  } else if (s_lowTxLatched && !s_lowTx) {
+    s_lowTxLatched = false;
+    s_lowTxRetryCount = 0;
+    s_targetTxActive = false;
+    applyC3TxPower(s_defaultTx);
+  } else {
+    s_targetTxActive = false;
   }
 #endif
   bool joined = joinOnce(ssid, pass, timeoutMs);
 
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
-  if (!joined && fry::shouldRetryLowTx(s_lastDiscReason, s_l2Associated, s_lowTxTried)) {
+  if (joined && s_targetTxActive && !s_lowTx) {
+    s_lowTx = true;
+    s_lowTxLevel = s_targetTxLevel;
+    Serial.printf("wifi: joined at reduced tx power tx=%d (this boot only)\n", (int)s_lowTxLevel);
+  }
+  if (!joined && !s_lowTxLatched && fry::shouldRetryLowTx(s_lastDiscReason, s_l2Associated, s_lowTxTried)) {
     // Associated but the handshake failed: step down reduced TX power (8.5 dBm -> 5.0 dBm), bounded once per boot.
     s_lowTxTried = true;
-    const wifi_power_t prevTx = WiFi.getTxPower();
+    if (!s_defaultTxCaptured && !s_targetTxActive) {
+      s_defaultTx = WiFi.getTxPower();
+      s_defaultTxCaptured = true;
+    }
+    const wifi_power_t prevTx = s_defaultTx;
     const wifi_power_t kSteps[fry::kLowTxStepCount] = {WIFI_POWER_8_5dBm, WIFI_POWER_5dBm};
     static_assert(WIFI_POWER_8_5dBm == static_cast<wifi_power_t>(fry::kLowTxQuarterDbm[0]),
                   "kLowTxQuarterDbm[0] must match WIFI_POWER_8_5dBm");
@@ -109,11 +160,17 @@ bool connect(const char* ssid, const char* pass, uint32_t timeoutMs, fry::ProvEr
       Serial.printf("wifi: join retry at reduced tx power step=%u tx=%d reason=%u\n",
                     (unsigned)step, (int)kSteps[step], (unsigned)s_lastDiscReason);
       s_ignoreLeave = true;
+      WiFi.setAutoReconnect(false);
+      WiFi.disconnect(false);
+      delay(150);
       WiFi.disconnect(true);
-      delay(300);
+      delay(150);
       s_ignoreLeave = false;
+      s_targetTxActive = true;
+      s_targetTxLevel = kSteps[step];
       WiFi.mode(WIFI_STA);
-      WiFi.setTxPower(kSteps[step]);
+      WiFi.setAutoReconnect(true);
+      applyC3TxPower(kSteps[step]);
       joined = joinOnce(ssid, pass, fry::lowTxRetryTimeoutMs(timeoutMs));
       if (joined) {
         s_lowTx = true;
@@ -121,7 +178,31 @@ bool connect(const char* ssid, const char* pass, uint32_t timeoutMs, fry::ProvEr
         Serial.printf("wifi: joined at reduced tx power tx=%d (this boot only)\n", (int)s_lowTxLevel);
       }
     }
-    if (!joined) WiFi.setTxPower(prevTx);
+    if (!joined) {
+      if (fry::shouldLatchLowTxForRetry(s_lastDiscReason, s_l2Associated, s_lowTxTried)) {
+        s_lowTxLatched = true;
+        s_lowTxRetryCount = 0;
+        s_targetTxActive = true;
+        s_targetTxLevel = WIFI_POWER_5dBm;
+        applyC3TxPower(WIFI_POWER_5dBm);
+      } else {
+        s_targetTxActive = false;
+        applyC3TxPower(prevTx);
+      }
+    }
+  } else if (!joined && !s_lowTx && !s_lowTxLatched &&
+             fry::shouldLatchLowTxForRetry(s_lastDiscReason, s_l2Associated, s_lowTxTried)) {
+    // Pre-association handshake/auth-class failure (e.g. reason=2 AUTH_EXPIRE on C3 with RF mismatch):
+    // latch 5.0 dBm (tx=20) so retries 1..3 hold reduced TX instead of staying stuck at tx=80.
+    if (!s_defaultTxCaptured && !s_targetTxActive) {
+      s_defaultTx = WiFi.getTxPower();
+      s_defaultTxCaptured = true;
+    }
+    s_lowTxLatched = true;
+    s_lowTxRetryCount = 0;
+    s_targetTxActive = true;
+    s_targetTxLevel = WIFI_POWER_5dBm;
+    applyC3TxPower(WIFI_POWER_5dBm);
   }
 #endif
 
@@ -167,6 +248,9 @@ void maintain() {
     Serial.println("wifi: link DOWN - recovering");
   }
   if (now - s_lost > 20000) {
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+    if (s_lowTx) applyC3TxPower(s_lowTxLevel);
+#endif
     WiFi.reconnect();
     s_lost = now;  // retry every ~20s, matching the sensmos-proven cadence
   }

@@ -51,6 +51,10 @@ bool beginHttpsUrl(HTTPClient& http, WiFiClientSecure& sec, const char* url, boo
 // unset clock, a host without trust anchors or an anchor set that would not build. Only the first is worth a short retry.
 bool lastRefusalWasHeap();
 
+// Enables the Range-206 resume download floor (subtracts the already-resident 4104 B Updater
+// buffer from the download gate while preserving BearSSL session + download buffer + 4096 B margin).
+void setOtaResumeFloor(bool active);
+
 // Boot TLS gate (lib/fry_core/tls_boot_gate.h): milliseconds still to wait before a session may start, 0 = go. The first call
 // starts the window. Every session opener calls it before it allocates anything and treats non-zero as a deferral.
 uint32_t tlsStartDelayMs();

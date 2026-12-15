@@ -44,4 +44,27 @@ inline bool shouldContinueLowTxStep(uint8_t prevStepReason, uint8_t nextStepInde
   return nextStepIndex < kLowTxStepCount && prevStepReason != 201 && prevStepReason != 8;
 }
 
+#define FRY_WIFI_TX_RETRY_LATCH_API 1
+
+// Number of subsequent background retries that hold 5.0 dBm (20 quarter-dBm) on ESP32-C3 after
+// a handshake/auth-class join failure (including pre-association reason=2 AUTH_EXPIRE) instead
+// of prematurely restoring full 20 dBm (tx=80).
+constexpr uint8_t kLowTxHoldRetries = 3;
+
+inline bool shouldLatchLowTxForRetry(uint8_t reason, bool associated, bool lowTxTried) {
+  (void)associated;
+  if (reason == 201 || reason == 8) return false;
+  return isHandshakeClassReason(reason) || lowTxTried;
+}
+
+// Returns the target quarter-dBm TX power for a C3 connect() attempt, or 0 for default TX power.
+inline int8_t selectC3RetryTxQuarterDbm(bool lowTxWon, int8_t winningQuarterDbm,
+                                        bool lowTxLatched, uint8_t retryIndex) {
+  if (lowTxWon) return winningQuarterDbm;
+  if (lowTxLatched && retryIndex >= 1 && retryIndex <= kLowTxHoldRetries) {
+    return kLowTxQuarterDbm[kLowTxStepCount - 1];  // 5.0 dBm (20 quarter-dBm)
+  }
+  return 0;
+}
+
 }  // namespace fry
