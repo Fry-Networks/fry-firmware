@@ -169,7 +169,7 @@ ESP8266_PATHS = ("fw/hold/firmware-esp8266.bin", "fw/firmware-esp8266.bin")
 # The released ESP8266 image (fw/firmware-esp8266.bin) as the release published it: the sha256 is builds.esp8266.sha256 of the release's own
 # manifest.json, the size is that asset's size (never read from this tree). EMPTY until the move commit: tools/refresh_esp8266_manifest_sha.py
 # writes this line and the same line of release-fw.yml's flasher-assets job; an empty pin fails closed (review C16-03).
-RELEASE_ESP8266 = {"sha256": "c18b8cf2d0b45e287155ccb43a3879b65a43b06902622f1b6f3bd3833ebfc81a", "size": 540704}  # the pin of the move (RELEASE-RUNBOOK.md section 5)
+RELEASE_ESP8266 = {"sha256": "c8f908a1c87ac3c5cc391235aee1336e3dc23bb10d05f797f61a9918062f40ff", "size": 552864}  # the pin of the move (RELEASE-RUNBOOK.md section 5)
 ESP8266_MAX = 0xFF000  # the sketch area of eagle.flash.4m1m.ld (irom0 ends at 0x402FF000); the LittleFS starts at 0x300000
 ESP8266_APP = 0x1000   # the app image follows the eboot image at 0x1000 in the whole-flash image
 ESP8266_SLOTS = 0x1010  # tools/elf2bin.py writes (file size, CRC) into the first 8 bytes of the app's irom0 text, which starts here
@@ -260,7 +260,7 @@ PINNED = {
     "fw/boot_app0-esp32.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
     "fw/boot_app0-esp32c3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
     "fw/boot_app0-esp32s3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
-    "boards/fry-bk7231n-app.0x011000.rbl": "8f2448753d1dac51a03b718b3b7c7628975cf5c5dd27a3e1c6ee66f861ee26ff",
+    "boards/fry-bk7231n-app.0x011000.rbl": "ebece6da4d90c5646a0761a92d319700eb5e22722b4a2574081fa48916c5cdf6",
 }
 TOP_KEYS = {  # the keys each manifest must have (and may not exceed, beyond MANIFEST_OPTIONAL): the dialog reads exactly these
     "manifest.json": {"name", "version", "builds", "new_install_prompt_erase", "new_install_improv_wait_time"},
