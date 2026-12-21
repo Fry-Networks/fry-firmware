@@ -9,6 +9,7 @@
 #include <new>
 
 #include "../esp8266/prefs_store.h"
+#include "../esp8266/relay_link.h"
 #include "ota_sha_match.h"
 #include "ota_stage_guard.h"
 #else
@@ -1299,6 +1300,15 @@ FRY_OTA_ESP8266_NOINLINE static fry::ManifestRead readManifest(HTTPClient& http,
 }
 #endif
 
+#if defined(ARDUINO_ARCH_ESP8266)
+// Drops the outbound relay link for the duration of checkNow() so its TLS session, stack thunk
+// and buffers do not sit in the heap while the OTA manifest/download gates run.
+struct RelayLinkPause {
+  RelayLinkPause() { fry_relay::pause(); }
+  ~RelayLinkPause() { fry_relay::resume(); }
+};
+#endif
+
 bool checkNow() {
 #if defined(ARDUINO_ARCH_ESP8266)
   s_heapRefused = false;
@@ -1332,6 +1342,7 @@ bool checkNow() {
   if (manifestUrl.length() == 0) return false;
 
 #if defined(ARDUINO_ARCH_ESP8266)
+  RelayLinkPause relayPause;
   // The report tick before this check may have left lwIP blocks in the middle of the free region: wait for the heap to settle before the gate
   // samples it and before the block the download will wait for is measured.
   fry_http::releaseTrustAnchors();  // no TLS client exists yet; a resident set would sit in the free region being measured
@@ -1601,6 +1612,9 @@ void tick() {
     const bool haveConnect = fry_wifi::connectAnchorMs(&connectAnchor);
     if (fry::otaFirstCheckAfterConnectWaitMs(static_cast<uint32_t>(now), connectAnchor, haveConnect) != 0) return;
     if (fry_http::tlsStartDelayMs() != 0) return;  // boot TLS gate: only delays the start; the hold decision below is unchanged
+    // Drop and hold the outbound relay link BEFORE waiting on TIME_WAIT/closing PCBs so any
+    // relay socket teardown completes under the hold window instead of fragmenting checkNow().
+    fry_relay::pause();
     if (holdForTimeWait(now)) return;
 #endif
     s_firstCheckDone = true;
@@ -1608,17 +1622,20 @@ void tick() {
     checkNow();
 #if defined(ARDUINO_ARCH_ESP8266)
     afterCheck(now);
+    fry_relay::resume();
 #endif
     return;
   }
   if (now - s_lastCheckMs < OTA_CHECK_MS) return;
 #if defined(ARDUINO_ARCH_ESP8266)
+  fry_relay::pause();
   if (holdForTimeWait(now)) return;
 #endif
   s_lastCheckMs = now;
   checkNow();
 #if defined(ARDUINO_ARCH_ESP8266)
   afterCheck(now);
+  fry_relay::resume();
 #endif
 }
 
