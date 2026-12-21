@@ -20,6 +20,7 @@
 #include "../core/fry_config.h"
 #include "../core/hardwareapi_client.h"
 #include "../core/ota_client.h"
+#include "dest_filter.h"
 #include "log_throttle.h"
 #include "relay_dns.h"
 #include "relay_guard.h"
@@ -370,10 +371,22 @@ void connectResult(fry_relay::Slot& s, bool ok, uint32_t now) {
   fry_relay::onConnectResult(s, ok, now);
 }
 
+fry::DestCtx esp32DestCtx() {
+  fry::DestCtx c;
+  c.selfIp = ntohl(static_cast<uint32_t>(WiFi.localIP()));
+  c.selfMask = ntohl(static_cast<uint32_t>(WiFi.subnetMask()));
+  c.gateway = ntohl(static_cast<uint32_t>(WiFi.gatewayIP()));
+  return c;
+}
+
 // Starts the upstream connect to an address that is already resolved (`ip` is host order, the
 // convention fry::parseIpv4Cidr and fry_relay::DnsCache use).
 void connectTo(fry_relay::Slot& s, uint32_t ip, uint32_t now, RelayStats& st) {
   using namespace fry_relay;
+  if (fry::destIsBlockedV4(ip, esp32DestCtx())) {
+    connectResult(s, false, now);
+    return;
+  }
   const int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) {
     connectResult(s, false, now);
@@ -429,8 +442,24 @@ bool needConnect(fry_relay::Slot& s, int idx, uint32_t now, RelayStats& st) {
   // every later hostname with no job at all (SOCKS ConnectTimeout until one of them ends).
   s_dns.jobs.finishSlot(s_dns.job[idx], s_dns.cache, now, kDnsTtlMs, kDnsFailTtlMs);
 
+  const fry::DestCtx dctx = esp32DestCtx();
+  bool literal = false;
+  const bool litAllowed = fry::destFilterText(s.req.host, dctx, &literal);
   uint32_t ip = 0;
+  if (literal) {
+    if (!litAllowed || !fry::destParseV4(s.req.host, &ip)) {
+      onConnectResult(s, false, now);
+      return true;
+    }
+    connectTo(s, ip, now, st);
+    return true;
+  }
+
   if (s_dns.cache.lookup(s.req.host, now, &ip)) {
+    if (!fry::destFilterV4(ip, dctx)) {
+      onConnectResult(s, false, now);
+      return true;
+    }
     connectTo(s, ip, now, st);
     return true;
   }
@@ -451,8 +480,8 @@ bool needConnect(fry_relay::Slot& s, int idx, uint32_t now, RelayStats& st) {
   const bool ok = job->ok;
   const uint32_t addr = job->ip;
   s_dns.jobs.finishSlot(s_dns.job[idx], s_dns.cache, now, kDnsTtlMs, kDnsFailTtlMs);
-  if (!ok) {
-    st.dnsFail++;
+  if (!ok || !fry::destFilterV4(addr, dctx)) {
+    if (!ok) st.dnsFail++;
     onConnectResult(s, false, now);
     return true;
   }
