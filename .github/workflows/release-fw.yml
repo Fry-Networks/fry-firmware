@@ -160,7 +160,7 @@ jobs:
           # they guard. It is not the tag: this job runs on `fw-v*` tags, and the flasher legitimately lags the tag (it moves only after the
           # canary, RELEASE-RUNBOOK.md section 5). Change it in the flasher move commit, together with the files, the PINNED/PIN tables and
           # the manifests; test/flash/release-fw-flasher-gate.test.mjs pins that it equals docs/flash/manifest.json's version.
-          FLASHER_VERSION: "0.4.38"
+          FLASHER_VERSION: "0.4.39"
         run: |
           set -eu
           python3 tools/check_flasher_assets.py --expect-version "$FLASHER_VERSION"
@@ -173,7 +173,7 @@ jobs:
           # the release image of ESP8266 (fw/firmware-esp8266.bin), as the release published it: sha256 from the release's own manifest.json
           # (builds.esp8266.sha256), size from its asset list, never read from this tree. EMPTY until the flasher move commit, which sets it
           # here and in tools/check_flasher_assets.py with tools/refresh_esp8266_manifest_sha.py; empty fails closed (review C16-03)
-          RELEASE_ESP8266 = {"sha256": "c18b8cf2d0b45e287155ccb43a3879b65a43b06902622f1b6f3bd3833ebfc81a", "size": 540704}  # the pin of the move
+          RELEASE_ESP8266 = {"sha256": "c8f908a1c87ac3c5cc391235aee1336e3dc23bb10d05f797f61a9918062f40ff", "size": 552864}  # the pin of the move
           # the way back: manifest-hold.json and its 0.3.3 image under fw/hold/, pinned like tools/check_flasher_assets.py's HELD_ESP8266; they stay
           # untouched after the unhold, and the two main manifests serve the released image fw/firmware-esp8266.bin instead
           HELD = {"version": "0.3.3", "parts": [{"path": "fw/hold/firmware-esp8266.bin", "offset": 0,
@@ -196,7 +196,7 @@ jobs:
               "fw/boot_app0-esp32.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
               "fw/boot_app0-esp32c3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
               "fw/boot_app0-esp32s3.bin": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
-              "boards/fry-bk7231n-app.0x011000.rbl": "8f2448753d1dac51a03b718b3b7c7628975cf5c5dd27a3e1c6ee66f861ee26ff",
+              "boards/fry-bk7231n-app.0x011000.rbl": "ebece6da4d90c5646a0761a92d319700eb5e22722b4a2574081fa48916c5cdf6",
           }
           TOP = {"manifest.json": {"name", "version", "builds", "new_install_prompt_erase", "new_install_improv_wait_time"}}
           TOP["manifest-fry.json"] = TOP["manifest.json"] | {"screen_presets"}
