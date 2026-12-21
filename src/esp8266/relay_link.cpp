@@ -31,6 +31,7 @@
 #include "heap_gate.h"
 #include "reconnect_backoff.h"
 #include "relay_proto.h"
+#include "relay_url.h"
 #include "tls_anchors.h"
 #include "tls_trust.h"
 #include "ws_frame.h"
@@ -172,9 +173,24 @@ void failOpen(PGM_P what, fry::ReconnectBackoff::Failure kind) {
   scheduleRetry(kind);
 }
 
+// Isolated stack frame so the URL parsing buffers are popped BEFORE BearSSL tls.connect().
+__attribute__((noinline)) bool parseRelayConfig(String& host, uint16_t& port, String& basePath) {
+  String base = fry_config::getApiBase();
+  char hostBuf[96];
+  char pathBuf[96];
+  const bool ok = fry::parseRelayApiBase(base.c_str(), hostBuf, sizeof(hostBuf), port, pathBuf,
+                                         sizeof(pathBuf));
+  base = String();
+  if (!ok) return false;
+  host = hostBuf;
+  basePath = pathBuf;
+  return host.length() > 0 && (pathBuf[0] == '\0' || basePath.length() > 0);
+}
+
 // Step 1 of openLink(): validate preconditions, allocate Link, and run BearSSL tls.connect()
 // in its own minimal stack frame (no WsUpgradeResponse, no HELLO buffer, no key buffers).
-__attribute__((noinline)) bool openTlsConnection(String& host, String& token) {
+__attribute__((noinline)) bool openTlsConnection(String& host, uint16_t& port, String& basePath,
+                                                 String& token) {
   // hwapi accepts only the per-device token registration issues (proof of possession); the
   // shared bootstrap token is always refused. Until registration has stored one, wait for it
   // without spending the server's 12 connects/h on a guaranteed 403.
@@ -186,19 +202,11 @@ __attribute__((noinline)) bool openTlsConnection(String& host, String& token) {
     return false;
   }
 
-  String base = fry_config::getApiBase();
-  int hostStart = base.indexOf(F("://"));
-  hostStart = hostStart < 0 ? 0 : hostStart + 3;
-  int hostEnd = base.indexOf('/', hostStart);
-  host = base.substring(hostStart, hostEnd < 0 ? base.length() : hostEnd);
-  uint16_t port = 443;
-  const int colon = host.indexOf(':');
-  if (colon >= 0) {
-    const long p = host.substring(colon + 1).toInt();
-    if (p > 0 && p < 65536) port = static_cast<uint16_t>(p);
-    host = host.substring(0, colon);
+  if (!parseRelayConfig(host, port, basePath)) {
+    Serial.println(F("relay: invalid apiBase - link deferred"));
+    scheduleRetry(fry::ReconnectBackoff::Failure::Transport);
+    return false;
   }
-  base = String();
 
   const fry::TrustSet trust = fry::trustSetForHost(host.c_str());
   const BearSSL::X509List* anchors = fry::anchorListFor(trust);
@@ -250,10 +258,20 @@ __attribute__((noinline)) bool openTlsConnection(String& host, String& token) {
 
 // Step 2 of openLink(): runs ONLY after tls.connect() has returned. Sends the RFC 6455 upgrade
 // request (failing fast on short write) and streams the response through WsUpgradeResponse.
-__attribute__((noinline)) bool performWsUpgrade(String& host, String& token) {
+__attribute__((noinline)) bool performWsUpgrade(String& host, uint16_t port, String& basePath,
+                                                String& token) {
   BearSSL::WiFiClientSecure& tls = s_link->tls;
   char minerKey[40];
   fry_identity::ensureMinerKey(minerKey, sizeof(minerKey));
+
+  char wsPath[160];
+  if (!fry::formatRelayWsPath(basePath.c_str(), minerKey, wsPath, sizeof(wsPath))) {
+    basePath = String();
+    token = String();
+    host = String();
+    failOpen(PSTR("invalid relay path"), fry::ReconnectBackoff::Failure::Transport);
+    return false;
+  }
 
   uint8_t nonce[16];
   for (int i = 0; i < 16; i += 4) {
@@ -267,11 +285,15 @@ __attribute__((noinline)) bool performWsUpgrade(String& host, String& token) {
 
   // Literals stay in flash (F()): every DRAM byte here is one the OTA gate lacks.
   String req;
-  req.reserve(320 + token.length());
-  req += F("GET " FRY_RELAY_PATH);
-  req += minerKey;
+  req.reserve(320 + host.length() + basePath.length() + token.length() + 16);
+  req += F("GET ");
+  req += wsPath;
   req += F(" HTTP/1.1\r\nHost: ");
   req += host;
+  if (port != 443) {
+    req += ':';
+    req += port;
+  }
   req += F("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
            "Sec-WebSocket-Protocol: fry-relay.1\r\nSec-WebSocket-Key: ");
   req += key;
@@ -279,8 +301,17 @@ __attribute__((noinline)) bool performWsUpgrade(String& host, String& token) {
   req += token;
   req += F("\r\n\r\n");
   const size_t reqLen = req.length();
+  if (reqLen == 0) {
+    req = String();
+    basePath = String();
+    token = String();
+    host = String();
+    failOpen(PSTR("upgrade write failed"), fry::ReconnectBackoff::Failure::Transport);
+    return false;
+  }
   const size_t written = tls.write(reinterpret_cast<const uint8_t*>(req.c_str()), reqLen);
   req = String();
+  basePath = String();
   token = String();
   host = String();
   if (written != reqLen) {
@@ -345,9 +376,11 @@ __attribute__((noinline)) void sendHelloAndMarkUp() {
 
 __attribute__((noinline)) void openLink() {
   String host;
+  String basePath;
   String token;
-  if (!openTlsConnection(host, token)) return;
-  if (!performWsUpgrade(host, token)) return;
+  uint16_t port = 443;
+  if (!openTlsConnection(host, port, basePath, token)) return;
+  if (!performWsUpgrade(host, port, basePath, token)) return;
   sendHelloAndMarkUp();
 }
 
@@ -473,8 +506,21 @@ void begin() {
   if (s_state != LinkState::Off) return;
   s_state = LinkState::Waiting;
   s_nextAttemptMs = millis();
-  Serial.printf_P(PSTR("relay: link armed (%s" FRY_RELAY_PATH "<key>)\n"),
-                  fry_config::getApiBase().c_str());
+  String base = fry_config::getApiBase();
+  char host[96];
+  char basePath[96];
+  uint16_t port = 443;
+  if (fry::parseRelayApiBase(base.c_str(), host, sizeof(host), port, basePath, sizeof(basePath))) {
+    if (port == 443) {
+      Serial.printf_P(PSTR("relay: link armed (https://%s%s" FRY_RELAY_PATH "<key>)\n"), host,
+                      basePath);
+    } else {
+      Serial.printf_P(PSTR("relay: link armed (https://%s:%u%s" FRY_RELAY_PATH "<key>)\n"), host,
+                      static_cast<unsigned>(port), basePath);
+    }
+  } else {
+    Serial.println(F("relay: link armed (invalid apiBase)"));
+  }
 }
 
 void tick() {
