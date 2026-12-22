@@ -21,21 +21,21 @@ const readBytes = (rel) => readFileSync(path.join(flashDir, rel));
 const readJson = (rel) => JSON.parse(readText(rel));
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
-const VERSION = "0.4.39";
+const VERSION = "0.4.40";
 const MAX_IMAGE_BYTES = 150 * 1024;
 const HELD_ESP8266_SHA = "3f0c56c910bc16bd00ee6c08f6da3ed595b4d3ebe2e6cd7359bfb34aafe8f123";
 
 const PUBLISHED_V0436 = {
-  "fw/firmware-esp32.bin": "abb6f698fb0ee8d3e04fe94001dfe7da10277f9caa9c79f96fc03821e0a04101",
-  "fw/firmware-esp32-factory.bin": "468a84e886158c3960412331335cc7260a80410a4b08feb0abceca39f1e2bf0f",
-  "fw/firmware-esp32c3.bin": "f288b5ea84881d81a51ec218446fb9059db468f274ffa0e950d4095e9fb96f9c",
-  "fw/firmware-esp32c3-factory.bin": "efaf2298cdbd5492056c642730000ca8b8937d06c131bfec1129a155d1a79e4c",
-  "fw/firmware-esp32s3.bin": "a77830df683ca4ffcd1a8e41d0524142bfce0cc20d54ba5523bdade354800328",
-  "fw/firmware-esp32s3-factory.bin": "c03963fad8783d248ed870d6a0d2b10a923542d95cad128664401bc422cc3f21",
-  "fw/firmware-esp8266.bin": "c8f908a1c87ac3c5cc391235aee1336e3dc23bb10d05f797f61a9918062f40ff",
-  "boards/fry-rp2040.uf2": "483428bebda16f869763338d5af5bec96811023a805906b11dc2bf0e3100fc01",
-  "boards/fry-rp2350.uf2": "d98cb3cbcbe68bd19ada8d6de11bea4480ef1352c60c2a2304dcb4d4ab6c5c76",
-  "boards/fry-bk7231n-app.0x011000.rbl": "ebece6da4d90c5646a0761a92d319700eb5e22722b4a2574081fa48916c5cdf6",
+  "fw/firmware-esp32.bin": "c2c2a677b1f6fd54fe6bcf0bd3fb33e6934ae3c382435915c29b4fcdf424ae2b",
+  "fw/firmware-esp32-factory.bin": "a2638bd8b0844c5b79258d9bf9775e667fc82132cf005782d1ac8368444a4702",
+  "fw/firmware-esp32c3.bin": "137da2fb2df7fa647a4e37c420a5aeb79261ecee941dde8bf83d17a5c1a3fb65",
+  "fw/firmware-esp32c3-factory.bin": "3640fcfde9634c8c71e8137aba310a91d9828810461fb7770804eacb76f4d64d",
+  "fw/firmware-esp32s3.bin": "bfb332e60abef6e3fe2bc53c67f8efd380d2fc75dea113647b547acb89f750f8",
+  "fw/firmware-esp32s3-factory.bin": "2e272c996b481279743f09d558325ef75751be7bba2f321ea1d1d017a3780f50",
+  "fw/firmware-esp8266.bin": "1aadb111abf0b91d89edf9b74f8d74429a00521c5f2c4075026d5051bd480adc",
+  "boards/fry-rp2040.uf2": "6f7526d9d1338c353d83a549952c16eee52bdb3ee239ead71f557fcd062aca5a",
+  "boards/fry-rp2350.uf2": "4b8d92e7145414a8aa899b7df90266a283d0d9dbffbd6bcbadb46c287c81ebfd",
+  "boards/fry-bk7231n-app.0x011000.rbl": "2efc20f0111dbd9ea6b4c55dcaae3435f759af3e0949bfb008a63a53cab10ad5",
 };
 
 const CYD_PHOTO = {
@@ -72,7 +72,7 @@ function webpDimensions(buf) {
   assert.fail(`unexpected WebP chunk ${fmt}`);
 }
 
-test("R26: all 3 main manifests declare 0.4.39 and serve the exact published fw-v0.4.39 binaries", () => {
+test("R26: all 3 main manifests declare 0.4.40 and serve the exact published fw-v0.4.40 binaries", () => {
   const main = readJson("manifest.json");
   const fry = readJson("manifest-fry.json");
   const fw = readJson("fw/manifest.json");

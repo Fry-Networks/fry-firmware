@@ -23,7 +23,7 @@ const read = (p) => readFileSync(p, "utf8");
 const json = (p) => JSON.parse(read(path.join(flashDir, p)));
 const sha = (p) => createHash("sha256").update(readFileSync(path.join(flashDir, p))).digest("hex");
 
-const VERSION = "0.4.39";
+const VERSION = "0.4.40";
 const HELD_ESP8266_PATH = "fw/hold/firmware-esp8266.bin";
 const HELD_ESP8266_SHA256 = "3f0c56c910bc16bd00ee6c08f6da3ed595b4d3ebe2e6cd7359bfb34aafe8f123";
 
@@ -83,7 +83,7 @@ test("platformio.ini and platformio.boards.ini both define FRY_FIRMWARE_VERSION 
   }
 });
 
-test("all 3 web flasher manifests report version 0.4.39", () => {
+test("all 3 web flasher manifests report version 0.4.40", () => {
   const base = json("manifest.json");
   const fry = json("manifest-fry.json");
   const fw = json("fw/manifest.json");
@@ -162,7 +162,7 @@ test("manifest-fry.json Espressif builds match manifest.json and preserve screen
   });
 });
 
-test("served v0.4.39 ESP32/C3/S3, ESP8266 and board images differ from legacy fw-v0.4.33, fw-v0.4.34 and fw-v0.4.35 digests", () => {
+test("served v0.4.40 ESP32/C3/S3, ESP8266 and board images differ from legacy fw-v0.4.33, fw-v0.4.34 and fw-v0.4.35 digests", () => {
   for (const [relPath, oldSha] of Object.entries(LEGACY_V0433)) {
     assert.notEqual(sha(relPath), oldSha, `${relPath} still has stale v0.4.33 sha256`);
   }
